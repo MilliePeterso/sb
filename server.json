@@ -132,6 +132,12 @@
     }
   ],
   "route": {
+    "rules": [
+      {
+        "action": "reject",
+        "ip_is_private": true
+      }
+    ],
     "final": "direct",
     "default_domain_resolver": "dns-1"
   }

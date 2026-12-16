@@ -21,7 +21,8 @@
         "anytls",
         "hysteria2"
       ],
-      "default": "xhttp"
+      "default": "xhttp",
+      "interrupt_exist_connections": true
     },
     {
       "type": "vless",
@@ -119,6 +120,32 @@
     }
   ],
   "route": {
+    "rules": [
+      {
+        "action": "route",
+        "outbound": "direct",
+        "domain": [
+          "localhost"
+        ]
+      },
+      {
+        "action": "route",
+        "outbound": "direct",
+        "domain_suffix": [
+          ".local"
+        ]
+      },
+      {
+        "action": "route",
+        "outbound": "direct",
+        "ip_is_private": true
+      }
+    ],
     "final": "proxy"
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true
+    }
   }
 }

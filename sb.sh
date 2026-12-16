@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.28"
+SCRIPT_VERSION="2026.12.17.1"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -1711,7 +1711,16 @@ rebuild_config() {
                         type: "direct",
                         tag: "direct"
                     }
-                ]
+                ],
+                route: {
+                    rules: [
+                        {
+                            action: "reject",
+                            ip_is_private: true
+                        }
+                    ],
+                    final: "direct"
+                }
             }' > "$TMP" 2>/dev/null
 
     else
@@ -1730,7 +1739,16 @@ rebuild_config() {
                         type: "direct",
                         tag: "direct"
                     }
-                ]
+                ],
+                route: {
+                    rules: [
+                        {
+                            action: "reject",
+                            ip_is_private: true
+                        }
+                    ],
+                    final: "direct"
+                }
             }' > "$TMP" 2>/dev/null
     fi
 
@@ -3474,7 +3492,16 @@ rebuild() {
                         type: "direct",
                         tag: "direct"
                     }
-                ]
+                ],
+                route: {
+                    rules: [
+                        {
+                            action: "reject",
+                            ip_is_private: true
+                        }
+                    ],
+                    final: "direct"
+                }
             }' > "$BASE/config.tmp.json"
 
     else
@@ -3493,7 +3520,16 @@ rebuild() {
                         type: "direct",
                         tag: "direct"
                     }
-                ]
+                ],
+                route: {
+                    rules: [
+                        {
+                            action: "reject",
+                            ip_is_private: true
+                        }
+                    ],
+                    final: "direct"
+                }
             }' > "$BASE/config.tmp.json"
     fi
 
