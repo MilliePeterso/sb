@@ -55,6 +55,7 @@ sb
 - 还包含 `📺影音社交`（`fallback`，Hysteria2 → xhttp → Snell v6 → AnyTLS；仅分流 Telegram / Instagram / YouTube / Twitter / TikTok）和 `🚫广告拦截`（`select`，`REJECT` / `DIRECT`）分组
 - Clash 通过 anti-AD 规则集拦截广告，规则源为 `https://anti-ad.net/clash.yaml`，默认走 `🚫广告拦截` 的 `REJECT`
 - 国内网站通过 ChinaMax 规则集直连，规则源为 jsDelivr 上的 `ChinaMax_Classical.yaml`
+- 规则按「本地/局域网直连 → anti-AD 广告拦截 → 五应用代理 → 国内直连 → MATCH 故障切换」顺序匹配
 - `v2ray本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/v2ray`：Base64 订阅，包含 XHTTP / AnyTLS / Hysteria2
 
 IPv6 地址会自动加上方括号，例如 `http://[2001:db8::1]:40442/<token>/clash.yaml`；v2ray 分享链接中的节点地址也会是 `@[2001:db8::1]:端口`。
