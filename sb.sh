@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.27"
+SCRIPT_VERSION="2026.12.16.28"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -3711,7 +3711,7 @@ check_updates() {
         echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 6 更新内核）" >> "$HINT"
     fi
 
-    REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
+    REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
 
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
@@ -3824,7 +3824,7 @@ update_script() {
     check_updates
 
     echo "下载最新脚本..."
-    curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
+    curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" -o /usr/local/bin/sb.sh || {
         echo "下载失败。"
         return
     }
@@ -3966,7 +3966,7 @@ while :; do
         1)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--add-config' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
-                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
+                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" -o /usr/local/bin/sb.sh || {
                     echo "下载失败，请检查网络。"
                     pause
                     continue
@@ -4006,7 +4006,7 @@ while :; do
         5)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
-                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
+                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" -o /usr/local/bin/sb.sh || {
                     echo "下载失败，请检查网络。"
                     pause
                     continue
