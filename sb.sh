@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.14"
+SCRIPT_VERSION="2026.12.16.15"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -4459,7 +4459,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 10 更新）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 9 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4467,7 +4467,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 10 更新）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 10 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4561,40 +4561,25 @@ switch_kernel() {
     update_kernel
 }
 
-update_menu() {
+update_script() {
 
     echo
     echo "=========================================="
-    echo " 更新"
+    echo " 更新脚本"
     echo "=========================================="
 
     check_updates
 
-    echo
-    echo "1. 更新脚本"
-    echo "2. 更新 sing-box 内核"
-    echo "0. 返回"
-    echo
-    printf "请选择："
-    read U
-
-    case "$U" in
-        1)
-            echo "下载最新脚本..."
-            curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
-                echo "下载失败。"
-                return
-            }
-            chmod +x /usr/local/bin/sb.sh
-            sh /usr/local/bin/sb.sh --update-components
-            echo "脚本已更新，面板即将自动重启..."
-            sleep 1
-            exec /usr/local/bin/sing-box-manager
-            ;;
-        2)
-            update_kernel
-            ;;
-    esac
+    echo "下载最新脚本..."
+    curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
+        echo "下载失败。"
+        return
+    }
+    chmod +x /usr/local/bin/sb.sh
+    sh /usr/local/bin/sb.sh --update-components
+    echo "脚本已更新，面板即将自动重启..."
+    sleep 1
+    exec /usr/local/bin/sing-box-manager
 }
 
 while :; do
@@ -4682,7 +4667,7 @@ while :; do
     echo
     printf '%b\n' "  ${C_CYAN}【配置与更新】${C_RESET}"
     printf '%b\n' "    ${C_GREEN}[8]${C_RESET} 证书管理         ${C_GREEN}[9]${C_RESET} 更新内核"
-    printf '%b\n' "    ${C_GREEN}[10]${C_RESET} 更新"
+    printf '%b\n' "    ${C_GREEN}[10]${C_RESET} 更新脚本"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
     printf '%b\n' "    ${C_RED}[11]${C_RESET} 卸载          ${C_GREEN}[12]${C_RESET} 客户端地址"
@@ -4774,7 +4759,7 @@ while :; do
             ;;
 
         10)
-            update_menu
+            update_script
             pause
             ;;
 
