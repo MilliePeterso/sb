@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.7"
+SCRIPT_VERSION="2026.12.16.8"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -49,6 +49,28 @@ SUB_INFO="$BASE/subscription.info"
 SUB_PORT_FILE="$BASE/sub-port"
 SUB_LOCK="$BASE/.subscription.lock"
 SUB_PID_FILE="$BASE/.subscription-httpd.pid"
+
+if [ -t 1 ]; then
+    C_RESET='\033[0m'
+    C_CYAN='\033[36m'
+    C_GREEN='\033[32m'
+    C_YELLOW='\033[33m'
+    C_RED='\033[31m'
+else
+    C_RESET=""
+    C_CYAN=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_RED=""
+fi
+
+ui_title() {
+    printf '\n'
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}             $1${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '\n'
+}
 
 # TLS 证书：默认脚本自签（域名可自定义）；cert-source.conf 可指向已有证书目录
 CERT_DIR="$BASE/cert"
@@ -626,15 +648,10 @@ install_jq_static() {
 # 所有协议都依赖 extended-lite 内核（官方内核不支持 XHTTP）
 select_kernel_flavor() {
 
-    echo
-    echo "=========================================="
-    echo " 内核说明"
-    echo "=========================================="
-    echo
-    echo "将安装 sing-box-extended-lite："
-    echo "  - 支持 VLESS + XHTTP + REALITY"
-    echo "  - 支持 Snell v6"
-    echo "  - 官方 sing-box 不支持 XHTTP，因此不再提供官方内核选项"
+    ui_title "内核准备"
+    printf '%b\n' "  将安装: ${C_CYAN}sing-box-extended-lite${C_RESET}"
+    printf '%b\n' "  支持: VLESS + XHTTP + REALITY / Snell v6"
+    printf '%b\n' "  说明: 官方 sing-box 不支持 XHTTP，因此不提供官方内核选项"
     echo
     SB_KERNEL="extended"
 }
@@ -1095,11 +1112,7 @@ cert_menu() {
 
     load_cert_source
 
-    echo
-    echo "=========================================="
-    echo " TLS 证书管理"
-    echo "=========================================="
-    echo
+    ui_title "TLS 证书管理"
 
     if cert_using_external; then
         echo "当前：已有证书目录"
@@ -1110,13 +1123,13 @@ cert_menu() {
         echo "当前：脚本自签证书（$CERT_SNI，客户端跳过验证或固定 PEM）"
     fi
 
+    echo "  【证书操作】"
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 申请真实证书（acme.sh）"
+    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 重新生成自签证书（可自定义域名 / IP）"
+    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
     echo
-    echo "1. 申请真实证书（acme.sh）"
-    echo "2. 指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）"
-    echo "3. 重新生成自签证书（可自定义域名 / IP）"
-    echo "0. 返回"
-    echo
-    printf "请选择："
+    printf "  请输入选项 [0-3]："
     read C
 
     case "$C" in
@@ -1168,15 +1181,12 @@ select_cert_source() {
         return 0
     fi
 
+    ui_title "TLS 证书"
+    echo "  【证书来源】"
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 脚本自签证书（默认，100 年，域名可自定义，客户端跳过验证或固定 PEM）"
+    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用已有证书目录（递归查找 fullchain.pem + privkey.pem）"
     echo
-    echo "=========================================="
-    echo " TLS 证书"
-    echo "=========================================="
-    echo
-    echo "1. 脚本自签证书（默认，100 年，域名可自定义，客户端跳过验证或固定 PEM）"
-    echo "2. 使用已有证书目录（递归查找 fullchain.pem + privkey.pem）"
-    echo
-    printf "请选择 [1]: "
+    printf "  请输入选项 [1]："
     read C
 
     case "$C" in
@@ -2530,25 +2540,30 @@ run_selection() {
 
 add_config_menu() {
 
+    ui_title "添加配置"
+
+    NODE_COUNT=0
+    for _F in "$INBOUND_DIR"/*.json; do
+        [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
+    done
+
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}  |  当前节点: ${NODE_COUNT}"
     echo
-    echo "=========================================="
-    echo " 添加配置"
-    echo "=========================================="
-    echo
-    echo "1. VLESS + XHTTP + REALITY（填充混淆）"
-    echo "2. Snell v6（流量塑形）"
-    echo "3. AnyTLS（TLS + 填充方案）"
-    echo "4. Hysteria2（Salamander 混淆）"
-    echo "5. 全部添加"
+    printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} VLESS + XHTTP + REALITY（填充混淆）"
+    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} Snell v6（流量塑形）"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} AnyTLS（TLS + 填充方案）"
+    printf '%b\n' "    ${C_GREEN}[4]${C_RESET} Hysteria2（Salamander 混淆）"
+    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 全部添加"
+    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
     echo
 
-    printf "请选择（可多选，如 1,3）："
+    printf "  请输入选项（可多选，如 1,3）："
     read N
 
-    [ -n "$N" ] || {
-        echo "未选择。"
-        return
-    }
+    case "$N" in
+        ''|0) return ;;
+    esac
 
     run_selection "$N"
 
@@ -4878,6 +4893,15 @@ initial_setup() {
     load_cert_source
 
     detect_os
+
+    clear 2>/dev/null || true
+    ui_title "sing-box 一键部署"
+    printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}（支持 XHTTP / Snell v6）"
+    printf '%b\n' "  协议: XHTTP / Snell v6 / AnyTLS / Hysteria2"
+    printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
+    printf '\n'
+
     install_dependencies || {
         echo
         echo "依赖不齐，已中止安装。装好上面的依赖后重新运行本脚本即可。"
@@ -4891,11 +4915,7 @@ initial_setup() {
     install_link_generator
     install_manager
 
-    echo
-    echo "=========================================="
-    echo " 节点备注设置"
-    echo "=========================================="
-    echo
+    ui_title "节点备注设置"
     echo "备注格式：出口国家简称-协议名，如 DE-xhttp、US-snell、SG-hysteria2"
     echo
 
@@ -4906,11 +4926,7 @@ initial_setup() {
 
     select_cert_source
 
-    echo
-    echo "=========================================="
-    echo " 回国流量屏蔽"
-    echo "=========================================="
-    echo
+    ui_title "回国流量屏蔽"
     echo "开启后：服务端识别到目标为中国大陆 IP 时直接丢弃，"
     echo "        避免服务器 IP 因回国流量被判定为代理/滥用而遭到 QoS。"
     echo "        境内 VPS（免流节点）请选 N；客户端全局模式下国内 App 将不可用。"
@@ -4932,23 +4948,30 @@ initial_setup() {
         echo "回国流量屏蔽：已关闭"
     fi
 
-    echo
-    echo "=========================================="
-    echo " 初始配置"
-    echo "=========================================="
+    ui_title "初始节点配置"
 
+    if [ -f "$BASE/route.json" ]; then
+        BLOCK_UI="${C_GREEN}已开启${C_RESET}"
+    else
+        BLOCK_UI="${C_YELLOW}已关闭${C_RESET}"
+    fi
+
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
+    printf '%b\n' "  证书: ${C_CYAN}${CERT_SNI}${C_RESET}  |  回国流量屏蔽: ${BLOCK_UI}"
     echo
-    echo "1. VLESS + XHTTP + REALITY（填充混淆）"
-    echo "2. Snell v6（流量塑形）"
-    echo "3. AnyTLS（TLS + 填充方案）"
-    echo "4. Hysteria2（Salamander 混淆）"
-    echo "5. 全部添加"
+    printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} VLESS + XHTTP + REALITY（填充混淆）"
+    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} Snell v6（流量塑形）"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} AnyTLS（TLS + 填充方案）"
+    printf '%b\n' "    ${C_GREEN}[4]${C_RESET} Hysteria2（Salamander 混淆）"
+    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 全部添加"
+    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 暂不添加"
     echo
 
-    printf "选择（可多选，如 1,3，直接回车跳过）："
+    printf "  请输入选项（可多选，如 1,3；0 或直接回车跳过）："
     read INIT
 
-    if [ -n "$INIT" ]; then
+    if [ -n "$INIT" ] && [ "$INIT" != "0" ]; then
 
         run_selection "$INIT"
 
@@ -4974,10 +4997,7 @@ initial_setup() {
         echo
     fi
 
-    echo
-    echo "=========================================="
-    echo " 安装完成"
-    echo "=========================================="
+    ui_title "安装完成"
 
     echo
     echo "节点信息（客户端导入）："
