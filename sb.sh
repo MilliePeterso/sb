@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.2"
+SCRIPT_VERSION="2026.12.17.3"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -283,54 +283,6 @@ export GOMEMLIMIT=24MiB
 # Common
 # ==========================================================
 
-# 随机端口：同一秒内多次调用必须不同。
-# 旧的 awk 'BEGIN{srand()}' 以秒为种子，同一秒内多次调用返回同一个端口，
-# 一次安装四个协议时多个节点会撞在同一端口，服务起不来。
-# 这里改用 /dev/urandom，并把已分配端口记到文件（command substitution 是子 shell，
-# 变量传不出来），再额外避开系统里已在监听的端口。
-random_port() {
-
-    _STATE="${BASE:-/tmp}/.allocated-ports"
-    _TRY=0
-
-    while [ "$_TRY" -lt 40 ]; do
-
-        _TRY=$((_TRY + 1))
-
-        _P=""
-
-        if [ -r /dev/urandom ]; then
-            _D1="$(tr -dc '2345' < /dev/urandom 2>/dev/null | head -c 1)"
-            _REST="$(tr -dc '0-9' < /dev/urandom 2>/dev/null | head -c 4)"
-            case "$_D1$_REST" in
-                [2-5][0-9][0-9][0-9][0-9]) _P="$_D1$_REST" ;;
-            esac
-        fi
-
-        # urandom 不可用时退化为确定性但可区分的值
-        [ -n "$_P" ] || _P=$((20000 + ($$ * _TRY * 7919) % 40000))
-
-        # 本次运行已分配过
-        if [ -f "$_STATE" ] && grep -qx "$_P" "$_STATE" 2>/dev/null; then
-            continue
-        fi
-
-        # 系统里已有监听
-        if command_exists ss; then
-            ss -tln 2>/dev/null | grep -qE "[:.]${_P}[[:space:]]" && continue
-            ss -uln 2>/dev/null | grep -qE "[:.]${_P}[[:space:]]" && continue
-        fi
-
-        mkdir -p "$(dirname "$_STATE")" 2>/dev/null || true
-        printf '%s\n' "$_P" >> "$_STATE" 2>/dev/null || true
-
-        printf '%s\n' "$_P"
-        return 0
-    done
-
-    printf '%s\n' "$_P"
-}
-
 random_password() {
     # 用内核随机源，避免拉起 sing-box 进程（小内存机器上会被 OOM 杀掉导致空值）
     if [ -r /dev/urandom ]; then
@@ -382,6 +334,10 @@ pause() {
 
 command_exists() {
     command -v "$1" >/dev/null 2>&1
+}
+
+systemd_running() {
+    [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1
 }
 
 ask_yes_no() {
@@ -572,7 +528,11 @@ install_dependencies() {
     # Alpine 的 httpd 在 busybox-extras 包里；Debian 用 busybox 的 httpd applet
     if ! command_exists httpd && [ ! -x /usr/sbin/httpd ]; then
         if ! command_exists busybox || ! busybox --list 2>/dev/null | grep -qx httpd; then
-            MISSING="${MISSING:+$MISSING }busybox-extras"
+            if [ "$OS_ID" = "alpine" ]; then
+                MISSING="${MISSING:+$MISSING }busybox-extras"
+            else
+                MISSING="${MISSING:+$MISSING }busybox"
+            fi
         fi
     fi
 
@@ -589,7 +549,11 @@ install_dependencies() {
         fi
 
         echo
-        echo "可手动安装后重跑：apt-get install -y $MISSING"
+        if [ "$OS_ID" = "alpine" ]; then
+            echo "可手动安装后重跑：apk add $MISSING"
+        else
+            echo "可手动安装后重跑：apt-get install -y $MISSING"
+        fi
         return 1
     fi
 
@@ -1443,7 +1407,7 @@ add_snell() {
     fi
 
     PSK="$(random_password)"; [ -n "$PSK" ] || { echo "PSK 生成失败。"; return 1; }
-    PORT="${1:-42443}"
+    PORT="${1:-40444}"
 
     cat > "$FILE" <<EOF
 {
@@ -1479,7 +1443,7 @@ add_anytls() {
     ensure_certificate || return 1
 
     PASSWORD="$(random_password)"; [ -n "$PASSWORD" ] || { echo "密码生成失败。"; return 1; }
-    PORT="${1:-$(random_port)}"
+    PORT="${1:-40445}"
 
     cat > "$FILE" <<EOF
 {
@@ -1534,7 +1498,7 @@ add_hysteria2() {
 
     PASSWORD="$(random_password)"; [ -n "$PASSWORD" ] || { echo "密码生成失败。"; return 1; }
     OBFS_PASSWORD="$(random_password)"; [ -n "$OBFS_PASSWORD" ] || { echo "混淆密码生成失败。"; return 1; }
-    PORT="${1:-$(random_port)}"
+    PORT="${1:-40446}"
 
     echo
     printf "上行 Mbps（留空=服务端不限速，客户端默认 100）："
@@ -2276,7 +2240,7 @@ SERVEREOF
 }
 
 start_subscription_server() {
-    if [ "$OS_ID" = "alpine" ]; then
+    if [ "$OS_ID" = "alpine" ] || ! systemd_running; then
         if [ -x "$SUB_SCRIPT" ]; then
             W="$(cat "$SUB_LOCK" 2>/dev/null)"
             [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
@@ -2308,6 +2272,21 @@ show_subscription_info() {
 # Service
 # ==========================================================
 
+install_cron_autostart() {
+
+    command_exists crontab || return 1
+
+    CRON_LINE="@reboot GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 &"
+    WATCHDOG="* * * * * pgrep -f ^$BIN >/dev/null 2>&1 || { GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 & sleep 2; echo 800 > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }"
+    SUB_CRON="@reboot $SUB_SCRIPT > /dev/null 2>&1 &"
+    SUB_WATCHDOG="* * * * * pgrep -f $SUB_SCRIPT >/dev/null 2>&1 || { $SUB_SCRIPT > /dev/null 2>&1 & }"
+
+    (
+        crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' || true
+        printf '%s\n' "$CRON_LINE" "$WATCHDOG" "$SUB_CRON" "$SUB_WATCHDOG"
+    ) | crontab - || return 1
+}
+
 install_service() {
 
     install_subscription_support
@@ -2317,15 +2296,12 @@ install_service() {
         # Alpine 64MB 内存下 OpenRC 容易出问题，改用 crontab 开机自启（参考部署指南 2.5）
         rm -f /etc/init.d/sing-box
 
-        CRON_LINE="@reboot GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 &"
-        WATCHDOG="* * * * * pgrep -f ^$BIN >/dev/null 2>&1 || { GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 & sleep 2; echo 800 > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }"
-        SUB_CRON="@reboot $SUB_SCRIPT > /dev/null 2>&1 &"
-        SUB_WATCHDOG="* * * * * pgrep -f $SUB_SCRIPT >/dev/null 2>&1 || { $SUB_SCRIPT > /dev/null 2>&1 & }"
-
-        (
-            crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' || true
-            printf '%s\n' "$CRON_LINE" "$WATCHDOG" "$SUB_CRON" "$SUB_WATCHDOG"
-        ) | crontab -
+        if install_cron_autostart; then
+            echo "[+] 已配置 crontab 开机自启："
+            crontab -l 2>/dev/null | grep '@reboot.*sing-box run' || true
+        else
+            echo "[!] 未找到 crontab，crontab 开机自启未配置。"
+        fi
 
         # Alpine 容器常无 crond 服务且未运行——不拉起的话 crontab 全部失效
         if command_exists crond && ! pgrep -x crond >/dev/null 2>&1; then
@@ -2354,10 +2330,7 @@ SDEOF
         [ -x /etc/init.d/local ] && rc-update add local default >/dev/null 2>&1
         [ -x /etc/init.d/crond ] && rc-update add crond default >/dev/null 2>&1
 
-        echo "[+] 已配置 crontab 开机自启："
-        crontab -l 2>/dev/null | grep '@reboot.*sing-box run' || true
-
-    else
+    elif systemd_running; then
 
         cat > /etc/systemd/system/sing-box.service <<'EOF'
 [Unit]
@@ -2392,12 +2365,22 @@ EOF
 
         systemctl daemon-reload
         systemctl enable sing-box sing-box-sub >/dev/null 2>&1
+    else
+
+        if install_cron_autostart; then
+            if command_exists crond && ! pgrep -x crond >/dev/null 2>&1; then
+                crond 2>/dev/null || true
+            fi
+            echo "[+] 未检测到运行中的 systemd，已配置 crontab 开机自启（依赖 cron 守护进程）。"
+        else
+            echo "[!] 未检测到运行中的 systemd，且没有 crontab；当前会话会直接启动服务，重启后需手工拉起。"
+        fi
     fi
 }
 
 start_service() {
 
-    if [ "$OS_ID" = "alpine" ]; then
+    if [ "$OS_ID" = "alpine" ] || ! systemd_running; then
         kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
         sleep 1
         GOMEMLIMIT=24MiB nohup "$BIN" run -c "$CONFIG" > /dev/null 2>&1 &
@@ -2408,32 +2391,6 @@ start_service() {
         systemctl restart sing-box-sub >/dev/null 2>&1 || true
     fi
 }
-
-
-service_status() {
-
-    if [ "$OS_ID" = "alpine" ]; then
-        if pgrep -f ^$BIN >/dev/null 2>&1; then
-            echo "sing-box 运行中："
-            ps w 2>/dev/null | grep '[s]ing-box'
-        else
-            echo "sing-box 未运行。"
-        fi
-        W="$(cat "$SUB_LOCK" 2>/dev/null)"
-        if [ -n "$W" ] && kill -0 "$W" 2>/dev/null; then
-            echo "订阅服务运行中（端口 $(cat "$SUB_PORT_FILE" 2>/dev/null || echo ?)）"
-        else
-            echo "订阅服务未运行。"
-        fi
-    else
-        systemctl status sing-box --no-pager
-        systemctl status sing-box-sub --no-pager 2>/dev/null || true
-    fi
-}
-
-# ==========================================================
-# Show configs
-# ==========================================================
 
 
 # ==========================================================
@@ -2601,21 +2558,6 @@ add_config_menu() {
 }
 
 # ==========================================================
-# Delete configuration
-# ==========================================================
-
-
-# ==========================================================
-# View configuration
-# ==========================================================
-
-
-# ==========================================================
-# Edit configuration
-# ==========================================================
-
-
-# ==========================================================
 # Share links
 # ==========================================================
 
@@ -2744,7 +2686,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空，可稍后在管理面板 [9] V4/V6订阅切换 设置。"
+        echo "  地址格式无效，已留空；稍后可在管理面板 [9] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
         _PICK=""
     fi
 
@@ -3217,6 +3159,10 @@ DEPLOY_REPO="__DEPLOY_REPO__"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
 
+systemd_running() {
+    [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1
+}
+
 if [ -t 1 ]; then
     C_RESET='\033[0m'
     C_CYAN='\033[36m'
@@ -3277,54 +3223,6 @@ fi
 # 限制 Go 堆内存，避免小内存机器上 sing-box 启动/运行时触发 OOM
 export GOMEMLIMIT=24MiB
 
-# 随机端口：同一秒内多次调用必须不同。
-# 旧的 awk 'BEGIN{srand()}' 以秒为种子，同一秒内多次调用返回同一个端口，
-# 一次安装四个协议时多个节点会撞在同一端口，服务起不来。
-# 这里改用 /dev/urandom，并把已分配端口记到文件（command substitution 是子 shell，
-# 变量传不出来），再额外避开系统里已在监听的端口。
-random_port() {
-
-    _STATE="${BASE:-/tmp}/.allocated-ports"
-    _TRY=0
-
-    while [ "$_TRY" -lt 40 ]; do
-
-        _TRY=$((_TRY + 1))
-
-        _P=""
-
-        if [ -r /dev/urandom ]; then
-            _D1="$(tr -dc '2345' < /dev/urandom 2>/dev/null | head -c 1)"
-            _REST="$(tr -dc '0-9' < /dev/urandom 2>/dev/null | head -c 4)"
-            case "$_D1$_REST" in
-                [2-5][0-9][0-9][0-9][0-9]) _P="$_D1$_REST" ;;
-            esac
-        fi
-
-        # urandom 不可用时退化为确定性但可区分的值
-        [ -n "$_P" ] || _P=$((20000 + ($$ * _TRY * 7919) % 40000))
-
-        # 本次运行已分配过
-        if [ -f "$_STATE" ] && grep -qx "$_P" "$_STATE" 2>/dev/null; then
-            continue
-        fi
-
-        # 系统里已有监听
-        if command_exists ss; then
-            ss -tln 2>/dev/null | grep -qE "[:.]${_P}[[:space:]]" && continue
-            ss -uln 2>/dev/null | grep -qE "[:.]${_P}[[:space:]]" && continue
-        fi
-
-        mkdir -p "$(dirname "$_STATE")" 2>/dev/null || true
-        printf '%s\n' "$_P" >> "$_STATE" 2>/dev/null || true
-
-        printf '%s\n' "$_P"
-        return 0
-    done
-
-    printf '%s\n' "$_P"
-}
-
 pause() {
     echo
     printf "按 Enter 继续..."
@@ -3370,7 +3268,7 @@ rate_opt() {
 
 service_stop() {
 
-    if command -v systemctl >/dev/null 2>&1; then
+    if systemd_running; then
         systemctl stop sing-box
         systemctl stop sing-box-sub >/dev/null 2>&1 || true
     else
@@ -3385,7 +3283,7 @@ service_stop() {
 
 service_restart() {
 
-    if command -v systemctl >/dev/null 2>&1; then
+    if systemd_running; then
         systemctl restart sing-box
         systemctl restart sing-box-sub >/dev/null 2>&1 || true
     else
@@ -3405,7 +3303,7 @@ service_restart() {
 
 service_status() {
 
-    if command -v systemctl >/dev/null 2>&1; then
+    if systemd_running; then
         systemctl status sing-box --no-pager
         systemctl status sing-box-sub --no-pager 2>/dev/null || true
     else
@@ -3929,7 +3827,7 @@ while :; do
     [ -n "$OS_LABEL" ] || OS_LABEL="$(uname -s 2>/dev/null)"
     [ -n "$OS_LABEL" ] || OS_LABEL="Linux"
 
-    if command -v systemctl >/dev/null 2>&1; then
+    if systemd_running; then
         INIT_MODE="systemd"
         if systemctl is-active --quiet sing-box 2>/dev/null; then
             SVC_STATE="${C_GREEN}● 运行中${C_RESET}"
@@ -4083,15 +3981,16 @@ while :; do
                 rm -f /usr/local/bin/sing-box-manager
                 rm -rf "$BASE"
 
-                if command -v systemctl >/dev/null 2>&1; then
+                if systemd_running; then
                     systemctl disable sing-box sing-box-sub 2>/dev/null || true
-                    rm -f /etc/systemd/system/sing-box.service
-                    rm -f /etc/systemd/system/sing-box-sub.service
-                    systemctl daemon-reload
-                else
-                    rm -f /etc/init.d/sing-box
-                    crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' | crontab - 2>/dev/null || true
                 fi
+                rm -f /etc/systemd/system/sing-box.service
+                rm -f /etc/systemd/system/sing-box-sub.service
+                if systemd_running; then
+                    systemctl daemon-reload
+                fi
+                rm -f /etc/init.d/sing-box
+                crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' | crontab - 2>/dev/null || true
 
                 exit 0
             fi

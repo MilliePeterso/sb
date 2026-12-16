@@ -42,7 +42,7 @@ sb
 
 ## 端口与订阅
 
-安装时直接添加全部四个协议，不再提供单个协议选择；安装过程中只需确认起始端口，默认使用 40443、40444、40445、40446。管理面板 `[1] 添加配置` 会自动补齐缺失协议。
+安装时自动添加全部四个协议，不再逐个选择协议；仍需确认证书来源、起始端口、Hysteria2 带宽和回国流量屏蔽等选项，端口默认使用 40443、40444、40445、40446。管理面板 `[1] 添加配置` 会自动补齐缺失协议。
 
 本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `[2] 分享链接 / 订阅` 会显示完整 URL：
 
@@ -193,6 +193,7 @@ sing-box run -c client.json
 
 - 服务端路由默认拒绝访问私网和保留地址（`route.rules` 第一条 `ip_is_private` 拒绝规则），避免客户端借服务器探测其内网；需要访问服务器内网的场景可删掉该条规则后重启。
 - 手动 sing-box 客户端会把 `localhost`、`.local` 和私网目标直连，其余流量走 `proxy`；同时启用 `cache_file` 记住切换后的出站选择（默认在当前工作目录生成 `cache.db`）。
+- Debian/Ubuntu 未运行 systemd 时，脚本回退到 crontab 自启并直接启动服务；系统没有 cron 时当前会话仍会启动服务，重启后需要手工拉起。
 - 协议和客户端参数参考 `yonggekkk/sing-box-yg`、`0xdabiaoge/singbox-lite` 优化：XHTTP 客户端 `stream-one` + `support-x25519mlkem768`，Snell `reuse=false`，AnyTLS ALPN/会话复用参数，Hysteria2 证书指纹与带宽参数等。
 - 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不再提供 DNS 修改入口。
 - v2ray 订阅里的 XHTTP `extra` 使用 URL 编码的 Xray JSON 字段（`xPaddingBytes` 等），同时保留 `x_padding_bytes` 给 sing-box 系客户端，保证 v2rayN 能正确读取填充参数。
