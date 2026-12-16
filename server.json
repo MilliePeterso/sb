@@ -3,6 +3,21 @@
     "level": "warn",
     "timestamp": true
   },
+  "dns": {
+    "servers": [
+      {
+        "type": "udp",
+        "tag": "dns-1",
+        "server": "1.1.1.1"
+      },
+      {
+        "type": "udp",
+        "tag": "dns-2",
+        "server": "8.8.8.8"
+      }
+    ],
+    "final": "dns-1"
+  },
   "inbounds": [
     {
       "type": "vless",
@@ -117,6 +132,7 @@
     }
   ],
   "route": {
-    "final": "direct"
+    "final": "direct",
+    "default_domain_resolver": "dns-1"
   }
 }

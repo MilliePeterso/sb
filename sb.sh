@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.25"
+SCRIPT_VERSION="2026.12.16.26"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -429,32 +429,6 @@ rate_opt() {
     echo "--limit-rate=2m"
 }
 
-# 内核类型：extended（sing-box-extended-lite，支持 XHTTP）
-kernel_version() {
-
-    V="$(cat "$BASE/sing-box-version" 2>/dev/null)"
-
-    if [ -z "$V" ] && [ -x "$BIN" ]; then
-        V="$("$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}')"
-    fi
-
-    printf '%s' "$V"
-}
-
-kernel_flavor() {
-
-    F="$(cat "$BASE/kernel-flavor" 2>/dev/null)"
-
-    case "$F" in
-        extended)
-            printf '%s' "$F"
-            return
-            ;;
-    esac
-
-    # 旧版脚本留下的 lite / official 内核不支持 XHTTP，更新内核后切换
-    printf '%s' "extended"
-}
 
 # ==========================================================
 # Detect OS
@@ -1367,23 +1341,6 @@ generate_reality() {
 }
 
 # ==========================================================
-# Common TLS
-# ==========================================================
-
-write_standard_tls() {
-
-    cat <<EOF
-"tls": {
-  "enabled": true,
-  "server_name": "$CERT_SNI",
-  "min_version": "1.2",
-  "certificate_path": "$CERT_CRT",
-  "key_path": "$CERT_KEY"
-}
-EOF
-}
-
-# ==========================================================
 # VLESS + XHTTP + REALITY
 # ==========================================================
 
@@ -1580,10 +1537,10 @@ add_hysteria2() {
     PORT="${1:-$(random_port)}"
 
     echo
-    printf "上行 Mbps，留空=不限制："
+    printf "上行 Mbps（留空=服务端不限速，客户端默认 100）："
     read UP
 
-    printf "下行 Mbps，留空=不限制："
+    printf "下行 Mbps（留空=服务端不限速，客户端默认 100）："
     read DOWN
 
     if [ -n "$UP" ] && [ -n "$DOWN" ]; then
@@ -2316,17 +2273,6 @@ start_subscription_server() {
     fi
 }
 
-stop_subscription_server() {
-    if [ "$OS_ID" = "alpine" ]; then
-        W="$(cat "$SUB_LOCK" 2>/dev/null)"
-        [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
-        P="$(cat "$SUB_PID_FILE" 2>/dev/null)"
-        [ -n "$P" ] && kill -9 "$P" 2>/dev/null || true
-        rm -f "$SUB_LOCK" "$SUB_PID_FILE"
-    else
-        systemctl stop sing-box-sub >/dev/null 2>&1 || true
-    fi
-}
 
 show_subscription_info() {
     [ -f "$SUB_INFO" ] || return 0
@@ -2444,16 +2390,6 @@ start_service() {
     fi
 }
 
-stop_service() {
-
-    if [ "$OS_ID" = "alpine" ]; then
-        kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
-        stop_subscription_server
-    else
-        systemctl stop sing-box
-        systemctl stop sing-box-sub >/dev/null 2>&1 || true
-    fi
-}
 
 service_status() {
 
@@ -3027,70 +2963,6 @@ show_links() {
 }
 
 # ==========================================================
-# Update
-# ==========================================================
-
-update_singbox() {
-
-    echo
-    echo "更新 sing-box..."
-
-    stop_service || true
-
-    install_singbox
-
-    rebuild_config
-
-    start_service
-
-    echo
-    echo "更新完成。"
-}
-
-# ==========================================================
-# Uninstall
-# ==========================================================
-
-uninstall_all() {
-
-    echo
-    echo "=========================================="
-    echo " 卸载"
-    echo "=========================================="
-
-    ask_yes_no "确认卸载？" || {
-        echo "取消。"
-        return
-    }
-
-    stop_service || true
-
-    if [ "$OS_ID" = "alpine" ]; then
-        rm -f /etc/init.d/sing-box
-        crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' | crontab - 2>/dev/null || true
-    else
-        systemctl disable sing-box sing-box-sub >/dev/null 2>&1 || true
-        rm -f /etc/systemd/system/sing-box.service
-        rm -f /etc/systemd/system/sing-box-sub.service
-        systemctl daemon-reload
-    fi
-
-    rm -f "$BIN"
-    rm -rf "$BASE"
-    rm -f /usr/local/bin/lsb
-    rm -f /usr/local/bin/singbox
-    rm -f /usr/local/bin/sb
-    rm -f /usr/local/bin/sb.sh
-    rm -f /usr/local/bin/install-singbox.sh
-    rm -f /usr/local/bin/sing-box-manager
-    rm -f /usr/local/bin/sing-box-edit-config
-
-    echo
-    echo "sing-box 已卸载。"
-    exit 0
-}
-
-# ==========================================================
 # 回国流量屏蔽开关（独立助手，主脚本与面板共用）
 # ==========================================================
 
@@ -3473,52 +3345,9 @@ rate_opt() {
     echo "--limit-rate=2m"
 }
 
-# 内核类型：extended（sing-box-extended-lite，支持 XHTTP）
-kernel_version() {
-
-    V="$(cat "$BASE/sing-box-version" 2>/dev/null)"
-
-    if [ -z "$V" ] && [ -x "$BIN" ]; then
-        V="$("$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}')"
-    fi
-
-    printf '%s' "$V"
-}
-
-kernel_flavor() {
-
-    F="$(cat "$BASE/kernel-flavor" 2>/dev/null)"
-
-    case "$F" in
-        extended)
-            printf '%s' "$F"
-            return
-            ;;
-    esac
-
-    printf '%s' "extended"
-}
 
 
 
-service_start() {
-
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl start sing-box
-        systemctl start sing-box-sub >/dev/null 2>&1 || true
-    else
-        GOMEMLIMIT=24MiB nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json > /dev/null 2>&1 &
-        if [ -x "$BASE/serve-subscription.sh" ]; then
-            W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
-            [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
-            P="$(cat "$BASE/.subscription-httpd.pid" 2>/dev/null)"
-            [ -n "$P" ] && kill -9 "$P" 2>/dev/null || true
-            rm -f "$BASE/.subscription.lock" "$BASE/.subscription-httpd.pid"
-            sleep 1
-            nohup "$BASE/serve-subscription.sh" >/dev/null 2>&1 &
-        fi
-    fi
-}
 
 service_stop() {
 

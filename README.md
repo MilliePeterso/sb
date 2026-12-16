@@ -48,7 +48,7 @@ sb
 
 安装时直接添加全部四个协议，不再提供单个协议选择；安装过程中只需确认起始端口，默认使用 40443、40444、40445、40446。管理面板 `[1] 添加配置` 会自动补齐缺失协议。
 
-本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `5. 分享链接 / 订阅` 会显示完整 URL：
+本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `[2] 分享链接 / 订阅` 会显示完整 URL：
 
 - `Clash/Mihomo本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：包含全部四个协议（含 Snell v6）
 - Clash 代理组为 `🛡️故障切换`，类型 `fallback`；顺序固定为 xhttp → Snell v6 → AnyTLS → Hysteria2，只在当前节点健康检查失败时切换到下一个可用节点，不按延迟切换
@@ -200,6 +200,7 @@ sing-box run -c client.json
 - `server.json` 中 Snell 使用单用户 PSK 模式；多用户需按 Snell 文档增加 `users[].userkey` 并在客户端填写 `userkey`
 - `mode: "default"` 是 Snell v6 的默认流量塑形；`unsafe-raw` 会失去 v6 的混淆效果
 - Hysteria2 客户端必须同时填写 `obfs: salamander` 和对应 `obfs-password`
+- Hysteria2 客户端默认带宽为 `100/100 Mbps`；服务端填写带宽时会同步到 Clash 配置
 - XHTTP 的 `x_padding_*` 是客户端和服务端必须完全一致的参数
 - REALITY 的 SNI 与握手目标默认 `itunes.apple.com`，可替换成其他支持 TLS 1.3 的目标域名
 
