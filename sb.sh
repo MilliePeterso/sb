@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.3"
+SCRIPT_VERSION="2026.12.16.4"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -5187,6 +5187,9 @@ main() {
         install_service
         install_link_generator
         install_manager
+        if [ -x "$BASE/generate-links.sh" ]; then
+            "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+        fi
         start_subscription_server
         printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version"
         rm -f "$BASE/update-hint" "$BASE/.last-update-check"
