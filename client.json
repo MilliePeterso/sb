@@ -62,7 +62,7 @@
       "type": "snell",
       "tag": "snell",
       "server": "YOUR_SERVER_IP",
-      "server_port": 42443,
+      "server_port": 40444,
       "version": 6,
       "psk": "CHANGE_ME_SNELL_V6_PSK_0123456789",
       "mode": "default"
@@ -71,7 +71,7 @@
       "type": "anytls",
       "tag": "anytls",
       "server": "YOUR_SERVER_IP",
-      "server_port": 30443,
+      "server_port": 40445,
       "password": "CHANGE_ME_ANYTLS_PASSWORD_0123456789",
       "tls": {
         "enabled": true,
@@ -87,7 +87,7 @@
       "type": "hysteria2",
       "tag": "hysteria2",
       "server": "YOUR_SERVER_IP",
-      "server_port": 24443,
+      "server_port": 40446,
       "password": "CHANGE_ME_HYSTERIA2_PASSWORD_0123456789",
       "obfs": {
         "type": "salamander",

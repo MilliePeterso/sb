@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.1"
+SCRIPT_VERSION="2026.12.16.2"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -43,6 +43,12 @@ LINK_DIR="$BASE/links"
 CONFIG="$BASE/config.json"
 INFO="$BASE/server-info"
 COUNTRY="US"
+SUB_DIR="$BASE/subscription"
+SUB_SCRIPT="$BASE/serve-subscription.sh"
+SUB_INFO="$BASE/subscription.info"
+SUB_PORT_FILE="$BASE/sub-port"
+SUB_LOCK="$BASE/.subscription.lock"
+SUB_PID_FILE="$BASE/.subscription-httpd.pid"
 
 # TLS 证书：默认脚本自签（域名可自定义）；cert-source.conf 可指向已有证书目录
 CERT_DIR="$BASE/cert"
@@ -311,6 +317,40 @@ random_password() {
     fi
 }
 
+valid_port() {
+    case "${1:-}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+inbound_has_port() {
+    for _F in "$INBOUND_DIR"/*.json; do
+        [ -f "$_F" ] || continue
+        [ "$(jq -r '.listen_port' "$_F" 2>/dev/null)" = "$1" ] && return 0
+    done
+    return 1
+}
+
+next_inbound_port() {
+    _MAX=0
+    for _F in "$INBOUND_DIR"/*.json; do
+        [ -f "$_F" ] || continue
+        _P="$(jq -r '.listen_port' "$_F" 2>/dev/null)"
+        case "$_P" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        [ "$_P" -gt "$_MAX" ] && _MAX="$_P"
+    done
+    if [ "$_MAX" -eq 0 ]; then
+        echo 40443
+    elif [ "$_MAX" -ge 65535 ]; then
+        echo ""
+    else
+        echo $((_MAX + 1))
+    fi
+}
+
 pause() {
     echo
     printf "按 Enter 继续..."
@@ -473,6 +513,7 @@ install_dependencies() {
             procps \
             coreutils \
             openssl \
+            busybox \
             >/dev/null 2>&1
 
     else
@@ -494,6 +535,7 @@ install_dependencies() {
             procps \
             coreutils \
             openssl \
+            busybox \
             >>"$APT_LOG" 2>&1 || true
 
         # Debian 转 LTS 后常见：Packages 索引里还留着旧版本号，
@@ -512,6 +554,7 @@ install_dependencies() {
                 procps \
                 coreutils \
                 openssl \
+                busybox \
                 -o Acquire::ForceIPv4=true \
                 >>"$APT_LOG" 2>&1 || true
         fi
@@ -524,7 +567,7 @@ install_dependencies() {
 
     # 逐个核对，缺什么说什么，不再静默继续到后面才炸
     MISSING=""
-    for c in curl tar gzip jq openssl; do
+    for c in curl tar gzip jq openssl busybox; do
         command_exists "$c" || MISSING="${MISSING:+$MISSING }$c"
     done
 
@@ -1354,16 +1397,11 @@ add_xhttp() {
     generate_reality || return 1
 
     SNI="itunes.apple.com"
-    PORT=40443
+    PORT="${1:-40443}"
     # 随机路径，避免固定特征；同一节点的客户端必须使用相同路径
     XHTTP_PATH="/$(generate_uuid | tr -d '-' | cut -c1-16)"
 
     echo
-    printf "XHTTP 端口 [40443]: "
-    read X
-
-    [ -n "$X" ] && PORT="$X"
-
     printf "SNI [itunes.apple.com]: "
     read X
 
@@ -1444,13 +1482,7 @@ add_snell() {
     fi
 
     PSK="$(random_password)"; [ -n "$PSK" ] || { echo "PSK 生成失败。"; return 1; }
-    PORT=42443
-
-    echo
-    printf "Snell v6 端口 [42443]: "
-    read X
-
-    [ -n "$X" ] && PORT="$X"
+    PORT="${1:-42443}"
 
     cat > "$FILE" <<EOF
 {
@@ -1486,13 +1518,7 @@ add_anytls() {
     ensure_certificate || return 1
 
     PASSWORD="$(random_password)"; [ -n "$PASSWORD" ] || { echo "密码生成失败。"; return 1; }
-    PORT="$(random_port)"
-
-    echo
-    printf "AnyTLS 端口 [$PORT]: "
-    read X
-
-    [ -n "$X" ] && PORT="$X"
+    PORT="${1:-$(random_port)}"
 
     cat > "$FILE" <<EOF
 {
@@ -1550,13 +1576,7 @@ add_hysteria2() {
 
     PASSWORD="$(random_password)"; [ -n "$PASSWORD" ] || { echo "密码生成失败。"; return 1; }
     OBFS_PASSWORD="$(random_password)"; [ -n "$OBFS_PASSWORD" ] || { echo "混淆密码生成失败。"; return 1; }
-    PORT="$(random_port)"
-
-    echo
-    printf "Hysteria2 端口 [$PORT]: "
-    read X
-
-    [ -n "$X" ] && PORT="$X"
+    PORT="${1:-$(random_port)}"
 
     echo
     printf "上行 Mbps，留空=不限制："
@@ -1826,6 +1846,356 @@ rebuild_config() {
     mv "$TMP" "$CONFIG"
 
     chmod 600 "$CONFIG"
+
+    if [ -x "$BASE/generate-links.sh" ]; then
+        "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+    fi
+}
+
+# ==========================================================
+# Local IP subscription
+# ==========================================================
+
+install_subscription_support() {
+
+    mkdir -p "$SUB_DIR"
+
+    cat > "$BASE/generate-subscription.sh" <<'SUBEOF'
+#!/bin/sh
+
+BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+LINK_DIR="$BASE/links"
+SUB_DIR="$BASE/subscription"
+TOKEN_FILE="$BASE/sub-token"
+
+CERT_INSECURE="1"
+[ -f "$BASE/cert-source.conf" ] && . "$BASE/cert-source.conf"
+if [ "$CERT_INSECURE" = "0" ]; then INS=false; else INS=true; fi
+
+IP="${SERVER_IP:-}"
+if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
+    IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    [ -n "$IP" ] || IP="YOUR_SERVER_IP"
+fi
+
+# 每次生成前清掉旧入口信息；没有节点时不对外提供订阅
+rm -f "$BASE/sub-port" "$BASE/subscription.info"
+
+MIN_PORT=""
+FOUND=0
+for F in "$BASE/inbounds"/*.json; do
+    [ -f "$F" ] || continue
+    FOUND=1
+    P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
+    case "$P" in
+        ''|*[!0-9]*) continue ;;
+    esac
+    if [ -z "$MIN_PORT" ] || [ "$P" -lt "$MIN_PORT" ]; then
+        MIN_PORT="$P"
+    fi
+done
+
+if [ "$FOUND" != "1" ] || [ -z "$MIN_PORT" ]; then
+    rm -rf "$SUB_DIR"/*
+    exit 0
+fi
+
+SUB_PORT=$((MIN_PORT - 1))
+[ "$SUB_PORT" -ge 1 ] || exit 0
+printf '%s\n' "$SUB_PORT" > "$BASE/sub-port"
+
+TOKEN=""
+if [ -s "$TOKEN_FILE" ]; then
+    TOKEN="$(sed -n '1p' "$TOKEN_FILE" | tr -cd 'a-fA-F0-9')"
+fi
+if [ -z "$TOKEN" ]; then
+    TOKEN="$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+    case "$TOKEN" in
+        *[!0-9a-fA-F]*|'') TOKEN="$(date +%s%N 2>/dev/null | tr -cd '0-9' | tail -c 16)" ;;
+    esac
+    [ -n "$TOKEN" ] || TOKEN="$(date +%s)"
+    printf '%s\n' "$TOKEN" > "$TOKEN_FILE"
+    chmod 600 "$TOKEN_FILE"
+fi
+
+ENDPOINT="$SUB_DIR/$TOKEN"
+rm -rf "$ENDPOINT"
+mkdir -p "$ENDPOINT"
+printf '%s\n' '404 Not Found' > "$SUB_DIR/index.html"
+chmod 755 "$SUB_DIR" "$ENDPOINT"
+chmod 644 "$SUB_DIR/index.html"
+
+LINK_TMP="$BASE/.sub-links.$$"
+OUT_TMP="$BASE/.sub-outs.$$"
+: > "$LINK_TMP"
+: > "$OUT_TMP"
+
+for F in "$BASE/inbounds"/*.json; do
+    [ -f "$F" ] || continue
+
+    TYPE="$(jq -r '.type' "$F")"
+    TAG="$(jq -r '.tag' "$F")"
+    PORT="$(jq -r '.listen_port' "$F")"
+
+    case "$TYPE" in
+        vless)
+            [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
+
+            if [ "$(jq -r '.transport.type // empty' "$F")" = "xhttp" ]; then
+                UUID="$(jq -r '.users[0].uuid' "$F")"
+                SNI="$(jq -r '.tls.server_name' "$F")"
+                PBK="$(sed -n 's/^PUBLIC_KEY=//p' "$BASE/info/$TAG" 2>/dev/null)"
+                SID="$(jq -r '.tls.reality.short_id[0]' "$F")"
+                TRANSPORT="$(jq -c '.transport' "$F")"
+
+                jq -cn \
+                    --arg tag "$TAG" \
+                    --arg ip "$IP" \
+                    --argjson port "$PORT" \
+                    --arg uuid "$UUID" \
+                    --arg sni "$SNI" \
+                    --arg pbk "$PBK" \
+                    --arg sid "$SID" \
+                    --argjson transport "$TRANSPORT" \
+                    '{
+                      type: "vless",
+                      tag: $tag,
+                      server: $ip,
+                      server_port: $port,
+                      uuid: $uuid,
+                      tls: {
+                        enabled: true,
+                        server_name: $sni,
+                        alpn: ["h2"],
+                        utls: { enabled: true, fingerprint: "chrome" },
+                        reality: {
+                          enabled: true,
+                          public_key: $pbk,
+                          short_id: $sid
+                        }
+                      },
+                      transport: $transport
+                    }' >> "$OUT_TMP"
+            fi
+            ;;
+
+        snell)
+            PSK="$(jq -r '.psk' "$F")"
+            VER="$(jq -r '.version' "$F")"
+            SNELL_MODE="$(jq -r '.mode // "default"' "$F")"
+
+            jq -cn \
+                --arg tag "$TAG" \
+                --arg ip "$IP" \
+                --argjson port "$PORT" \
+                --arg psk "$PSK" \
+                --argjson ver "$VER" \
+                --arg mode "$SNELL_MODE" \
+                '{
+                  type: "snell",
+                  tag: $tag,
+                  server: $ip,
+                  server_port: $port,
+                  version: $ver,
+                  psk: $psk,
+                  mode: $mode
+                }' >> "$OUT_TMP"
+            ;;
+
+        anytls)
+            [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
+            PASS="$(jq -r '.users[0].password' "$F")"
+            SNI="$(jq -r '.tls.server_name' "$F")"
+
+            jq -cn \
+                --arg tag "$TAG" \
+                --arg ip "$IP" \
+                --argjson port "$PORT" \
+                --arg pass "$PASS" \
+                --arg sni "$SNI" \
+                --argjson ins "$INS" \
+                '{
+                  type: "anytls",
+                  tag: $tag,
+                  server: $ip,
+                  server_port: $port,
+                  password: $pass,
+                  tls: {
+                    enabled: true,
+                    server_name: $sni,
+                    insecure: $ins,
+                    utls: { enabled: true, fingerprint: "chrome" }
+                  }
+                }' >> "$OUT_TMP"
+            ;;
+
+        hysteria2)
+            [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
+            PASS="$(jq -r '.users[0].password' "$F")"
+            SNI="$(jq -r '.tls.server_name' "$F")"
+            OBFS="$(jq -r '.obfs.password // empty' "$F")"
+
+            jq -cn \
+                --arg tag "$TAG" \
+                --arg ip "$IP" \
+                --argjson port "$PORT" \
+                --arg pass "$PASS" \
+                --arg sni "$SNI" \
+                --arg obfs "$OBFS" \
+                --argjson ins "$INS" \
+                '({
+                  type: "hysteria2",
+                  tag: $tag,
+                  server: $ip,
+                  server_port: $port,
+                  password: $pass,
+                  tls: {
+                    enabled: true,
+                    server_name: $sni,
+                    insecure: $ins,
+                    alpn: ["h3"]
+                  }
+                } + (if $obfs != "" then { obfs: { type: "salamander", password: $obfs } } else {} end))' >> "$OUT_TMP"
+            ;;
+    esac
+done
+
+if [ -s "$LINK_TMP" ]; then
+    cp "$LINK_TMP" "$ENDPOINT/links.txt"
+    base64 < "$LINK_TMP" | tr -d '\r\n' > "$ENDPOINT/sub"
+fi
+
+if [ -s "$OUT_TMP" ]; then
+    OUT_JSON="$BASE/.sub-outs.$$.json"
+    if jq -s '.' "$OUT_TMP" > "$OUT_JSON" 2>/dev/null; then
+        jq -n --slurpfile outs "$OUT_JSON" '{
+          log: { level: "warn", timestamp: true },
+          inbounds: [
+            {
+              type: "mixed",
+              tag: "mixed-in",
+              listen: "127.0.0.1",
+              listen_port: 10808
+            }
+          ],
+          outbounds: ([
+            {
+              type: "selector",
+              tag: "proxy",
+              outbounds: ($outs[0] | map(.tag))
+            }
+          ] + $outs[0] + [
+            { type: "direct", tag: "direct" }
+          ]),
+          route: { final: "proxy" }
+        }' > "$ENDPOINT/sing-box.json"
+    fi
+    rm -f "$OUT_JSON"
+fi
+
+{
+    printf '%s\n' "IP=$IP"
+    printf '%s\n' "PORT=$SUB_PORT"
+    printf '%s\n' "TOKEN=$TOKEN"
+    [ -f "$ENDPOINT/sub" ] && printf '%s\n' "SUB_URL=http://$IP:$SUB_PORT/$TOKEN/sub"
+    [ -f "$ENDPOINT/sing-box.json" ] && printf '%s\n' "SINGBOX_URL=http://$IP:$SUB_PORT/$TOKEN/sing-box.json"
+} > "$BASE/subscription.info"
+
+chmod 644 "$ENDPOINT"/* 2>/dev/null || true
+rm -f "$LINK_TMP" "$OUT_TMP"
+SUBEOF
+
+    chmod 755 "$BASE/generate-subscription.sh"
+
+    cat > "$SUB_SCRIPT" <<'SERVEREOF'
+#!/bin/sh
+
+BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CHILD=""
+LOCK="$BASE/.subscription.lock"
+PIDFILE="$BASE/.subscription-httpd.pid"
+
+cleanup() {
+    [ -n "$CHILD" ] && kill -9 "$CHILD" 2>/dev/null
+    rm -f "$PIDFILE"
+    rm -f "$LOCK"
+    exit 0
+}
+
+if [ -s "$LOCK" ] && kill -0 "$(cat "$LOCK")" 2>/dev/null; then
+    exit 0
+fi
+echo $$ > "$LOCK"
+
+if [ -s "$PIDFILE" ]; then
+    kill -9 "$(cat "$PIDFILE")" 2>/dev/null || true
+    rm -f "$PIDFILE"
+fi
+
+trap cleanup TERM INT
+
+while :; do
+    if [ -s "$BASE/sub-port" ] && [ -d "$BASE/subscription" ]; then
+        PORT="$(cat "$BASE/sub-port")"
+        busybox httpd -f -p "$PORT" -h "$BASE/subscription" &
+        CHILD=$!
+        echo "$CHILD" > "$PIDFILE"
+        while kill -0 "$CHILD" 2>/dev/null; do
+            CURRENT="$(cat "$BASE/sub-port" 2>/dev/null)"
+            if [ "$CURRENT" != "$PORT" ]; then
+                kill "$CHILD" 2>/dev/null
+                break
+            fi
+            sleep 2
+        done
+        CHILD=""
+        rm -f "$PIDFILE"
+        sleep 1
+    fi
+    sleep 2
+done
+SERVEREOF
+
+    chmod 755 "$SUB_SCRIPT"
+    chmod 755 "$SUB_DIR"
+}
+
+start_subscription_server() {
+    if [ "$OS_ID" = "alpine" ]; then
+        if [ -x "$SUB_SCRIPT" ]; then
+            W="$(cat "$SUB_LOCK" 2>/dev/null)"
+            [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
+            P="$(cat "$SUB_PID_FILE" 2>/dev/null)"
+            [ -n "$P" ] && kill -9 "$P" 2>/dev/null || true
+            rm -f "$SUB_LOCK" "$SUB_PID_FILE"
+            sleep 1
+            nohup "$SUB_SCRIPT" >/dev/null 2>&1 &
+        fi
+    else
+        systemctl restart sing-box-sub >/dev/null 2>&1 || true
+    fi
+}
+
+stop_subscription_server() {
+    if [ "$OS_ID" = "alpine" ]; then
+        W="$(cat "$SUB_LOCK" 2>/dev/null)"
+        [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
+        P="$(cat "$SUB_PID_FILE" 2>/dev/null)"
+        [ -n "$P" ] && kill -9 "$P" 2>/dev/null || true
+        rm -f "$SUB_LOCK" "$SUB_PID_FILE"
+    else
+        systemctl stop sing-box-sub >/dev/null 2>&1 || true
+    fi
+}
+
+show_subscription_info() {
+    [ -f "$SUB_INFO" ] || return 0
+    echo
+    echo "===== 本地 IP 订阅 ====="
+    sed -n 's/^PORT=/订阅端口：/p; s/^SUB_URL=/标准链接订阅：/p; s/^SINGBOX_URL=/sing-box 全协议配置：/p' "$SUB_INFO"
 }
 
 # ==========================================================
@@ -1834,6 +2204,8 @@ rebuild_config() {
 
 install_service() {
 
+    install_subscription_support
+
     if [ "$OS_ID" = "alpine" ]; then
 
         # Alpine 64MB 内存下 OpenRC 容易出问题，改用 crontab 开机自启（参考部署指南 2.5）
@@ -1841,10 +2213,12 @@ install_service() {
 
         CRON_LINE="@reboot GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 &"
         WATCHDOG="* * * * * pgrep -f ^$BIN >/dev/null 2>&1 || { GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 & sleep 2; echo 800 > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }"
+        SUB_CRON="@reboot $SUB_SCRIPT > /dev/null 2>&1 &"
+        SUB_WATCHDOG="* * * * * pgrep -f $SUB_SCRIPT >/dev/null 2>&1 || { $SUB_SCRIPT > /dev/null 2>&1 & }"
 
         (
-            crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' || true
-            printf '%s\n%s\n' "$CRON_LINE" "$WATCHDOG"
+            crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' || true
+            printf '%s\n' "$CRON_LINE" "$WATCHDOG" "$SUB_CRON" "$SUB_WATCHDOG"
         ) | crontab -
 
         # Alpine 容器常无 crond 服务且未运行——不拉起的话 crontab 全部失效
@@ -1861,6 +2235,9 @@ if command -v crond >/dev/null 2>&1 && ! pgrep -x crond >/dev/null 2>&1; then
     crond 2>/dev/null
 fi
 GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 &
+if [ -x $SUB_SCRIPT ]; then
+    $SUB_SCRIPT > /dev/null 2>&1 &
+fi
 sleep 2
 echo 800 > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null
 SDEOF
@@ -1892,7 +2269,23 @@ WantedBy=multi-user.target
 EOF
 
         systemctl daemon-reload
-        systemctl enable sing-box >/dev/null 2>&1
+        cat > /etc/systemd/system/sing-box-sub.service <<EOF
+[Unit]
+Description=sing-box subscription HTTP server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=$SUB_SCRIPT
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+        systemctl daemon-reload
+        systemctl enable sing-box sing-box-sub >/dev/null 2>&1
     fi
 }
 
@@ -1902,9 +2295,11 @@ start_service() {
         kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
         sleep 1
         GOMEMLIMIT=24MiB nohup "$BIN" run -c "$CONFIG" > /dev/null 2>&1 &
+        start_subscription_server
         sleep 1
     else
         systemctl restart sing-box
+        systemctl restart sing-box-sub >/dev/null 2>&1 || true
     fi
 }
 
@@ -1912,8 +2307,10 @@ stop_service() {
 
     if [ "$OS_ID" = "alpine" ]; then
         kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
+        stop_subscription_server
     else
         systemctl stop sing-box
+        systemctl stop sing-box-sub >/dev/null 2>&1 || true
     fi
 }
 
@@ -1926,8 +2323,15 @@ service_status() {
         else
             echo "sing-box 未运行。"
         fi
+        W="$(cat "$SUB_LOCK" 2>/dev/null)"
+        if [ -n "$W" ] && kill -0 "$W" 2>/dev/null; then
+            echo "订阅服务运行中（端口 $(cat "$SUB_PORT_FILE" 2>/dev/null || echo ?)）"
+        else
+            echo "订阅服务未运行。"
+        fi
     else
         systemctl status sing-box --no-pager
+        systemctl status sing-box-sub --no-pager 2>/dev/null || true
     fi
 }
 
@@ -1993,18 +2397,6 @@ list_configs() {
 }
 
 # ==========================================================
-# Add all protocols
-# ==========================================================
-
-add_all_configs() {
-
-    add_xhttp
-    add_snell
-    add_anytls
-    add_hysteria2
-}
-
-# ==========================================================
 # Run multi selection (e.g. 1,3 / 1，3)
 # ==========================================================
 
@@ -2012,19 +2404,122 @@ run_selection() {
 
     SELECTION="$1"
 
-    for ITEM in $(printf '%s' "$SELECTION" | sed 's/，/,/g' | tr ',' ' '); do
+    RAW="$(printf '%s' "$SELECTION" | sed 's/，/,/g' | tr ',' ' ')"
+    WANT_ALL=0
+    for ITEM in $RAW; do
+        [ "$ITEM" = "5" ] && WANT_ALL=1
+    done
+    [ "$WANT_ALL" = "1" ] && RAW="1 2 3 4"
 
+    ITEMS=""
+    for ITEM in $RAW; do
         [ -n "$ITEM" ] || continue
 
         case "$ITEM" in
-            1) add_xhttp ;;
-            2) add_snell ;;
-            3) add_anytls ;;
-            4) add_hysteria2 ;;
-            5) add_all_configs ;;
-            *) echo "无效选项：$ITEM（已跳过）" ;;
+            1) F="$INBOUND_DIR/xhttp.json"; N="XHTTP" ;;
+            2) F="$INBOUND_DIR/snell.json"; N="Snell v6" ;;
+            3) F="$INBOUND_DIR/anytls.json"; N="AnyTLS" ;;
+            4) F="$INBOUND_DIR/hysteria2.json"; N="Hysteria2" ;;
+            *) echo "无效选项：$ITEM（已跳过）"; continue ;;
         esac
+
+        case " $ITEMS " in
+            *" $ITEM "*) continue ;;
+        esac
+
+        if [ -f "$F" ]; then
+            echo "$N 已存在，跳过。"
+            continue
+        fi
+
+        ITEMS="$ITEMS $ITEM"
     done
+
+    [ -n "$ITEMS" ] || return 0
+
+    COUNT=0
+    for ITEM in $ITEMS; do
+        COUNT=$((COUNT + 1))
+    done
+
+    DEFAULT_PORT="$(next_inbound_port)"
+    [ -n "$DEFAULT_PORT" ] || {
+        echo "现有端口已到 65535，无法继续分配。"
+        return 1
+    }
+
+    while :; do
+        echo
+        if [ "$COUNT" -gt 1 ]; then
+            printf "起始端口 [%s]（后续协议依次 +1）：" "$DEFAULT_PORT"
+        else
+            printf "端口 [%s]：" "$DEFAULT_PORT"
+        fi
+        read BASE_PORT
+        [ -n "$BASE_PORT" ] || BASE_PORT="$DEFAULT_PORT"
+
+        valid_port "$BASE_PORT" || {
+            echo "端口必须是 1-65535 的数字。"
+            continue
+        }
+
+        LAST_PORT=$((BASE_PORT + COUNT - 1))
+        if [ "$LAST_PORT" -gt 65535 ]; then
+            echo "连续端口超过 65535，请减小起始端口。"
+            continue
+        fi
+
+        CONFLICT=0
+        P="$BASE_PORT"
+        while [ "$P" -le "$LAST_PORT" ]; do
+            if inbound_has_port "$P"; then
+                echo "端口 $P 已被现有节点占用。"
+                CONFLICT=1
+                break
+            fi
+            P=$((P + 1))
+        done
+        [ "$CONFLICT" = "0" ] || continue
+
+        MIN_PORT="$BASE_PORT"
+        for F in "$INBOUND_DIR"/*.json; do
+            [ -f "$F" ] || continue
+            P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
+            case "$P" in
+                ''|*[!0-9]*) continue ;;
+            esac
+            [ "$P" -lt "$MIN_PORT" ] && MIN_PORT="$P"
+        done
+
+        SUB_PORT=$((MIN_PORT - 1))
+        if [ "$SUB_PORT" -lt 1 ]; then
+            echo "订阅端口会变成 $SUB_PORT，请把最小端口设为 2 以上。"
+            continue
+        fi
+        if inbound_has_port "$SUB_PORT"; then
+            echo "订阅端口 $SUB_PORT 已被现有节点占用。"
+            continue
+        fi
+        if [ "$SUB_PORT" -ge "$BASE_PORT" ] && [ "$SUB_PORT" -le "$LAST_PORT" ]; then
+            echo "订阅端口 $SUB_PORT 与本次分配的端口冲突。"
+            continue
+        fi
+
+        break
+    done
+
+    P="$BASE_PORT"
+    for ITEM in $ITEMS; do
+        case "$ITEM" in
+            1) add_xhttp "$P" ;;
+            2) add_snell "$P" ;;
+            3) add_anytls "$P" ;;
+            4) add_hysteria2 "$P" ;;
+        esac
+        P=$((P + 1))
+    done
+
+    echo "本次节点端口：$BASE_PORT-$((BASE_PORT + COUNT - 1))，订阅端口：$SUB_PORT"
 }
 
 # ==========================================================
@@ -2217,8 +2712,10 @@ edit_config() {
 
 get_ip() {
 
-    IP="$(curl -4 -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || true)"
-
+    IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
     [ -n "$IP" ] || IP="YOUR_SERVER_IP"
 }
 
@@ -2376,6 +2873,10 @@ EOF
 
         esac
     done
+
+    if [ -x "$BASE/generate-subscription.sh" ]; then
+        SERVER_IP="$IP" "$BASE/generate-subscription.sh" >/dev/null 2>&1 || true
+    fi
 }
 
 show_links() {
@@ -2396,6 +2897,8 @@ show_links() {
         cat "$FILE"
         echo
     done
+
+    show_subscription_info
 
     if [ "$CERT_INSECURE" = "0" ]; then
 
@@ -2456,10 +2959,11 @@ uninstall_all() {
 
     if [ "$OS_ID" = "alpine" ]; then
         rm -f /etc/init.d/sing-box
-        crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | crontab - 2>/dev/null || true
+        crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' | crontab - 2>/dev/null || true
     else
-        systemctl disable sing-box >/dev/null 2>&1 || true
+        systemctl disable sing-box sing-box-sub >/dev/null 2>&1 || true
         rm -f /etc/systemd/system/sing-box.service
+        rm -f /etc/systemd/system/sing-box-sub.service
         systemctl daemon-reload
     fi
 
@@ -2468,6 +2972,9 @@ uninstall_all() {
     rm -f /usr/local/bin/lsb
     rm -f /usr/local/bin/singbox
     rm -f /usr/local/bin/sb
+    rm -f /usr/local/bin/sb.sh
+    rm -f /usr/local/bin/install-singbox.sh
+    rm -f /usr/local/bin/sing-box-manager
     rm -f /usr/local/bin/sing-box-edit-config
 
     echo
@@ -2515,7 +3022,7 @@ management_panel() {
         echo "2. 更改配置"
         echo "3. 查看配置"
         echo "4. 删除配置"
-        echo "5. 查看分享链接"
+        echo "5. 查看分享链接 / 订阅"
         echo "6. 服务状态"
         echo "7. 启动"
         echo "8. 停止"
@@ -2859,10 +3366,10 @@ BLOCKCN
 }
 
 # ==========================================================
-# Install sb / lsb
+# Install management command
 # ==========================================================
 
-install_lsb() {
+install_manager() {
 
     cat > /usr/local/bin/sb <<'EOF'
 #!/bin/sh
@@ -2871,22 +3378,6 @@ exec /usr/local/bin/sing-box-manager
 EOF
 
     chmod 755 /usr/local/bin/sb
-
-    cat > /usr/local/bin/lsb <<'EOF'
-#!/bin/sh
-
-exec /usr/local/bin/sing-box-manager
-EOF
-
-    chmod 755 /usr/local/bin/lsb
-
-    cat > /usr/local/bin/singbox <<'EOF'
-#!/bin/sh
-
-exec /usr/local/bin/sing-box-manager
-EOF
-
-    chmod 755 /usr/local/bin/singbox
 
     cat > /usr/local/bin/sing-box-edit-config <<'EOF'
 #!/bin/sh
@@ -3412,8 +3903,18 @@ service_start() {
 
     if command -v systemctl >/dev/null 2>&1; then
         systemctl start sing-box
+        systemctl start sing-box-sub >/dev/null 2>&1 || true
     else
         GOMEMLIMIT=24MiB nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json > /dev/null 2>&1 &
+        if [ -x "$BASE/serve-subscription.sh" ]; then
+            W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
+            [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
+            P="$(cat "$BASE/.subscription-httpd.pid" 2>/dev/null)"
+            [ -n "$P" ] && kill -9 "$P" 2>/dev/null || true
+            rm -f "$BASE/.subscription.lock" "$BASE/.subscription-httpd.pid"
+            sleep 1
+            nohup "$BASE/serve-subscription.sh" >/dev/null 2>&1 &
+        fi
     fi
 }
 
@@ -3421,8 +3922,14 @@ service_stop() {
 
     if command -v systemctl >/dev/null 2>&1; then
         systemctl stop sing-box
+        systemctl stop sing-box-sub >/dev/null 2>&1 || true
     else
         kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
+        W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
+        [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
+        P="$(cat "$BASE/.subscription-httpd.pid" 2>/dev/null)"
+        [ -n "$P" ] && kill -9 "$P" 2>/dev/null || true
+        rm -f "$BASE/.subscription.lock" "$BASE/.subscription-httpd.pid"
     fi
 }
 
@@ -3430,10 +3937,19 @@ service_restart() {
 
     if command -v systemctl >/dev/null 2>&1; then
         systemctl restart sing-box
+        systemctl restart sing-box-sub >/dev/null 2>&1 || true
     else
         kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
+        W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
+        [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
+        P="$(cat "$BASE/.subscription-httpd.pid" 2>/dev/null)"
+        [ -n "$P" ] && kill -9 "$P" 2>/dev/null || true
+        rm -f "$BASE/.subscription.lock" "$BASE/.subscription-httpd.pid"
         sleep 1
         GOMEMLIMIT=24MiB nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json > /dev/null 2>&1 &
+        if [ -x "$BASE/serve-subscription.sh" ]; then
+            nohup "$BASE/serve-subscription.sh" >/dev/null 2>&1 &
+        fi
     fi
 }
 
@@ -3441,12 +3957,19 @@ service_status() {
 
     if command -v systemctl >/dev/null 2>&1; then
         systemctl status sing-box --no-pager
+        systemctl status sing-box-sub --no-pager 2>/dev/null || true
     else
         if pgrep -f ^$BIN >/dev/null 2>&1; then
             echo "sing-box 运行中："
             ps w 2>/dev/null | grep '[s]ing-box'
         else
             echo "sing-box 未运行。"
+        fi
+        W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
+        if [ -n "$W" ] && kill -0 "$W" 2>/dev/null; then
+            echo "订阅服务运行中（端口 $(cat "$BASE/sub-port" 2>/dev/null || echo ?)）"
+        else
+            echo "订阅服务未运行。"
         fi
     fi
 }
@@ -3564,6 +4087,10 @@ rebuild() {
     fi
 
     mv "$BASE/config.tmp.json" "$BASE/config.json"
+
+    if [ -x "$BASE/generate-links.sh" ]; then
+        "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+    fi
 }
 
 view_config() {
@@ -3719,6 +4246,12 @@ show_links() {
         cat "$FILE"
     done
 
+    if [ -f "$BASE/subscription.info" ]; then
+        echo
+        echo "===== 本地 IP 订阅 ====="
+        sed -n 's/^PORT=/订阅端口：/p; s/^SUB_URL=/标准链接订阅：/p; s/^SINGBOX_URL=/sing-box 全协议配置：/p' "$BASE/subscription.info"
+    fi
+
     if [ "$CERT_INSECURE" = "0" ]; then
 
         echo
@@ -3760,7 +4293,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 16 更新）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 17 更新）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -3768,7 +4301,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 16 更新）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 17 更新）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -3882,12 +4415,12 @@ update_menu() {
     case "$U" in
         1)
             echo "下载最新脚本..."
-            curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/install-singbox.sh || {
+            curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
                 echo "下载失败。"
                 return
             }
-            chmod +x /usr/local/bin/install-singbox.sh
-            sh /usr/local/bin/install-singbox.sh --update-components
+            chmod +x /usr/local/bin/sb.sh
+            sh /usr/local/bin/sb.sh --update-components
             echo "脚本已更新，面板即将自动重启..."
             sleep 1
             exec /usr/local/bin/sing-box-manager
@@ -3937,7 +4470,7 @@ while :; do
     echo "2. 更改配置"
     echo "3. 查看配置"
     echo "4. 删除配置"
-    echo "5. 分享链接"
+    echo "5. 分享链接 / 订阅"
     echo "6. 启动"
     echo "7. 停止"
     echo "8. 重启"
@@ -3960,16 +4493,16 @@ while :; do
     case "$MENU" in
 
         1)
-            if [ ! -x /usr/local/bin/install-singbox.sh ] || ! grep -q -- '--add-config' /usr/local/bin/install-singbox.sh; then
+            if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--add-config' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
-                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/install-singbox.sh || {
+                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
                     echo "下载失败，请检查网络。"
                     pause
                     continue
                 }
-                chmod +x /usr/local/bin/install-singbox.sh
+                chmod +x /usr/local/bin/sb.sh
             fi
-            sh /usr/local/bin/install-singbox.sh --add-config
+            sh /usr/local/bin/sb.sh --add-config
             pause
             ;;
 
@@ -4110,16 +4643,16 @@ DNSEOF
             ;;
 
         13)
-            if [ ! -x /usr/local/bin/install-singbox.sh ] || ! grep -q -- '--cert' /usr/local/bin/install-singbox.sh; then
+            if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
-                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/install-singbox.sh || {
+                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
                     echo "下载失败，请检查网络。"
                     pause
                     continue
                 }
-                chmod +x /usr/local/bin/install-singbox.sh
+                chmod +x /usr/local/bin/sb.sh
             fi
-            sh /usr/local/bin/install-singbox.sh --cert
+            sh /usr/local/bin/sb.sh --cert
 
             # 重新加载证书配置（可能已切换证书目录 / 改了自签域名）
             load_cert_source
@@ -4157,17 +4690,20 @@ DNSEOF
                 rm -f /usr/local/bin/lsb
                 rm -f /usr/local/bin/singbox
                 rm -f /usr/local/bin/sb
+                rm -f /usr/local/bin/sb.sh
+                rm -f /usr/local/bin/install-singbox.sh
                 rm -f /usr/local/bin/sing-box-edit-config
                 rm -f /usr/local/bin/sing-box-manager
                 rm -rf "$BASE"
 
                 if command -v systemctl >/dev/null 2>&1; then
-                    systemctl disable sing-box 2>/dev/null || true
+                    systemctl disable sing-box sing-box-sub 2>/dev/null || true
                     rm -f /etc/systemd/system/sing-box.service
+                    rm -f /etc/systemd/system/sing-box-sub.service
                     systemctl daemon-reload
                 else
                     rm -f /etc/init.d/sing-box
-                    crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | crontab - 2>/dev/null || true
+                    crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' | crontab - 2>/dev/null || true
                 fi
 
                 exit 0
@@ -4199,7 +4735,7 @@ install_link_generator() {
     cat > "$BASE/generate-links.sh" <<'EOF'
 #!/bin/sh
 
-BASE="/etc/sing-box"
+BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 LINK_DIR="$BASE/links"
 INFO="$BASE/server-info"
 
@@ -4240,7 +4776,11 @@ fi
 
 mkdir -p "$LINK_DIR"
 
-IP="$(curl -4 -fsSL --max-time 5 https://api.ipify.org 2>/dev/null || echo YOUR_SERVER_IP)"
+IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
+        [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
+        [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
+        [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        [ -n "$IP" ] || IP="YOUR_SERVER_IP"
 
 COUNTRY="US"
 
@@ -4392,9 +4932,15 @@ SNELLEOF
 
     esac
 done
+
+if [ -x "$BASE/generate-subscription.sh" ]; then
+    SERVER_IP="$IP" "$BASE/generate-subscription.sh" >/dev/null 2>&1 || true
+fi
 EOF
 
     chmod 755 "$BASE/generate-links.sh"
+
+    install_subscription_support
 }
 
 # ==========================================================
@@ -4483,7 +5029,7 @@ initial_setup() {
 
     install_service
     install_link_generator
-    install_lsb
+    install_manager
 
     echo
     echo "=========================================="
@@ -4586,6 +5132,8 @@ initial_setup() {
         echo
     done
 
+    show_subscription_info
+
     if [ "$CERT_INSECURE" = "0" ]; then
         echo "===== TLS 证书 ====="
         echo "使用已有证书：$CERT_CRT"
@@ -4630,8 +5178,11 @@ initial_setup() {
 main() {
 
     if [ "${1:-}" = "--update-components" ]; then
+        detect_os
+        install_service
         install_link_generator
-        install_lsb
+        install_manager
+        start_subscription_server
         printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version"
         rm -f "$BASE/update-hint" "$BASE/.last-update-check"
 
@@ -4667,7 +5218,7 @@ main() {
 
     clear 2>/dev/null || true
 
-    if [ -x "$BIN" ] && { [ -x /usr/local/bin/sb ] || [ -x /usr/local/bin/lsb ] || [ -x /usr/local/bin/singbox ]; }; then
+    if [ -x "$BIN" ] && [ -x /usr/local/bin/sb ]; then
 
         echo "检测到已经安装 sing-box。"
         echo

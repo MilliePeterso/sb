@@ -51,7 +51,7 @@
       "type": "snell",
       "tag": "snell",
       "listen": "::",
-      "listen_port": 42443,
+      "listen_port": 40444,
       "version": 6,
       "psk": "CHANGE_ME_SNELL_V6_PSK_0123456789",
       "mode": "default"
@@ -60,7 +60,7 @@
       "type": "anytls",
       "tag": "anytls",
       "listen": "::",
-      "listen_port": 30443,
+      "listen_port": 40445,
       "users": [
         {
           "name": "user1",
@@ -90,7 +90,7 @@
       "type": "hysteria2",
       "tag": "hysteria2",
       "listen": "::",
-      "listen_port": 24443,
+      "listen_port": 40446,
       "users": [
         {
           "name": "user1",

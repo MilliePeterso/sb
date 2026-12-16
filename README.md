@@ -8,7 +8,6 @@
 | --- | --- |
 | `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书） |
 | `cert.sh` | 可选的真实证书申请脚本 |
-| `install-singbox.sh` | 兼容旧安装命令的入口 |
 | `server.json` | 服务端完整配置，四个入站同时启用 |
 | `client.json` | 客户端完整配置，包含四个出站和一个 `selector` |
 | `README.md` | 本说明 |
@@ -33,7 +32,18 @@ sh -c "$(curl -fsSL https://github.com/peter1629/sb/raw/main/sb.sh)"
 sb
 ```
 
-脚本会创建 `sb` 命令，同时保留 `lsb`、`singbox` 作为兼容别名。安装脚本会自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 XHTTP、Snell v6、AnyTLS、Hysteria2。
+脚本会创建 `sb` 命令；旧的 `lsb`、`singbox` 命令和 `install-singbox.sh` 安装入口已移除。安装脚本会自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 XHTTP、Snell v6、AnyTLS、Hysteria2。
+
+## 端口与订阅
+
+添加协议时输入第一个端口，之后按选择顺序每个协议依次 +1。全部添加时默认使用 40443、40444、40445、40446。
+
+本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `5. 分享链接 / 订阅` 会显示完整 URL：
+
+- `http://<服务器IP>:<订阅端口>/<token>/sub`：Base64 标准链接订阅，包含 XHTTP / AnyTLS / Hysteria2
+- `http://<服务器IP>:<订阅端口>/<token>/sing-box.json`：sing-box 完整配置，包含全部四个协议（含 Snell v6）
+
+订阅路径带随机 token，不会直接暴露在根路径。标准 Base64 订阅里的 Snell v6 没有通用 URI，需使用 `sing-box.json` 或单独的 Snell 配置。
 
 > `sb.sh` 会在 `/etc/sing-box` 动态生成凭据；下面的 `server.json` 和 `client.json` 是适合手动部署的静态配置示例。两种方式选一种即可。
 
@@ -42,9 +52,9 @@ sb
 | 协议 | 默认端口 | 混淆 / 伪装 |
 | --- | --- | --- |
 | VLESS + XHTTP + REALITY | TCP 40443 | REALITY + 随机路径 + XHTTP 填充混淆 |
-| Snell v6 | TCP 42443 | `mode: default` 流量塑形 |
-| AnyTLS | TCP 30443 | TLS + AnyTLS 填充方案 |
-| Hysteria2 | UDP 24443 | TLS + Salamander 混淆 |
+| Snell v6 | TCP 40444 | `mode: default` 流量塑形 |
+| AnyTLS | TCP 40445 | TLS + AnyTLS 填充方案 |
+| Hysteria2 | UDP 40446 | TLS + Salamander 混淆 |
 
 ## 内核要求
 
@@ -127,11 +137,12 @@ sing-box run -c server.json
 需要放行的端口：
 
 - TCP 40443（XHTTP）
-- TCP 42443（Snell v6）
-- TCP 30443（AnyTLS）
-- UDP 24443（Hysteria2）
+- TCP 40444（Snell v6）
+- TCP 40445（AnyTLS）
+- UDP 40446（Hysteria2）
+- TCP 40442（订阅，默认值为第一个端口的前一位）
 
-NAT 小鸡要在服务商面板分别做 TCP / UDP 端口映射。XHTTP、Snell、AnyTLS 走 TCP，Hysteria2 走 UDP。
+NAT 小鸡要在服务商面板分别做 TCP / UDP 端口映射。XHTTP、Snell、AnyTLS 走 TCP，Hysteria2 走 UDP，订阅服务走 TCP（默认 40442）。
 
 长期运行可用 systemd，例如：
 
