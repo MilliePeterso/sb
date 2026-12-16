@@ -1,14 +1,41 @@
-# sing-box 纯配置：XHTTP / Snell v6 / AnyTLS / Hysteria2
+# sing-box 四协议部署：XHTTP / Snell v6 / AnyTLS / Hysteria2
 
 仓库：<https://github.com/peter1629/sb>
 
-此目录只包含配置和说明，不包含安装脚本、systemd 单元、测试或证书文件。
+此仓库包含一键部署脚本、四个协议的配置示例和使用说明。
 
 | 文件 | 用途 |
 | --- | --- |
+| `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书） |
+| `cert.sh` | 可选的真实证书申请脚本 |
+| `install-singbox.sh` | 兼容旧安装命令的入口 |
 | `server.json` | 服务端完整配置，四个入站同时启用 |
 | `client.json` | 客户端完整配置，包含四个出站和一个 `selector` |
 | `README.md` | 本说明 |
+
+## 一键安装
+
+在 Alpine / Debian / Ubuntu 上以 root 运行（脚本会自动安装内核和依赖）：
+
+```bash
+sh -c "$(wget -qO- https://github.com/peter1629/sb/raw/main/sb.sh)"
+```
+
+如果系统只有 curl：
+
+```bash
+sh -c "$(curl -fsSL https://github.com/peter1629/sb/raw/main/sb.sh)"
+```
+
+部署完成后管理命令：
+
+```bash
+sb
+```
+
+脚本会创建 `sb` 命令，同时保留 `lsb`、`singbox` 作为兼容别名。安装脚本会自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 XHTTP、Snell v6、AnyTLS、Hysteria2。
+
+> `sb.sh` 会在 `/etc/sing-box` 动态生成凭据；下面的 `server.json` 和 `client.json` 是适合手动部署的静态配置示例。两种方式选一种即可。
 
 ## 协议与混淆
 
