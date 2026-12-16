@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.12"
+SCRIPT_VERSION="2026.12.16.13"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -2922,7 +2922,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空，可稍后在管理面板 [14] 设置。"
+        echo "  地址格式无效，已留空，可稍后在管理面板 [13] 设置。"
         _PICK=""
     fi
 
@@ -3860,41 +3860,6 @@ kernel_flavor() {
     printf '%s' "extended"
 }
 
-enable_bbr() {
-
-    if [ ! -f /proc/sys/net/ipv4/tcp_congestion_control ]; then
-        echo "当前系统无法检测 BBR。"
-        return
-    fi
-
-    AVAILABLE="$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)"
-    CURRENT="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)"
-
-    echo "当前：$CURRENT"
-    echo "可用：$AVAILABLE"
-
-    case " $AVAILABLE " in
-        *" bbr "*)
-            echo "[+] 检测到 BBR，启用。"
-
-            mkdir -p /etc/sysctl.d
-
-            cat > /etc/sysctl.d/99-sing-box-bbr.conf <<BBREOF
-net.core.default_qdisc=fq
-net.ipv4.tcp_congestion_control=bbr
-BBREOF
-
-            sysctl --system >/dev/null 2>&1 || true
-            sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
-
-            echo "[+] BBR 已启用（立即生效 + 开机持久化）。"
-            ;;
-        *)
-            echo "当前内核不支持 BBR，不修改。"
-            ;;
-    esac
-}
-
 list_configs() {
 
     echo
@@ -4489,7 +4454,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 12 更新）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 11 更新）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4497,7 +4462,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 12 更新）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 11 更新）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4709,19 +4674,19 @@ while :; do
     echo
     printf '%b\n' "  ${C_CYAN}【服务与网络】${C_RESET}"
     printf '%b\n' "    ${C_GREEN}[6]${C_RESET} 服务状态          ${C_GREEN}[7]${C_RESET} DNS"
-    printf '%b\n' "    ${C_GREEN}[8]${C_RESET} 回国流量屏蔽      ${C_GREEN}[9]${C_RESET} BBR"
+    printf '%b\n' "    ${C_GREEN}[8]${C_RESET} 回国流量屏蔽"
     echo
     printf '%b\n' "  ${C_CYAN}【配置与更新】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[10]${C_RESET} 证书管理         ${C_GREEN}[11]${C_RESET} 更新内核"
-    printf '%b\n' "    ${C_GREEN}[12]${C_RESET} 更新"
+    printf '%b\n' "    ${C_GREEN}[9]${C_RESET} 证书管理         ${C_GREEN}[10]${C_RESET} 更新内核"
+    printf '%b\n' "    ${C_GREEN}[11]${C_RESET} 更新"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
-    printf '%b\n' "    ${C_RED}[13]${C_RESET} 卸载          ${C_GREEN}[14]${C_RESET} 客户端地址"
+    printf '%b\n' "    ${C_RED}[12]${C_RESET} 卸载          ${C_GREEN}[13]${C_RESET} 客户端地址"
     echo
     printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
     echo
-    printf '%b' "  请输入选项 [0-14]："
+    printf '%b' "  请输入选项 [0-13]："
     read MENU
 
     case "$MENU" in
@@ -4845,23 +4810,6 @@ DNSEOF
             ;;
 
         9)
-            echo "Current:"
-            cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
-            echo
-            echo "Available:"
-            cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null
-            echo
-
-            if ask_yes_no "启用 BBR"; then
-                enable_bbr
-            else
-                echo "未修改。"
-            fi
-
-            pause
-            ;;
-
-        10)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
@@ -4879,17 +4827,17 @@ DNSEOF
             pause
             ;;
 
-        11)
+        10)
             switch_kernel
             pause
             ;;
 
-        12)
+        11)
             update_menu
             pause
             ;;
 
-        13)
+        12)
             echo
             if ask_yes_no "确认卸载？"; then
                 service_stop 2>/dev/null || true
@@ -4917,7 +4865,7 @@ DNSEOF
             fi
             ;;
 
-        14)
+        13)
             client_address_menu
             pause
             ;;
