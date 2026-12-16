@@ -3371,6 +3371,11 @@ BLOCKCN
 
 install_manager() {
 
+    # 清理旧命令入口，只保留 sb
+    rm -f /usr/local/bin/lsb
+    rm -f /usr/local/bin/singbox
+    rm -f /usr/local/bin/install-singbox.sh
+
     cat > /usr/local/bin/sb <<'EOF'
 #!/bin/sh
 
