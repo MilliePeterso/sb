@@ -52,6 +52,8 @@ sb
 
 - `Clash/Mihomo本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：包含全部四个协议（含 Snell v6）
 - Clash 代理组为 `🛡️故障切换`，类型 `fallback`；顺序固定为 xhttp → Snell v6 → AnyTLS → Hysteria2，只在当前节点健康检查失败时切换到下一个可用节点，不按延迟切换
+- 还包含 `📺影音社交`（`fallback`，Hysteria2 → xhttp → Snell v6 → AnyTLS；常见影音社交域名分流）和 `🚫广告拦截`（`select`，`REJECT` / `DIRECT`）分组
+- Clash 通过 anti-AD 规则集拦截广告，规则源为 `https://anti-ad.net/clash.yaml`，默认走 `🚫广告拦截` 的 `REJECT`
 - `v2ray本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/v2ray`：Base64 订阅，包含 XHTTP / AnyTLS / Hysteria2
 
 IPv6 地址会自动加上方括号，例如 `http://[2001:db8::1]:40442/<token>/clash.yaml`；v2ray 分享链接中的节点地址也会是 `@[2001:db8::1]:端口`。

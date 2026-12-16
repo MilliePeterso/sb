@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.18"
+SCRIPT_VERSION="2026.12.16.19"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -1961,14 +1961,25 @@ chmod 644 "$SUB_DIR/index.html"
 LINK_TMP="$BASE/.sub-links.$$"
 YAML_TMP="$BASE/.sub-clash.$$"
 GROUP_TMP="$BASE/.sub-group.$$"
+VIDEO_GROUP_TMP="$BASE/.sub-video-group.$$"
 : > "$LINK_TMP"
 : > "$GROUP_TMP"
+: > "$VIDEO_GROUP_TMP"
 
 cat > "$YAML_TMP" <<'YAMLEOF'
 mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
+rule-providers:
+  anti-AD:
+    type: http
+    behavior: domain
+    format: yaml
+    url: "https://anti-ad.net/clash.yaml"
+    path: "./anti-AD.yaml"
+    interval: 86400
+    proxy: "DIRECT"
 proxies:
 YAMLEOF
 
@@ -2118,6 +2129,12 @@ if [ -s "$LINK_TMP" ]; then
     base64 < "$LINK_TMP" | tr -d '\r\n' > "$ENDPOINT/v2ray"
 fi
 
+# 影音社交优先使用 Hysteria2，其余协议沿用原顺序
+for _G in hysteria2 xhttp snell anytls; do
+    [ -f "$BASE/inbounds/$_G.json" ] || continue
+    printf '      - "%s-%s"\n' "$COUNTRY" "$_G" >> "$VIDEO_GROUP_TMP"
+done
+
 if [ -s "$GROUP_TMP" ]; then
     cat >> "$YAML_TMP" <<'YAMLEOF'
 proxy-groups:
@@ -2131,7 +2148,132 @@ proxy-groups:
 YAMLEOF
     cat "$GROUP_TMP" >> "$YAML_TMP"
     cat >> "$YAML_TMP" <<'YAMLEOF'
+  - name: "📺影音社交"
+    type: fallback
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    timeout: 5000
+    lazy: true
+    proxies:
+YAMLEOF
+    cat "$VIDEO_GROUP_TMP" >> "$YAML_TMP"
+    cat >> "$YAML_TMP" <<'YAMLEOF'
+  - name: "🚫广告拦截"
+    type: select
+    proxies:
+      - "REJECT"
+      - "DIRECT"
 rules:
+  - "RULE-SET,anti-AD,🚫广告拦截"
+  - "DOMAIN-SUFFIX,youtube.com,📺影音社交"
+  - "DOMAIN-SUFFIX,youtu.be,📺影音社交"
+  - "DOMAIN-SUFFIX,googlevideo.com,📺影音社交"
+  - "DOMAIN-SUFFIX,youtubei.googleapis.com,📺影音社交"
+  - "DOMAIN-SUFFIX,youtube.googleapis.com,📺影音社交"
+  - "DOMAIN-SUFFIX,ytimg.com,📺影音社交"
+  - "DOMAIN-SUFFIX,youtube-nocookie.com,📺影音社交"
+  - "DOMAIN-SUFFIX,yt3.ggpht.com,📺影音社交"
+  - "DOMAIN-SUFFIX,netflix.com,📺影音社交"
+  - "DOMAIN-SUFFIX,netflix.net,📺影音社交"
+  - "DOMAIN-SUFFIX,nflxvideo.net,📺影音社交"
+  - "DOMAIN-SUFFIX,nflximg.net,📺影音社交"
+  - "DOMAIN-SUFFIX,nflxext.com,📺影音社交"
+  - "DOMAIN-SUFFIX,nflxso.net,📺影音社交"
+  - "DOMAIN-SUFFIX,disneyplus.com,📺影音社交"
+  - "DOMAIN-SUFFIX,disney-plus.net,📺影音社交"
+  - "DOMAIN-SUFFIX,bamgrid.com,📺影音社交"
+  - "DOMAIN-SUFFIX,dssott.com,📺影音社交"
+  - "DOMAIN-SUFFIX,hbo.com,📺影音社交"
+  - "DOMAIN-SUFFIX,hbomax.com,📺影音社交"
+  - "DOMAIN-SUFFIX,max.com,📺影音社交"
+  - "DOMAIN-SUFFIX,discomax.com,📺影音社交"
+  - "DOMAIN-SUFFIX,primevideo.com,📺影音社交"
+  - "DOMAIN-SUFFIX,amazonvideo.com,📺影音社交"
+  - "DOMAIN-SUFFIX,aiv-cdn.net,📺影音社交"
+  - "DOMAIN-SUFFIX,aiv-delivery.net,📺影音社交"
+  - "DOMAIN-SUFFIX,hulu.com,📺影音社交"
+  - "DOMAIN-SUFFIX,hulustream.com,📺影音社交"
+  - "DOMAIN-SUFFIX,tv.apple.com,📺影音社交"
+  - "DOMAIN-SUFFIX,music.apple.com,📺影音社交"
+  - "DOMAIN-SUFFIX,vimeo.com,📺影音社交"
+  - "DOMAIN-SUFFIX,vimeocdn.com,📺影音社交"
+  - "DOMAIN-SUFFIX,dailymotion.com,📺影音社交"
+  - "DOMAIN-SUFFIX,dmcdn.net,📺影音社交"
+  - "DOMAIN-SUFFIX,twitch.tv,📺影音社交"
+  - "DOMAIN-SUFFIX,ttvnw.net,📺影音社交"
+  - "DOMAIN-SUFFIX,jtvnw.net,📺影音社交"
+  - "DOMAIN-SUFFIX,tiktok.com,📺影音社交"
+  - "DOMAIN-SUFFIX,tiktokv.com,📺影音社交"
+  - "DOMAIN-SUFFIX,tiktokcdn.com,📺影音社交"
+  - "DOMAIN-SUFFIX,tiktokcdn-us.com,📺影音社交"
+  - "DOMAIN-SUFFIX,byteoversea.com,📺影音社交"
+  - "DOMAIN-SUFFIX,ibytedtos.com,📺影音社交"
+  - "DOMAIN-SUFFIX,muscdn.com,📺影音社交"
+  - "DOMAIN-SUFFIX,spotify.com,📺影音社交"
+  - "DOMAIN-SUFFIX,scdn.co,📺影音社交"
+  - "DOMAIN-SUFFIX,spotifycdn.com,📺影音社交"
+  - "DOMAIN-SUFFIX,soundcloud.com,📺影音社交"
+  - "DOMAIN-SUFFIX,sndcdn.com,📺影音社交"
+  - "DOMAIN-SUFFIX,tidal.com,📺影音社交"
+  - "DOMAIN-SUFFIX,deezer.com,📺影音社交"
+  - "DOMAIN-SUFFIX,pandora.com,📺影音社交"
+  - "DOMAIN-SUFFIX,crunchyroll.com,📺影音社交"
+  - "DOMAIN-SUFFIX,vrv.co,📺影音社交"
+  - "DOMAIN-SUFFIX,paramountplus.com,📺影音社交"
+  - "DOMAIN-SUFFIX,cbsivideo.com,📺影音社交"
+  - "DOMAIN-SUFFIX,peacocktv.com,📺影音社交"
+  - "DOMAIN-SUFFIX,instagram.com,📺影音社交"
+  - "DOMAIN-SUFFIX,cdninstagram.com,📺影音社交"
+  - "DOMAIN-SUFFIX,ig.me,📺影音社交"
+  - "DOMAIN-SUFFIX,facebook.com,📺影音社交"
+  - "DOMAIN-SUFFIX,fbcdn.net,📺影音社交"
+  - "DOMAIN-SUFFIX,fb.me,📺影音社交"
+  - "DOMAIN-SUFFIX,fbsbx.com,📺影音社交"
+  - "DOMAIN-SUFFIX,messenger.com,📺影音社交"
+  - "DOMAIN-SUFFIX,x.com,📺影音社交"
+  - "DOMAIN-SUFFIX,twitter.com,📺影音社交"
+  - "DOMAIN-SUFFIX,twimg.com,📺影音社交"
+  - "DOMAIN-SUFFIX,t.co,📺影音社交"
+  - "DOMAIN-SUFFIX,threads.net,📺影音社交"
+  - "DOMAIN-SUFFIX,threads.com,📺影音社交"
+  - "DOMAIN-SUFFIX,reddit.com,📺影音社交"
+  - "DOMAIN-SUFFIX,redd.it,📺影音社交"
+  - "DOMAIN-SUFFIX,redditmedia.com,📺影音社交"
+  - "DOMAIN-SUFFIX,redditstatic.com,📺影音社交"
+  - "DOMAIN-SUFFIX,pinterest.com,📺影音社交"
+  - "DOMAIN-SUFFIX,pinimg.com,📺影音社交"
+  - "DOMAIN-SUFFIX,snapchat.com,📺影音社交"
+  - "DOMAIN-SUFFIX,sc-cdn.net,📺影音社交"
+  - "DOMAIN-SUFFIX,linkedin.com,📺影音社交"
+  - "DOMAIN-SUFFIX,licdn.com,📺影音社交"
+  - "DOMAIN-SUFFIX,tumblr.com,📺影音社交"
+  - "DOMAIN-SUFFIX,vk.com,📺影音社交"
+  - "DOMAIN-SUFFIX,userapi.com,📺影音社交"
+  - "DOMAIN-SUFFIX,vk-cdn.net,📺影音社交"
+  - "DOMAIN-SUFFIX,telegram.org,📺影音社交"
+  - "DOMAIN-SUFFIX,telegram.me,📺影音社交"
+  - "DOMAIN-SUFFIX,t.me,📺影音社交"
+  - "DOMAIN-SUFFIX,tdesktop.com,📺影音社交"
+  - "DOMAIN-SUFFIX,telegram-cdn.org,📺影音社交"
+  - "DOMAIN-SUFFIX,whatsapp.com,📺影音社交"
+  - "DOMAIN-SUFFIX,whatsapp.net,📺影音社交"
+  - "DOMAIN-SUFFIX,wa.me,📺影音社交"
+  - "DOMAIN-SUFFIX,discord.com,📺影音社交"
+  - "DOMAIN-SUFFIX,discord.gg,📺影音社交"
+  - "DOMAIN-SUFFIX,discordapp.com,📺影音社交"
+  - "DOMAIN-SUFFIX,discordcdn.com,📺影音社交"
+  - "DOMAIN-SUFFIX,discord.media,📺影音社交"
+  - "DOMAIN-SUFFIX,signal.org,📺影音社交"
+  - "DOMAIN-SUFFIX,whispersystems.org,📺影音社交"
+  - "DOMAIN-SUFFIX,line.me,📺影音社交"
+  - "DOMAIN-SUFFIX,line-apps.com,📺影音社交"
+  - "DOMAIN-SUFFIX,line-scdn.net,📺影音社交"
+  - "DOMAIN-SUFFIX,viber.com,📺影音社交"
+  - "DOMAIN-SUFFIX,skype.com,📺影音社交"
+  - "DOMAIN-SUFFIX,zoom.us,📺影音社交"
+  - "DOMAIN-SUFFIX,zoom.com,📺影音社交"
+  - "DOMAIN-SUFFIX,meet.google.com,📺影音社交"
+  - "DOMAIN-SUFFIX,bsky.app,📺影音社交"
   - "MATCH,🛡️故障切换"
 YAMLEOF
     mv "$YAML_TMP" "$ENDPOINT/clash.yaml"
@@ -2146,7 +2288,7 @@ fi
 } > "$BASE/subscription.info"
 
 chmod 644 "$ENDPOINT"/* 2>/dev/null || true
-rm -f "$LINK_TMP" "$YAML_TMP" "$GROUP_TMP" "$BASE/.sub-out.$$"
+rm -f "$LINK_TMP" "$YAML_TMP" "$GROUP_TMP" "$VIDEO_GROUP_TMP" "$BASE/.sub-out.$$"
 
 SUBEOF
 
