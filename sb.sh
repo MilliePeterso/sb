@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.17"
+SCRIPT_VERSION="2026.12.16.18"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -2687,41 +2687,6 @@ delete_config() {
 # View configuration
 # ==========================================================
 
-view_config() {
-
-    list_configs
-
-    echo
-    printf "输入编号或 Tag："
-    read INPUT
-
-    [ -n "$INPUT" ] || return
-
-    case "$INPUT" in
-        ''|*[!0-9]*) TAG="$INPUT" ;;
-        *) TAG="$(find_tag_by_number "$INPUT")" ;;
-    esac
-
-    [ -n "$TAG" ] || {
-        echo "没有找到。"
-        return
-    }
-
-    for FILE in "$INBOUND_DIR"/*.json; do
-
-        [ -f "$FILE" ] || continue
-
-        CURRENT="$(jq -r '.tag' "$FILE")"
-
-        if [ "$CURRENT" = "$TAG" ]; then
-            echo
-            jq . "$FILE"
-            return
-        fi
-    done
-
-    echo "没有找到。"
-}
 
 # ==========================================================
 # Edit configuration
@@ -2910,7 +2875,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空，可稍后在管理面板 [12] V4/V6订阅切换 设置。"
+        echo "  地址格式无效，已留空，可稍后在管理面板 [11] V4/V6订阅切换 设置。"
         _PICK=""
     fi
 
@@ -4147,42 +4112,6 @@ rebuild() {
     fi
 }
 
-view_config() {
-
-    list_configs
-
-    echo
-    printf "输入编号或 Tag："
-    read INPUT
-
-    [ -n "$INPUT" ] || return
-
-    case "$INPUT" in
-        ''|*[!0-9]*) TAG="$INPUT" ;;
-        *) TAG="$(find_tag_by_number "$INPUT")" ;;
-    esac
-
-    [ -n "$TAG" ] || {
-        echo "没有找到。"
-        return
-    }
-
-    FILE=""
-
-    for F in "$BASE/inbounds"/*.json; do
-        [ -f "$F" ] || continue
-        if [ "$(jq -r '.tag' "$F")" = "$TAG" ]; then
-            FILE="$F"
-            break
-        fi
-    done
-
-    if [ -n "$FILE" ]; then
-        jq . "$FILE"
-    else
-        echo "没有找到。"
-    fi
-}
 
 delete_config() {
 
@@ -4457,7 +4386,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 9 更新内核）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 8 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4465,7 +4394,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 10 更新脚本）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 9 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4657,23 +4586,22 @@ while :; do
     echo
     printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
     printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 添加配置          ${C_GREEN}[2]${C_RESET} 更改配置"
-    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 查看配置          ${C_GREEN}[4]${C_RESET} 删除配置"
-    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 分享链接 / 订阅"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 删除配置          ${C_GREEN}[4]${C_RESET} 分享链接 / 订阅"
     echo
     printf '%b\n' "  ${C_CYAN}【服务与网络】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[6]${C_RESET} 服务状态          ${C_GREEN}[7]${C_RESET} 回国流量屏蔽"
+    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 服务状态          ${C_GREEN}[6]${C_RESET} 回国流量屏蔽"
     echo
     printf '%b\n' "  ${C_CYAN}【配置与更新】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[8]${C_RESET} 证书管理         ${C_GREEN}[9]${C_RESET} 更新内核"
-    printf '%b\n' "    ${C_GREEN}[10]${C_RESET} 更新脚本"
+    printf '%b\n' "    ${C_GREEN}[7]${C_RESET} 证书管理         ${C_GREEN}[8]${C_RESET} 更新内核"
+    printf '%b\n' "    ${C_GREEN}[9]${C_RESET} 更新脚本"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
-    printf '%b\n' "    ${C_RED}[11]${C_RESET} 卸载          ${C_GREEN}[12]${C_RESET} V4/V6订阅切换"
+    printf '%b\n' "    ${C_RED}[10]${C_RESET} 卸载          ${C_GREEN}[11]${C_RESET} V4/V6订阅切换"
     echo
     printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
     echo
-    printf '%b' "  请输入选项 [0-12]："
+    printf '%b' "  请输入选项 [0-11]："
     read MENU
 
     case "$MENU" in
@@ -4698,26 +4626,21 @@ while :; do
             ;;
 
         3)
-            view_config
-            pause
-            ;;
-
-        4)
             delete_config
             pause
             ;;
 
-        5)
+        4)
             show_links
             pause
             ;;
 
-        6)
+        5)
             service_status
             pause
             ;;
 
-        7)
+        6)
             sh "$BASE/block-cn.sh" menu
             CN_RC=$?
 
@@ -4733,7 +4656,7 @@ while :; do
             pause
             ;;
 
-        8)
+        7)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
@@ -4751,17 +4674,17 @@ while :; do
             pause
             ;;
 
-        9)
+        8)
             switch_kernel
             pause
             ;;
 
-        10)
+        9)
             update_script
             pause
             ;;
 
-        11)
+        10)
             echo
             if ask_yes_no "确认卸载？"; then
                 service_stop 2>/dev/null || true
@@ -4789,7 +4712,7 @@ while :; do
             fi
             ;;
 
-        12)
+        11)
             client_address_menu
             pause
             ;;
