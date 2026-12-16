@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.6"
+SCRIPT_VERSION="2026.12.16.7"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -3453,6 +3453,20 @@ BASE="/etc/sing-box"
 BIN="/usr/local/bin/sing-box"
 DEPLOY_REPO="__DEPLOY_REPO__"
 
+if [ -t 1 ]; then
+    C_RESET='\033[0m'
+    C_CYAN='\033[36m'
+    C_GREEN='\033[32m'
+    C_YELLOW='\033[33m'
+    C_RED='\033[31m'
+else
+    C_RESET=""
+    C_CYAN=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_RED=""
+fi
+
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
 CERT_DEFAULT_SNI="www.bing.com"
@@ -4265,58 +4279,90 @@ update_menu() {
 
 while :; do
 
-    echo
-
-    echo "================================================"
-    echo "             sing-box 管理面板"
-    echo "================================================"
-
-    echo
+    [ -t 1 ] && clear 2>/dev/null || true
 
     VER="$(cat "$BASE/sing-box-version" 2>/dev/null)"
     if [ -z "$VER" ]; then
         VER="$( ( "$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}' ) 2>/dev/null )"
         if [ -n "$VER" ]; then
-            printf '%s
-' "$VER" > "$BASE/sing-box-version"
+            printf '%s\n' "$VER" > "$BASE/sing-box-version"
         fi
     fi
-    if [ -n "$VER" ]; then
-        echo "sing-box version $VER"
+    [ -n "$VER" ] || VER="unknown"
+
+    NODE_COUNT=0
+    for _F in "$BASE/inbounds"/*.json; do
+        [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
+    done
+
+    OS_LABEL="$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release 2>/dev/null | head -n 1)"
+    [ -n "$OS_LABEL" ] || OS_LABEL="$(uname -s 2>/dev/null)"
+    [ -n "$OS_LABEL" ] || OS_LABEL="Linux"
+
+    if command -v systemctl >/dev/null 2>&1; then
+        INIT_MODE="systemd"
+        if systemctl is-active --quiet sing-box 2>/dev/null; then
+            SVC_STATE="${C_GREEN}● 运行中${C_RESET}"
+        else
+            SVC_STATE="${C_RED}○ 已停止${C_RESET}"
+        fi
+    else
+        INIT_MODE="direct"
+        if pgrep -f "^$BIN" >/dev/null 2>&1; then
+            SVC_STATE="${C_GREEN}● 运行中${C_RESET}"
+        else
+            SVC_STATE="${C_RED}○ 已停止${C_RESET}"
+        fi
     fi
 
-        echo "内核类型：sing-box-extended-lite（支持 XHTTP / Snell v6）"
+    SUB_WRAPPER="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
+    SUB_PORT_SHOW="$(cat "$BASE/sub-port" 2>/dev/null)"
+    if [ -n "$SUB_WRAPPER" ] && kill -0 "$SUB_WRAPPER" 2>/dev/null; then
+        if [ -n "$SUB_PORT_SHOW" ]; then
+            SUB_STATE="${C_GREEN}● 运行中${C_RESET}（端口 $SUB_PORT_SHOW）"
+        else
+            SUB_STATE="${C_GREEN}● 运行中${C_RESET}"
+        fi
+    else
+        SUB_STATE="${C_RED}○ 未运行${C_RESET}"
+    fi
 
     if [ -f "$BASE/route.json" ]; then
-        echo "回国流量屏蔽：已开启"
+        BLOCK_STATE="${C_GREEN}已开启${C_RESET}"
     else
-        echo "回国流量屏蔽：已关闭"
+        BLOCK_STATE="${C_YELLOW}已关闭${C_RESET}"
     fi
 
     echo
-
-    list_configs
-
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}             sing-box 管理面板${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
-    echo "1. 添加配置"
-    echo "2. 更改配置"
-    echo "3. 查看配置"
-    echo "4. 删除配置"
-    echo "5. 分享链接 / 订阅"
-    echo "6. 服务状态"
-    echo "7. DNS"
-    echo "8. 回国流量屏蔽"
-    echo "9. BBR"
-    echo "10. 证书管理（acme / 已有证书目录 / 恢复自签）"
-    echo "11. 更新内核（extended-lite）"
-    echo "12. 校验配置"
-    echo "13. 查看日志"
-    echo "14. 更新"
-    echo "15. 卸载"
-    echo "16. 退出"
-
+    printf '%b\n' "  系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  模式: ${C_CYAN}${INIT_MODE}${C_RESET}"
+    printf '%b\n' "  sing-box ${C_CYAN}${VER}${C_RESET}: ${SVC_STATE}  |  节点: ${NODE_COUNT}"
+    printf '%b\n' "  订阅服务: ${SUB_STATE}  |  回国流量屏蔽: ${BLOCK_STATE}"
     echo
-    printf "请选择："
+    printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 添加配置          ${C_GREEN}[2]${C_RESET} 更改配置"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 查看配置          ${C_GREEN}[4]${C_RESET} 删除配置"
+    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 分享链接 / 订阅"
+    echo
+    printf '%b\n' "  ${C_CYAN}【服务与网络】${C_RESET}"
+    printf '%b\n' "    ${C_GREEN}[6]${C_RESET} 服务状态          ${C_GREEN}[7]${C_RESET} DNS"
+    printf '%b\n' "    ${C_GREEN}[8]${C_RESET} 回国流量屏蔽      ${C_GREEN}[9]${C_RESET} BBR"
+    echo
+    printf '%b\n' "  ${C_CYAN}【配置与更新】${C_RESET}"
+    printf '%b\n' "    ${C_GREEN}[10]${C_RESET} 证书管理         ${C_GREEN}[11]${C_RESET} 更新内核"
+    printf '%b\n' "    ${C_GREEN}[12]${C_RESET} 校验配置         ${C_GREEN}[13]${C_RESET} 查看日志"
+    printf '%b\n' "    ${C_GREEN}[14]${C_RESET} 更新"
+    echo
+    printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
+    printf '%b\n' "    ${C_RED}[15]${C_RESET} 卸载"
+    echo
+    printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
+    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
+    echo
+    printf '%b' "  请输入选项 [0-16]："
     read MENU
 
     case "$MENU" in

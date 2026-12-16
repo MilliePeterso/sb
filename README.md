@@ -36,6 +36,10 @@ sb
 
 脚本会创建 `sb` 命令；旧的 `lsb`、`singbox` 命令和 `install-singbox.sh` 安装入口已移除。安装脚本会自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 XHTTP、Snell v6、AnyTLS、Hysteria2。
 
+## 管理面板
+
+安装后输入 `sb` 进入。面板顶部显示系统、运行模式、sing-box 版本、运行状态、节点数、订阅服务状态和回国流量屏蔽状态；菜单按「节点管理 / 服务与网络 / 配置与更新 / 系统」分组，并使用 `[编号]` 与终端颜色显示。
+
 ## 端口与订阅
 
 添加协议时输入第一个端口，之后按选择顺序每个协议依次 +1。全部添加时默认使用 40443、40444、40445、40446。
