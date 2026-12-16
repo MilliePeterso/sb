@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.5"
+SCRIPT_VERSION="2026.12.16.6"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -2985,183 +2985,6 @@ uninstall_all() {
 }
 
 # ==========================================================
-# Management panel
-# ==========================================================
-
-management_panel() {
-
-    while :; do
-
-        clear
-
-        echo "================================================"
-        echo "             sing-box 管理面板"
-        echo "================================================"
-        echo
-
-        VER="$(cat "$BASE/sing-box-version" 2>/dev/null)"
-        if [ -n "$VER" ]; then
-            echo "sing-box version $VER"
-        else
-            "$BIN" version 2>/dev/null | head -n 1
-        fi
-
-        echo "内核类型：sing-box-extended-lite（支持 XHTTP / Snell v6）"
-
-        if [ -f "$BASE/route.json" ]; then
-            echo "回国流量屏蔽：已开启"
-        else
-            echo "回国流量屏蔽：已关闭"
-        fi
-
-        echo
-
-        list_configs
-
-        echo
-        echo "------------------------------------------------"
-        echo "1. 添加配置"
-        echo "2. 更改配置"
-        echo "3. 查看配置"
-        echo "4. 删除配置"
-        echo "5. 查看分享链接 / 订阅"
-        echo "6. 服务状态"
-        echo "7. 启动"
-        echo "8. 停止"
-        echo "9. 重启"
-        echo "10. 校验配置"
-        echo "11. 查看日志"
-        echo "12. DNS 设置"
-        echo "13. 回国流量屏蔽（默认开）"
-        echo "14. BBR 状态"
-        echo "15. 更新 sing-box"
-        echo "16. 卸载"
-        echo "0. 退出"
-        echo "------------------------------------------------"
-        echo
-
-        printf "请选择："
-        read MENU
-
-        case "$MENU" in
-
-        1)
-            add_config_menu
-            pause
-            ;;
-
-        2)
-            edit_config
-            pause
-            ;;
-
-        3)
-            view_config
-            pause
-            ;;
-
-        4)
-            delete_config
-            pause
-            ;;
-
-        5)
-            show_links
-            pause
-            ;;
-
-        6)
-            service_status
-            pause
-            ;;
-
-        7)
-            start_service
-            pause
-            ;;
-
-        8)
-            stop_service
-            pause
-            ;;
-
-        9)
-            rebuild_config
-            start_service
-            pause
-            ;;
-
-        10)
-            "$BIN" check -c "$CONFIG"
-            pause
-            ;;
-
-        11)
-
-            if command_exists journalctl; then
-                journalctl -u sing-box --no-pager -n 100
-            elif [ -f /var/log/sing-box.log ]; then
-                tail -n 100 /var/log/sing-box.log
-            else
-                echo "没有日志。"
-            fi
-
-            pause
-            ;;
-
-        12)
-            configure_dns
-            rebuild_config
-            start_service
-            pause
-            ;;
-
-        13)
-            sh "$BASE/block-cn.sh" menu
-            CN_RC=$?
-
-            if [ "$CN_RC" = "0" ]; then
-                if rebuild_config && start_service; then
-                    echo "已应用。"
-                else
-                    echo "配置校验失败，已保留原配置。"
-                    echo "可执行 sh $BASE/block-cn.sh off 回退后重试。"
-                fi
-            fi
-
-            pause
-            ;;
-
-        14)
-            echo
-            cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
-            echo
-            cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || true
-            pause
-            ;;
-
-        15)
-            update_singbox
-            pause
-            ;;
-
-        16)
-            uninstall_all
-            ;;
-
-        0)
-            exit 0
-            ;;
-
-        *)
-            echo "无效选项。"
-            pause
-            ;;
-        esac
-    done
-}
-
-# ==========================================================
 # 回国流量屏蔽开关（独立助手，主脚本与面板共用）
 # ==========================================================
 
@@ -4302,7 +4125,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 17 更新）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 14 更新）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4310,7 +4133,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 17 更新）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 14 更新）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4480,20 +4303,17 @@ while :; do
     echo "3. 查看配置"
     echo "4. 删除配置"
     echo "5. 分享链接 / 订阅"
-    echo "6. 启动"
-    echo "7. 停止"
-    echo "8. 重启"
-    echo "9. 服务状态"
-    echo "10. DNS"
-    echo "11. 回国流量屏蔽"
-    echo "12. BBR"
-    echo "13. 证书管理（acme / 已有证书目录 / 恢复自签）"
-    echo "14. 更新内核（extended-lite）"
-    echo "15. 校验配置"
-    echo "16. 查看日志"
-    echo "17. 更新"
-    echo "18. 卸载"
-    echo "19. 退出"
+    echo "6. 服务状态"
+    echo "7. DNS"
+    echo "8. 回国流量屏蔽"
+    echo "9. BBR"
+    echo "10. 证书管理（acme / 已有证书目录 / 恢复自签）"
+    echo "11. 更新内核（extended-lite）"
+    echo "12. 校验配置"
+    echo "13. 查看日志"
+    echo "14. 更新"
+    echo "15. 卸载"
+    echo "16. 退出"
 
     echo
     printf "请选择："
@@ -4536,26 +4356,11 @@ while :; do
             ;;
 
         6)
-            service_start
-            pause
-            ;;
-
-        7)
-            service_stop
-            pause
-            ;;
-
-        8)
-            service_restart
-            pause
-            ;;
-
-        9)
             service_status
             pause
             ;;
 
-        10)
+        7)
             echo "DNS 配置文件：$BASE/dns.json"
             cat "$BASE/dns.json" 2>/dev/null
             echo
@@ -4618,7 +4423,7 @@ DNSEOF
             pause
             ;;
 
-        11)
+        8)
             sh "$BASE/block-cn.sh" menu
             CN_RC=$?
 
@@ -4634,7 +4439,7 @@ DNSEOF
             pause
             ;;
 
-        12)
+        9)
             echo "Current:"
             cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
             echo
@@ -4651,7 +4456,7 @@ DNSEOF
             pause
             ;;
 
-        13)
+        10)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
@@ -4669,29 +4474,29 @@ DNSEOF
             pause
             ;;
 
-        14)
+        11)
             switch_kernel
             pause
             ;;
 
-        15)
+        12)
             "$BIN" check -c "$BASE/config.json"
             pause
             ;;
 
-        16)
+        13)
             if command -v journalctl >/dev/null 2>&1; then
                 journalctl -u sing-box --no-pager -n 100
             fi
             pause
             ;;
 
-        17)
+        14)
             update_menu
             pause
             ;;
 
-        18)
+        15)
             echo
             if ask_yes_no "确认卸载？"; then
                 service_stop 2>/dev/null || true
@@ -4719,7 +4524,7 @@ DNSEOF
             fi
             ;;
 
-        19)
+        16)
             exit 0
             ;;
 
