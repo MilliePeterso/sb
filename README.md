@@ -52,7 +52,7 @@ sb
 
 - `Clash/Mihomo本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：包含全部四个协议（含 Snell v6）
 - Clash 代理组为 `🛡️故障切换`，类型 `fallback`；顺序固定为 xhttp → Snell v6 → AnyTLS → Hysteria2，只在当前节点健康检查失败时切换到下一个可用节点，不按延迟切换
-- 还包含 `📺影音社交`（`fallback`，Hysteria2 → xhttp → Snell v6 → AnyTLS；仅分流 Telegram / Instagram / YouTube / Twitter / TikTok）和 `🚫广告拦截`（`select`，`REJECT` / `DIRECT`）分组
+- 还包含 `🖥️影音社交`（`fallback`，Hysteria2 → xhttp → Snell v6 → AnyTLS；仅分流 Telegram / Instagram / YouTube / Twitter / TikTok）和 `🚫广告拦截`（`select`，`REJECT` / `DIRECT`）分组
 - Clash 通过 anti-AD 规则集拦截广告，规则源为 `https://anti-ad.net/clash.yaml`，默认走 `🚫广告拦截` 的 `REJECT`
 - 国内网站通过 ChinaMax 规则集直连，规则源为 jsDelivr 上的 `ChinaMax_Classical.yaml`
 - 规则按「本地/局域网直连 → anti-AD 广告拦截 → 五应用代理 → 国内直连 → MATCH 故障切换」顺序匹配
