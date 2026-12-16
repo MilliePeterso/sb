@@ -191,3 +191,27 @@ sing-box run -c client.json
 - Hysteria2 客户端必须同时填写 `obfs: salamander` 和对应 `obfs-password`
 - XHTTP 的 `x_padding_*` 是客户端和服务端必须完全一致的参数
 - REALITY 的 SNI 与握手目标默认 `itunes.apple.com`，可替换成其他支持 TLS 1.3 的目标域名
+
+## 订阅导入失败排查
+
+1. 订阅端口需要单独放行：它是**第一个节点端口的前一位**（默认 TCP `40442`），NAT 小鸡要在服务商面板额外映射这个 TCP 端口，防火墙也要放行。
+2. 在服务器上确认服务在监听：
+
+```bash
+cat /etc/sing-box/subscription.info
+cat /etc/sing-box/sub-port
+ss -lntp | grep "$(cat /etc/sing-box/sub-port)"
+```
+
+3. 本机测试订阅响应：
+
+```bash
+# token 和端口从 subscription.info 获取
+curl -I "http://127.0.0.1:40442/<token>/v2ray"
+curl -I "http://127.0.0.1:40442/<token>/clash.yaml"
+```
+
+4. 导入时区分格式：Clash / Clash Verge Rev 使用 `/clash.yaml`，v2rayN 使用 `/v2ray`。Clash 客户端需使用支持 XHTTP 和 Snell v6 的 Mihomo 版本（Snell v6 至少需要 Mihomo 1.19.34）。
+5. Alpine 上提供订阅 HTTP 服务的程序来自 `busybox-extras` 包，脚本会自动安装；老版本升级脚本后请更新脚本并重启订阅服务。
+6. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败。请先确认服务器能访问外网，再重新生成链接。
+

@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.8"
+SCRIPT_VERSION="2026.12.16.9"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -536,6 +536,7 @@ install_dependencies() {
             coreutils \
             openssl \
             busybox \
+            busybox-extras \
             >/dev/null 2>&1
 
     else
@@ -592,6 +593,13 @@ install_dependencies() {
     for c in curl tar gzip jq openssl busybox; do
         command_exists "$c" || MISSING="${MISSING:+$MISSING }$c"
     done
+
+    # Alpine 的 httpd 在 busybox-extras 包里；Debian 用 busybox 的 httpd applet
+    if ! command_exists httpd && [ ! -x /usr/sbin/httpd ]; then
+        if ! command_exists busybox || ! busybox --list 2>/dev/null | grep -qx httpd; then
+            MISSING="${MISSING:+$MISSING }busybox-extras"
+        fi
+    fi
 
     if [ -n "$MISSING" ]; then
 
@@ -2124,9 +2132,23 @@ SUBEOF
 #!/bin/sh
 
 BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export PATH
 CHILD=""
 LOCK="$BASE/.subscription.lock"
 PIDFILE="$BASE/.subscription-httpd.pid"
+HTTPD_MODE=""
+HTTPD_BIN=""
+
+if command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx httpd; then
+    HTTPD_MODE="busybox"
+elif [ -x /usr/sbin/httpd ]; then
+    HTTPD_MODE="direct"
+    HTTPD_BIN="/usr/sbin/httpd"
+elif command -v httpd >/dev/null 2>&1; then
+    HTTPD_MODE="direct"
+    HTTPD_BIN="$(command -v httpd)"
+fi
 
 cleanup() {
     [ -n "$CHILD" ] && kill -9 "$CHILD" 2>/dev/null
@@ -2150,7 +2172,14 @@ trap cleanup TERM INT
 while :; do
     if [ -s "$BASE/sub-port" ] && [ -d "$BASE/subscription" ]; then
         PORT="$(cat "$BASE/sub-port")"
-        busybox httpd -f -p "$PORT" -h "$BASE/subscription" &
+        if [ "$HTTPD_MODE" = "busybox" ]; then
+            busybox httpd -f -p "$PORT" -h "$BASE/subscription" &
+        elif [ "$HTTPD_MODE" = "direct" ]; then
+            "$HTTPD_BIN" -f -p "$PORT" -h "$BASE/subscription" &
+        else
+            sleep 2
+            continue
+        fi
         CHILD=$!
         echo "$CHILD" > "$PIDFILE"
         while kill -0 "$CHILD" 2>/dev/null; do
@@ -2208,6 +2237,8 @@ show_subscription_info() {
     sed -n 's|^CLASH_URL=|Clash/Mihomo本地IP订阅地址：|p' "$SUB_INFO"
     sed -n 's|^V2RAY_URL=|v2ray本地IP订阅地址：|p' "$SUB_INFO"
     sed -n 's|^PORT=|订阅端口：|p' "$SUB_INFO"
+    _P="$(sed -n 's/^PORT=//p' "$SUB_INFO" 2>/dev/null)"
+    [ -n "$_P" ] && printf '  提示：外部导入需在防火墙/NAT 放行 TCP %s\n' "$_P"
 }
 
 # ==========================================================
@@ -4111,6 +4142,8 @@ show_links() {
         sed -n 's|^CLASH_URL=|Clash/Mihomo本地IP订阅地址：|p' "$BASE/subscription.info"
         sed -n 's|^V2RAY_URL=|v2ray本地IP订阅地址：|p' "$BASE/subscription.info"
         sed -n 's|^PORT=|订阅端口：|p' "$BASE/subscription.info"
+        _P="$(sed -n 's/^PORT=//p' "$BASE/subscription.info" 2>/dev/null)"
+        [ -n "$_P" ] && printf '  提示：外部导入需在防火墙/NAT 放行 TCP %s\n' "$_P"
     fi
 
     if [ "$CERT_INSECURE" = "0" ]; then
@@ -4332,12 +4365,18 @@ while :; do
 
     SUB_WRAPPER="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
     SUB_PORT_SHOW="$(cat "$BASE/sub-port" 2>/dev/null)"
-    if [ -n "$SUB_WRAPPER" ] && kill -0 "$SUB_WRAPPER" 2>/dev/null; then
+    SUB_LISTENING=0
+    if [ -n "$SUB_PORT_SHOW" ] && command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | grep -qE "[:.]${SUB_PORT_SHOW}[[:space:]]" && SUB_LISTENING=1
+    fi
+    if [ "$SUB_LISTENING" = "1" ]; then
         if [ -n "$SUB_PORT_SHOW" ]; then
             SUB_STATE="${C_GREEN}● 运行中${C_RESET}（端口 $SUB_PORT_SHOW）"
         else
             SUB_STATE="${C_GREEN}● 运行中${C_RESET}"
         fi
+    elif [ -n "$SUB_WRAPPER" ] && kill -0 "$SUB_WRAPPER" 2>/dev/null; then
+        SUB_STATE="${C_YELLOW}● 未监听${C_RESET}"
     else
         SUB_STATE="${C_RED}○ 未运行${C_RESET}"
     fi
@@ -5059,6 +5098,10 @@ main() {
 
     if [ "${1:-}" = "--update-components" ]; then
         detect_os
+        install_dependencies || {
+            echo "依赖安装失败，已中止组件更新。"
+            exit 1
+        }
         install_service
         install_link_generator
         install_manager
