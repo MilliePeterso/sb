@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.21"
+SCRIPT_VERSION="2026.12.16.22"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -4352,10 +4352,9 @@ client_address_menu() {
     echo
     printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 使用 IPv4"
     printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用 IPv6"
-    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 手动输入"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
     echo
-    printf "  请输入选项 [0-3]："
+    printf "  请输入选项 [0-2]："
     read _C
 
     _NEW=""
@@ -4363,20 +4362,16 @@ client_address_menu() {
         1)
             _NEW="$_V4"
             if [ -z "$_NEW" ]; then
-                echo "未检测到 IPv4，请选择手动输入。"
+                echo "未检测到 IPv4。"
                 return
             fi
             ;;
         2)
             _NEW="$_V6"
             if [ -z "$_NEW" ]; then
-                echo "未检测到 IPv6，请选择手动输入。"
+                echo "未检测到 IPv6。"
                 return
             fi
-            ;;
-        3)
-            printf "  请输入客户端 IP："
-            read _NEW
             ;;
         0|'') return ;;
         *)
@@ -4385,9 +4380,8 @@ client_address_menu() {
             ;;
     esac
 
-    _NEW="$(printf '%s' "$_NEW" | tr -d ' \r\n' | sed 's/^\[//; s/\]$//')"
     if ! client_ip_valid "$_NEW"; then
-        echo "地址格式无效。请输入 IPv4 或 IPv6 地址。"
+        echo "地址格式无效。"
         return
     fi
 
