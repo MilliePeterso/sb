@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.26"
+SCRIPT_VERSION="2026.12.16.27"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -3817,6 +3817,10 @@ update_script() {
     echo " 更新脚本"
     echo "=========================================="
 
+    OLD_SV="$(cat "$BASE/script-version" 2>/dev/null)"
+    [ -n "$OLD_SV" ] || OLD_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
+    [ -n "$OLD_SV" ] || OLD_SV="未知"
+
     check_updates
 
     echo "下载最新脚本..."
@@ -3825,8 +3829,35 @@ update_script() {
         return
     }
     chmod +x /usr/local/bin/sb.sh
-    sh /usr/local/bin/sb.sh --update-components
-    echo "脚本已更新，面板即将自动重启..."
+
+    sh -n /usr/local/bin/sb.sh || {
+        echo "新脚本语法校验失败。"
+        return
+    }
+
+    DL_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
+    if [ -z "$DL_SV" ]; then
+        echo "新脚本版本读取失败。"
+        return
+    fi
+
+    if ! sh /usr/local/bin/sb.sh --update-components; then
+        echo "组件更新失败，保留当前面板。"
+        return
+    fi
+
+    NEW_SV="$(cat "$BASE/script-version" 2>/dev/null)"
+    if [ -z "$NEW_SV" ] || [ "$NEW_SV" != "$DL_SV" ]; then
+        echo "版本校验失败：下载 $DL_SV，安装后 ${NEW_SV:-未知}。"
+        return
+    fi
+
+    if [ "$OLD_SV" = "$NEW_SV" ]; then
+        echo "当前已是最新脚本版本：$NEW_SV（组件已刷新）"
+    else
+        echo "脚本版本：$OLD_SV -> $NEW_SV"
+    fi
+    echo "面板即将自动重启..."
     sleep 1
     exec /usr/local/bin/sing-box-manager
 }
@@ -3843,6 +3874,10 @@ while :; do
         fi
     fi
     [ -n "$VER" ] || VER="unknown"
+
+    SCRIPT_VER="$(cat "$BASE/script-version" 2>/dev/null)"
+    [ -n "$SCRIPT_VER" ] || SCRIPT_VER="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
+    [ -n "$SCRIPT_VER" ] || SCRIPT_VER="unknown"
 
     NODE_COUNT=0
     for _F in "$BASE/inbounds"/*.json; do
@@ -3902,7 +3937,8 @@ while :; do
     printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
     printf '%b\n' "  系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  模式: ${C_CYAN}${INIT_MODE}${C_RESET}"
-    printf '%b\n' "  sing-box ${C_CYAN}${VER}${C_RESET}: ${SVC_STATE}"
+    printf '%b\n' "  sing-box 内核 ${C_CYAN}${VER}${C_RESET}: ${SVC_STATE}"
+    printf '%b\n' "  脚本版本: ${C_CYAN}${SCRIPT_VER}${C_RESET}"
     printf '%b\n' "  客户端地址: ${C_CYAN}${CLIENT_ADDR}${C_RESET}  |  节点: ${NODE_COUNT}"
     printf '%b\n' "  订阅服务: ${SUB_STATE}  |  回国流量屏蔽: ${BLOCK_STATE}"
     echo
