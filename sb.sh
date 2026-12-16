@@ -1273,6 +1273,18 @@ EOF
 # DNS
 # ==========================================================
 
+apply_protocol_defaults() {
+    _F="$BASE/inbounds/anytls.json"
+    if [ -f "$_F" ] && command_exists jq; then
+        if jq '.padding_scheme = ["stop=2", "0=100-200", "1=100-200"] | .tls.alpn = ["http/1.1"]' "$_F" > "$_F.opt" 2>/dev/null; then
+            mv -f "$_F.opt" "$_F"
+            chmod 600 "$_F" 2>/dev/null || true
+        else
+            rm -f "$_F.opt"
+        fi
+    fi
+}
+
 ensure_default_dns() {
 
     DNS_FILE="$BASE/dns.json"
@@ -4674,6 +4686,7 @@ main() {
         install_service
         install_link_generator
         install_manager
+        apply_protocol_defaults
         ensure_default_dns
         if ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
             rebuild_config && start_service
