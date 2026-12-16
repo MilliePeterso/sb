@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.16"
+SCRIPT_VERSION="2026.12.16.17"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -285,7 +285,7 @@ export GOMEMLIMIT=24MiB
 
 # 随机端口：同一秒内多次调用必须不同。
 # 旧的 awk 'BEGIN{srand()}' 以秒为种子，同一秒内多次调用返回同一个端口，
-# 「全部添加」时多个协议会撞在同一端口，服务起不来。
+# 一次安装四个协议时多个节点会撞在同一端口，服务起不来。
 # 这里改用 /dev/urandom，并把已分配端口记到文件（command substitution 是子 shell，
 # 变量传不出来），再额外避开系统里已在监听的端口。
 random_port() {
@@ -2608,24 +2608,22 @@ add_config_menu() {
     done
 
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}  |  当前节点: ${NODE_COUNT}"
-    echo
-    printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} VLESS + XHTTP + REALITY（填充混淆）"
-    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} Snell v6（流量塑形）"
-    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} AnyTLS（TLS + 填充方案）"
-    printf '%b\n' "    ${C_GREEN}[4]${C_RESET} Hysteria2（Salamander 混淆）"
-    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 全部添加"
-    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
+    printf '%b\n' "  协议: ${C_CYAN}XHTTP / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
 
-    printf "  请输入选项（可多选，如 1,3）："
-    read N
+    _NEED=0
+    for _T in xhttp snell anytls hysteria2; do
+        [ -f "$INBOUND_DIR/$_T.json" ] || _NEED=1
+    done
+    if [ "$_NEED" = "0" ]; then
+        echo "  四个协议均已存在，无需添加。"
+        return 0
+    fi
 
-    case "$N" in
-        ''|0) return ;;
-    esac
+    echo "  将添加全部四个协议（已存在的自动跳过）。"
+    echo
 
-    run_selection "$N"
+    run_selection 5 || return 1
 
     if rebuild_config; then
         start_service
@@ -3739,7 +3737,7 @@ export GOMEMLIMIT=24MiB
 
 # 随机端口：同一秒内多次调用必须不同。
 # 旧的 awk 'BEGIN{srand()}' 以秒为种子，同一秒内多次调用返回同一个端口，
-# 「全部添加」时多个协议会撞在同一端口，服务起不来。
+# 一次安装四个协议时多个节点会撞在同一端口，服务起不来。
 # 这里改用 /dev/urandom，并把已分配端口记到文件（command substitution 是子 shell，
 # 变量传不出来），再额外避开系统里已在监听的端口。
 random_port() {
@@ -5188,44 +5186,24 @@ initial_setup() {
 
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
     printf '%b\n' "  证书: ${C_CYAN}${CERT_SNI}${C_RESET}  |  回国流量屏蔽: ${BLOCK_UI}"
+    printf '%b\n' "  协议: ${C_CYAN}XHTTP / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
-    printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} VLESS + XHTTP + REALITY（填充混淆）"
-    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} Snell v6（流量塑形）"
-    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} AnyTLS（TLS + 填充方案）"
-    printf '%b\n' "    ${C_GREEN}[4]${C_RESET} Hysteria2（Salamander 混淆）"
-    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 全部添加"
-    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 暂不添加"
+    echo "  正在安装全部四个协议..."
     echo
 
-    printf "  请输入选项（可多选，如 1,3；0 或直接回车跳过）："
-    read INIT
+    run_selection 5 || exit 1
 
-    if [ -n "$INIT" ] && [ "$INIT" != "0" ]; then
-
-        run_selection "$INIT"
-
-        if ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
-
-            rebuild_config || exit 1
-
-            start_service
-
-            "$BASE/generate-links.sh"
-
-        else
-
-            echo
-            echo "没有添加任何配置。"
-
-        fi
-
-    else
-
+    if ! ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
         echo
-        echo "暂不添加配置，之后可用 sb 管理面板添加。"
-        echo
+        echo "没有生成协议配置，安装中止。"
+        exit 1
     fi
+
+    rebuild_config || exit 1
+
+    start_service
+
+    "$BASE/generate-links.sh"
 
     ui_title "安装完成"
 
