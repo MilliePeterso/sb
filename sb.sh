@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.10"
+SCRIPT_VERSION="2026.12.16.11"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -1982,7 +1982,20 @@ log-level: info
 proxies:
 YAMLEOF
 
+# 故障切换顺序固定为 xhttp → snell → anytls → hysteria2
+INBOUND_FILES=""
+for _ORDER_TAG in xhttp snell anytls hysteria2; do
+    [ -f "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
+done
 for F in "$BASE/inbounds"/*.json; do
+    [ -f "$F" ] || continue
+    case "$F" in
+        "$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json") continue ;;
+    esac
+    INBOUND_FILES="$INBOUND_FILES $F"
+done
+
+for F in $INBOUND_FILES; do
     [ -f "$F" ] || continue
 
     TYPE="$(jq -r '.type' "$F")"
@@ -2118,14 +2131,18 @@ fi
 if [ -s "$GROUP_TMP" ]; then
     cat >> "$YAML_TMP" <<'YAMLEOF'
 proxy-groups:
-  - name: "PROXY"
-    type: select
+  - name: "🛡️故障切换"
+    type: fallback
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    timeout: 5000
+    lazy: true
     proxies:
 YAMLEOF
     cat "$GROUP_TMP" >> "$YAML_TMP"
     cat >> "$YAML_TMP" <<'YAMLEOF'
 rules:
-  - "MATCH,PROXY"
+  - "MATCH,🛡️故障切换"
 YAMLEOF
     mv "$YAML_TMP" "$ENDPOINT/clash.yaml"
 fi
