@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.9"
+SCRIPT_VERSION="2026.12.16.10"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -49,6 +49,7 @@ SUB_INFO="$BASE/subscription.info"
 SUB_PORT_FILE="$BASE/sub-port"
 SUB_LOCK="$BASE/.subscription.lock"
 SUB_PID_FILE="$BASE/.subscription-httpd.pid"
+SERVER_IP_FILE="$BASE/server-ip"
 
 if [ -t 1 ]; then
     C_RESET='\033[0m'
@@ -1885,6 +1886,7 @@ BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 LINK_DIR="$BASE/links"
 SUB_DIR="$BASE/subscription"
 TOKEN_FILE="$BASE/sub-token"
+SERVER_IP_FILE="$BASE/server-ip"
 
 CERT_INSECURE="1"
 [ -f "$BASE/cert-source.conf" ] && . "$BASE/cert-source.conf"
@@ -1898,12 +1900,27 @@ fi
 
 IP="${SERVER_IP:-}"
 if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
+    if [ -s "$SERVER_IP_FILE" ]; then
+        IP="$(sed -n '1p' "$SERVER_IP_FILE" 2>/dev/null | tr -d ' \r\n')"
+    fi
+fi
+if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
     IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
     [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
     [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -6 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -6 -fsSL --max-time 4 https://ipv6.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
     [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
     [ -n "$IP" ] || IP="YOUR_SERVER_IP"
+    if [ "$IP" != "YOUR_SERVER_IP" ]; then
+        printf '%s\n' "$IP" > "$SERVER_IP_FILE"
+        chmod 644 "$SERVER_IP_FILE" 2>/dev/null || true
+    fi
 fi
+case "$IP" in
+    *:*) HOST="[$IP]" ;;
+    *) HOST="$IP" ;;
+esac
 
 rm -f "$BASE/sub-port" "$BASE/subscription.info"
 
@@ -2117,8 +2134,8 @@ fi
     printf '%s\n' "IP=$IP"
     printf '%s\n' "PORT=$SUB_PORT"
     printf '%s\n' "TOKEN=$TOKEN"
-    [ -f "$ENDPOINT/v2ray" ] && printf '%s\n' "V2RAY_URL=http://$IP:$SUB_PORT/$TOKEN/v2ray"
-    [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=http://$IP:$SUB_PORT/$TOKEN/clash.yaml"
+    [ -f "$ENDPOINT/v2ray" ] && printf '%s\n' "V2RAY_URL=http://$HOST:$SUB_PORT/$TOKEN/v2ray"
+    [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=http://$HOST:$SUB_PORT/$TOKEN/clash.yaml"
 } > "$BASE/subscription.info"
 
 chmod 644 "$ENDPOINT"/* 2>/dev/null || true
@@ -2172,10 +2189,15 @@ trap cleanup TERM INT
 while :; do
     if [ -s "$BASE/sub-port" ] && [ -d "$BASE/subscription" ]; then
         PORT="$(cat "$BASE/sub-port")"
+        _VIP="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
+        case "$_VIP" in
+            *:*) BIND="[::]:$PORT" ;;
+            *) BIND="$PORT" ;;
+        esac
         if [ "$HTTPD_MODE" = "busybox" ]; then
-            busybox httpd -f -p "$PORT" -h "$BASE/subscription" &
+            busybox httpd -f -p "$BIND" -h "$BASE/subscription" &
         elif [ "$HTTPD_MODE" = "direct" ]; then
-            "$HTTPD_BIN" -f -p "$PORT" -h "$BASE/subscription" &
+            "$HTTPD_BIN" -f -p "$BIND" -h "$BASE/subscription" &
         else
             sleep 2
             continue
@@ -2758,13 +2780,160 @@ edit_config() {
 # Share links
 # ==========================================================
 
+is_ipv4_address() {
+    case "$1" in
+        ''|*[!0-9.]*|.*|*.|*..*) return 1 ;;
+    esac
+    _OLD_IFS="$IFS"
+    IFS=.
+    set -- $1
+    IFS="$_OLD_IFS"
+    [ "$#" -eq 4 ] || return 1
+    for _OCT in "$@"; do
+        [ -n "$_OCT" ] || return 1
+        [ "$_OCT" -le 255 ] 2>/dev/null || return 1
+    done
+    return 0
+}
+
+is_ipv6_address() {
+    case "$1" in
+        ''|*[!0-9A-Fa-f:.]*) return 1 ;;
+        *:*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+host_for_url() {
+    case "$1" in
+        *:*) printf '[%s]' "$1" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+detect_public_ipv4() {
+    for _U in \
+        https://api.ipify.org \
+        https://ipv4.icanhazip.com \
+        https://ipinfo.io/ip; do
+        _A="$(curl -4 -fsSL --max-time 5 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
+        if is_ipv4_address "$_A"; then
+            printf '%s' "$_A"
+            return 0
+        fi
+    done
+    return 1
+}
+
+detect_public_ipv6() {
+    for _U in \
+        https://api.ipify.org \
+        https://ipv6.icanhazip.com \
+        https://ipinfo.io/ip; do
+        _A="$(curl -6 -fsSL --max-time 5 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
+        if is_ipv6_address "$_A"; then
+            printf '%s' "$_A"
+            return 0
+        fi
+    done
+    return 1
+}
+
+detect_public_ip_auto() {
+    if command -v ip >/dev/null 2>&1 && ip -4 addr show scope global 2>/dev/null | grep -q 'inet '; then
+        _A="$(detect_public_ipv4 || true)"
+        [ -n "$_A" ] && {
+            printf '%s' "$_A"
+            return 0
+        }
+    fi
+    if command -v ip >/dev/null 2>&1 && ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
+        _A="$(detect_public_ipv6 || true)"
+        [ -n "$_A" ] && {
+            printf '%s' "$_A"
+            return 0
+        }
+    fi
+    _A="$(detect_public_ipv4 || true)"
+    [ -n "$_A" ] && {
+        printf '%s' "$_A"
+        return 0
+    }
+    detect_public_ipv6 || true
+}
+
+init_client_address() {
+    if [ -s "$SERVER_IP_FILE" ]; then
+        return 0
+    fi
+
+    _V4=""
+    _V6=""
+    if command -v ip >/dev/null 2>&1; then
+        ip -4 addr show scope global 2>/dev/null | grep -q 'inet ' && _V4="$(detect_public_ipv4 || true)"
+        ip -6 addr show scope global 2>/dev/null | grep -q 'inet6' && _V6="$(detect_public_ipv6 || true)"
+    else
+        _V4="$(detect_public_ipv4 || true)"
+        _V6="$(detect_public_ipv6 || true)"
+    fi
+
+    _PICK=""
+    if [ -n "$_V4" ] && [ -n "$_V6" ]; then
+        ui_title "客户端连接地址"
+        printf '%b\n' "  检测到 IPv4: ${C_CYAN}${_V4}${C_RESET}"
+        printf '%b\n' "  检测到 IPv6: ${C_CYAN}${_V6}${C_RESET}"
+        echo
+        printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 使用 IPv4"
+        printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用 IPv6"
+        echo
+        printf "  请输入选项 [1]："
+        read _C
+        case "$_C" in
+            2) _PICK="$_V6" ;;
+            *) _PICK="$_V4" ;;
+        esac
+    elif [ -n "$_V4" ]; then
+        _PICK="$_V4"
+    elif [ -n "$_V6" ]; then
+        _PICK="$_V6"
+    fi
+
+    if [ -z "$_PICK" ]; then
+        printf "  未检测到公网地址，请输入客户端 IP（直接回车跳过）："
+        read _PICK
+    fi
+
+    _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
+    if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
+        echo "  地址格式无效，已留空，可稍后在管理面板 [16] 设置。"
+        _PICK=""
+    fi
+
+    if [ -n "$_PICK" ]; then
+        printf '%s\n' "$_PICK" > "$SERVER_IP_FILE"
+        chmod 644 "$SERVER_IP_FILE" 2>/dev/null || true
+        printf '%b\n' "  客户端地址: ${C_CYAN}${_PICK}${C_RESET}"
+    fi
+}
+
 get_ip() {
 
-    IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-    [ -n "$IP" ] || IP="YOUR_SERVER_IP"
+    IP=""
+    if [ -s "$SERVER_IP_FILE" ]; then
+        IP="$(sed -n '1p' "$SERVER_IP_FILE" 2>/dev/null | tr -d ' \r\n')"
+    fi
+
+    if [ -z "$IP" ]; then
+        IP="$(detect_public_ip_auto || true)"
+        [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        [ -n "$IP" ] || IP="YOUR_SERVER_IP"
+        if [ "$IP" != "YOUR_SERVER_IP" ]; then
+            printf '%s\n' "$IP" > "$SERVER_IP_FILE"
+            chmod 644 "$SERVER_IP_FILE" 2>/dev/null || true
+        fi
+    fi
+
+    HOST="$(host_for_url "$IP")"
 }
 
 generate_links() {
@@ -2846,11 +3015,11 @@ generate_links() {
                         }')"
                     EXTRA_ENC="$(cert_b64url "$EXTRA_JSON")"
 
-                    LINK="vless://${UUID}@${IP}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}"
+                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}"
 
                 else
 
-                    LINK="vless://${UUID}@${IP}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=tcp&headerType=none#${REMARK}"
+                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=tcp&headerType=none#${REMARK}"
                 fi
 
                 echo "$LINK" > "$LINK_DIR/$TAG.txt"
@@ -2895,7 +3064,7 @@ EOF
             SNI="$(jq -r '.tls.server_name // empty' "$FILE")"
             [ -n "$SNI" ] || SNI="$CERT_SNI"
 
-            echo "anytls://${PASSWORD_ENC}@${IP}:${PORT}?${TLS_INSECURE}security=tls&sni=${SNI}&fp=chrome&type=tcp&headerType=none#${REMARK}" \
+            echo "anytls://${PASSWORD_ENC}@${HOST}:${PORT}?${TLS_INSECURE}security=tls&sni=${SNI}&fp=chrome&type=tcp&headerType=none#${REMARK}" \
                 > "$LINK_DIR/$TAG.txt"
             ;;
 
@@ -2915,7 +3084,7 @@ EOF
                 OBFS_QUERY=""
             fi
 
-            echo "hysteria2://${PASSWORD_ENC}@${IP}:${PORT}/?sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}#${REMARK}" \
+            echo "hysteria2://${PASSWORD_ENC}@${HOST}:${PORT}/?sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}#${REMARK}" \
                 > "$LINK_DIR/$TAG.txt"
             ;;
 
@@ -3498,6 +3667,8 @@ EOF
 BASE="/etc/sing-box"
 BIN="/usr/local/bin/sing-box"
 DEPLOY_REPO="__DEPLOY_REPO__"
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export PATH
 
 if [ -t 1 ]; then
     C_RESET='\033[0m'
@@ -3512,6 +3683,14 @@ else
     C_YELLOW=""
     C_RED=""
 fi
+
+ui_title() {
+    printf '\n'
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}             $1${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '\n'
+}
 
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
@@ -4121,6 +4300,112 @@ edit_config() {
     fi
 }
 
+client_detect_ipv4() {
+    for _U in https://api.ipify.org https://ipv4.icanhazip.com https://ipinfo.io/ip; do
+        _A="$(curl -4 -fsSL --max-time 5 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
+        case "$_A" in
+            ''|*[!0-9.]*) continue ;;
+        esac
+        printf '%s' "$_A"
+        return 0
+    done
+    return 1
+}
+
+client_detect_ipv6() {
+    for _U in https://api.ipify.org https://ipv6.icanhazip.com https://ipinfo.io/ip; do
+        _A="$(curl -6 -fsSL --max-time 5 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
+        case "$_A" in
+            ''|*[!0-9A-Fa-f:.]*) continue ;;
+            *:*) ;;
+            *) continue ;;
+        esac
+        printf '%s' "$_A"
+        return 0
+    done
+    return 1
+}
+
+client_ip_valid() {
+    case "$1" in
+        ''|*[!0-9A-Fa-f:.]*) return 1 ;;
+        *:*|*.*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+client_address_menu() {
+    _CUR="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
+    [ -n "$_CUR" ] || _CUR="未设置"
+
+    _V4=""
+    _V6=""
+    if command -v ip >/dev/null 2>&1; then
+        ip -4 addr show scope global 2>/dev/null | grep -q 'inet ' && _V4="$(client_detect_ipv4 || true)"
+        ip -6 addr show scope global 2>/dev/null | grep -q 'inet6' && _V6="$(client_detect_ipv6 || true)"
+    else
+        _V4="$(client_detect_ipv4 || true)"
+        _V6="$(client_detect_ipv6 || true)"
+    fi
+
+    ui_title "客户端连接地址"
+    printf '%b\n' "  当前地址: ${C_CYAN}${_CUR}${C_RESET}"
+    printf '%b\n' "  检测 IPv4: ${C_CYAN}${_V4:-未检测到}${C_RESET}"
+    printf '%b\n' "  检测 IPv6: ${C_CYAN}${_V6:-未检测到}${C_RESET}"
+    echo
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 使用 IPv4"
+    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用 IPv6"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 手动输入"
+    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
+    echo
+    printf "  请输入选项 [0-3]："
+    read _C
+
+    _NEW=""
+    case "$_C" in
+        1)
+            _NEW="$_V4"
+            if [ -z "$_NEW" ]; then
+                echo "未检测到 IPv4，请选择手动输入。"
+                return
+            fi
+            ;;
+        2)
+            _NEW="$_V6"
+            if [ -z "$_NEW" ]; then
+                echo "未检测到 IPv6，请选择手动输入。"
+                return
+            fi
+            ;;
+        3)
+            printf "  请输入客户端 IP："
+            read _NEW
+            ;;
+        0|'') return ;;
+        *)
+            echo "无效选项。"
+            return
+            ;;
+    esac
+
+    _NEW="$(printf '%s' "$_NEW" | tr -d ' \r\n' | sed 's/^\[//; s/\]$//')"
+    if ! client_ip_valid "$_NEW"; then
+        echo "地址格式无效。请输入 IPv4 或 IPv6 地址。"
+        return
+    fi
+
+    printf '%s\n' "$_NEW" > "$BASE/server-ip"
+    chmod 644 "$BASE/server-ip" 2>/dev/null || true
+
+    echo
+    echo "正在重新生成链接和订阅..."
+    "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+    service_restart
+    echo "客户端地址已切换为：$_NEW"
+    echo "分享链接和订阅已经按新地址重新生成。"
+    echo "请回到 [5] 查看新的订阅地址。"
+}
+
 show_links() {
 
     "$BASE/generate-links.sh"
@@ -4343,6 +4628,9 @@ while :; do
         [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
     done
 
+    CLIENT_ADDR="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
+    [ -n "$CLIENT_ADDR" ] || CLIENT_ADDR="未设置"
+
     OS_LABEL="$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release 2>/dev/null | head -n 1)"
     [ -n "$OS_LABEL" ] || OS_LABEL="$(uname -s 2>/dev/null)"
     [ -n "$OS_LABEL" ] || OS_LABEL="Linux"
@@ -4393,7 +4681,8 @@ while :; do
     printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
     printf '%b\n' "  系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  模式: ${C_CYAN}${INIT_MODE}${C_RESET}"
-    printf '%b\n' "  sing-box ${C_CYAN}${VER}${C_RESET}: ${SVC_STATE}  |  节点: ${NODE_COUNT}"
+    printf '%b\n' "  sing-box ${C_CYAN}${VER}${C_RESET}: ${SVC_STATE}"
+    printf '%b\n' "  客户端地址: ${C_CYAN}${CLIENT_ADDR}${C_RESET}  |  节点: ${NODE_COUNT}"
     printf '%b\n' "  订阅服务: ${SUB_STATE}  |  回国流量屏蔽: ${BLOCK_STATE}"
     echo
     printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
@@ -4411,7 +4700,7 @@ while :; do
     printf '%b\n' "    ${C_GREEN}[14]${C_RESET} 更新"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
-    printf '%b\n' "    ${C_RED}[15]${C_RESET} 卸载"
+    printf '%b\n' "    ${C_RED}[15]${C_RESET} 卸载          ${C_GREEN}[16]${C_RESET} 客户端地址"
     echo
     printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
@@ -4625,6 +4914,11 @@ DNSEOF
             ;;
 
         16)
+            client_address_menu
+            pause
+            ;;
+
+        0)
             exit 0
             ;;
 
@@ -4652,6 +4946,7 @@ install_link_generator() {
 BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 LINK_DIR="$BASE/links"
 INFO="$BASE/server-info"
+SERVER_IP_FILE="$BASE/server-ip"
 
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
@@ -4690,11 +4985,27 @@ fi
 
 mkdir -p "$LINK_DIR"
 
-IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
-        [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
-        [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
-        [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-        [ -n "$IP" ] || IP="YOUR_SERVER_IP"
+IP=""
+if [ -s "$SERVER_IP_FILE" ]; then
+    IP="$(sed -n '1p' "$SERVER_IP_FILE" 2>/dev/null | tr -d ' \r\n')"
+fi
+if [ -z "$IP" ]; then
+    IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -6 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(curl -6 -fsSL --max-time 4 https://ipv6.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
+    [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    [ -n "$IP" ] || IP="YOUR_SERVER_IP"
+    if [ "$IP" != "YOUR_SERVER_IP" ]; then
+        printf '%s\n' "$IP" > "$SERVER_IP_FILE"
+        chmod 644 "$SERVER_IP_FILE" 2>/dev/null || true
+    fi
+fi
+case "$IP" in
+    *:*) HOST="[$IP]" ;;
+    *) HOST="$IP" ;;
+esac
 
 COUNTRY="US"
 
@@ -4768,13 +5079,13 @@ for FILE in "$BASE/inbounds"/*.json; do
                 EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | base64 | tr -d '\r\n=' | tr '+/' '-_')"
 
                 printf '%s\n' \
-                    "vless://${UUID}@${IP}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}" \
+                    "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
 
             else
 
                 printf '%s\n' \
-                    "vless://${UUID}@${IP}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=tcp&headerType=none#${REMARK}" \
+                    "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=tcp&headerType=none#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
             fi
         fi
@@ -4819,7 +5130,7 @@ SNELLEOF
         [ -n "$SNI" ] || SNI="$CERT_SNI"
 
         printf '%s\n' \
-            "anytls://${PASSWORD_ENC}@${IP}:${PORT}?${TLS_INSECURE}security=tls&sni=${SNI}&fp=chrome&type=tcp&headerType=none#${REMARK}" \
+            "anytls://${PASSWORD_ENC}@${HOST}:${PORT}?${TLS_INSECURE}security=tls&sni=${SNI}&fp=chrome&type=tcp&headerType=none#${REMARK}" \
             > "$LINK_DIR/$TAG.txt"
         ;;
 
@@ -4840,7 +5151,7 @@ SNELLEOF
         fi
 
         printf '%s\n' \
-            "hysteria2://${PASSWORD_ENC}@${IP}:${PORT}/?sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}#${REMARK}" \
+            "hysteria2://${PASSWORD_ENC}@${HOST}:${PORT}/?sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}#${REMARK}" \
             > "$LINK_DIR/$TAG.txt"
         ;;
 
@@ -4872,14 +5183,14 @@ detect_country() {
     echo
 
     COUNTRY="$(
-        curl -4 -fsSL --max-time 5 https://ipinfo.io/json 2>/dev/null |
+        curl -fsSL --max-time 5 https://ipinfo.io/json 2>/dev/null |
         jq -r '.country // empty' 2>/dev/null
     )"
 
     if [ -z "$COUNTRY" ]; then
 
         COUNTRY="$(
-            curl -4 -fsSL --max-time 5 https://ipwho.is/ 2>/dev/null |
+            curl -fsSL --max-time 5 https://ipwho.is/ 2>/dev/null |
             jq -r '.country_code // empty' 2>/dev/null
         )"
     fi
@@ -4887,7 +5198,7 @@ detect_country() {
     if [ -z "$COUNTRY" ]; then
 
         COUNTRY="$(
-            curl -4 -fsSL --max-time 5 https://ifconfig.co/json 2>/dev/null |
+            curl -fsSL --max-time 5 https://ifconfig.co/json 2>/dev/null |
             jq -r '.country_iso_code // empty' 2>/dev/null
         )"
     fi
@@ -4895,7 +5206,7 @@ detect_country() {
     if [ -z "$COUNTRY" ]; then
 
         COUNTRY="$(
-            curl -4 -fsSL --max-time 5 https://api.country.is/ 2>/dev/null
+            curl -fsSL --max-time 5 https://api.country.is/ 2>/dev/null
         )"
     fi
 
@@ -4962,6 +5273,8 @@ initial_setup() {
 
     printf 'COUNTRY=%s\n' "$COUNTRY" > "$INFO"
     echo "节点备注国家：$COUNTRY"
+
+    init_client_address
 
     select_cert_source
 
