@@ -21,7 +21,7 @@
 #   - 100-year self-signed certificate (domain / IP configurable)
 #   - 支持指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）
 #   - BBR auto enable
-#   - Custom DNS
+#   - Default dual DNS 1.1.1.1 + 8.8.8.8
 #   - Interactive configuration
 #   - Multi-config management
 #   - XHTTP / AnyTLS / Hysteria2 links + Snell 客户端配置
@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.13"
+SCRIPT_VERSION="2026.12.16.14"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -1273,65 +1273,38 @@ EOF
 # DNS
 # ==========================================================
 
-configure_dns() {
+ensure_default_dns() {
 
-    echo
-    echo "=========================================="
-    echo " DNS 设置"
-    echo "=========================================="
+    DNS_FILE="$BASE/dns.json"
 
-    echo "默认：1.1.1.1"
-    echo
-    printf "请输入 DNS，可用逗号分隔 [1.1.1.1]: "
-    read DNS_INPUT
+    if [ -s "$DNS_FILE" ]; then
+        # 旧版单 DNS 默认 1.1.1.1 / 8.8.8.8 自动升级为双 DNS；其他自定义配置保留
+        if command_exists jq && jq -e '.dns.servers | type == "array" and length == 1 and (.[0].server == "1.1.1.1" or .[0].server == "8.8.8.8")' "$DNS_FILE" >/dev/null 2>&1; then
+            :
+        else
+            return 0
+        fi
+    fi
 
-    [ -n "$DNS_INPUT" ] || DNS_INPUT="1.1.1.1"
-
-    DNS1="$(printf '%s' "$DNS_INPUT" | cut -d',' -f1)"
-    DNS2="$(printf '%s' "$DNS_INPUT" | awk -F',' 'NF > 1 { print $2 }')"
-
-    if [ -n "$DNS2" ]; then
-
-        cat > "$BASE/dns.json" <<EOF
+    cat > "$DNS_FILE" <<'EOF'
 {
   "dns": {
     "servers": [
       {
         "type": "udp",
         "tag": "dns-1",
-        "server": "$DNS1"
+        "server": "1.1.1.1"
       },
       {
         "type": "udp",
         "tag": "dns-2",
-        "server": "$DNS2"
+        "server": "8.8.8.8"
       }
     ],
     "final": "dns-1"
   }
 }
 EOF
-
-    else
-
-        cat > "$BASE/dns.json" <<EOF
-{
-  "dns": {
-    "servers": [
-      {
-        "type": "udp",
-        "tag": "dns-1",
-        "server": "$DNS1"
-      }
-    ],
-    "final": "dns-1"
-  }
-}
-EOF
-
-    fi
-
-    echo "DNS：$DNS_INPUT"
 }
 
 # ==========================================================
@@ -1778,6 +1751,8 @@ rebuild_config() {
 
     mkdir -p "$INBOUND_DIR"
 
+    ensure_default_dns
+
     ensure_order
 
     TMP="$BASE/config.tmp.json"
@@ -1853,6 +1828,21 @@ rebuild_config() {
             rm -f "$TMP.route" "$TMP"
             echo "route.json 解析失败。"
             return 1
+        fi
+    fi
+
+    if [ -f "$BASE/dns.json" ]; then
+        _DNS_FINAL="$(jq -r '.dns.final // .dns.servers[0].tag // empty' "$BASE/dns.json" 2>/dev/null)"
+        if [ -n "$_DNS_FINAL" ]; then
+            if jq --arg resolver "$_DNS_FINAL" \
+                '.route = ((.route // {}) | .default_domain_resolver = (.default_domain_resolver // $resolver))' \
+                "$TMP" > "$TMP.resolver" 2>/dev/null; then
+                mv -f "$TMP.resolver" "$TMP"
+            else
+                rm -f "$TMP.resolver" "$TMP"
+                echo "DNS 路由配置合并失败。"
+                return 1
+            fi
         fi
     fi
 
@@ -2922,7 +2912,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空，可稍后在管理面板 [13] 设置。"
+        echo "  地址格式无效，已留空，可稍后在管理面板 [12] 设置。"
         _PICK=""
     fi
 
@@ -3336,7 +3326,7 @@ block_cn_status() {
     fi
 
     if [ -f "$DNS_FILE" ] && grep -Eq "$CN_DNS_RE" "$DNS_FILE" 2>/dev/null; then
-        echo "  [!] 当前 DNS 是国内地址，DNS 查询本身仍会回国（不经过 route 规则），建议改为 1.1.1.1"
+        echo "  [!] 当前 DNS 是国内地址，DNS 查询本身仍会回国（不经过 route 规则），默认双 DNS 为 1.1.1.1 / 8.8.8.8"
     fi
 }
 
@@ -4131,6 +4121,21 @@ rebuild() {
         fi
     fi
 
+    if [ -f "$BASE/dns.json" ]; then
+        _DNS_FINAL="$(jq -r '.dns.final // .dns.servers[0].tag // empty' "$BASE/dns.json" 2>/dev/null)"
+        if [ -n "$_DNS_FINAL" ]; then
+            if jq --arg resolver "$_DNS_FINAL" \
+                '.route = ((.route // {}) | .default_domain_resolver = (.default_domain_resolver // $resolver))' \
+                "$BASE/config.tmp.json" > "$BASE/config.tmp.resolver.json" 2>/dev/null; then
+                mv -f "$BASE/config.tmp.resolver.json" "$BASE/config.tmp.json"
+            else
+                rm -f "$BASE/config.tmp.resolver.json" "$BASE/config.tmp.json"
+                echo "DNS 路由配置合并失败。"
+                return 1
+            fi
+        fi
+    fi
+
     if ! "$BIN" check -c "$BASE/config.tmp.json"; then
         rm -f "$BASE/config.tmp.json"
         echo "配置校验失败，已保留原配置。"
@@ -4454,7 +4459,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 11 更新）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 10 更新）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4462,7 +4467,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 11 更新）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 10 更新）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4673,20 +4678,19 @@ while :; do
     printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 分享链接 / 订阅"
     echo
     printf '%b\n' "  ${C_CYAN}【服务与网络】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[6]${C_RESET} 服务状态          ${C_GREEN}[7]${C_RESET} DNS"
-    printf '%b\n' "    ${C_GREEN}[8]${C_RESET} 回国流量屏蔽"
+    printf '%b\n' "    ${C_GREEN}[6]${C_RESET} 服务状态          ${C_GREEN}[7]${C_RESET} 回国流量屏蔽"
     echo
     printf '%b\n' "  ${C_CYAN}【配置与更新】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[9]${C_RESET} 证书管理         ${C_GREEN}[10]${C_RESET} 更新内核"
-    printf '%b\n' "    ${C_GREEN}[11]${C_RESET} 更新"
+    printf '%b\n' "    ${C_GREEN}[8]${C_RESET} 证书管理         ${C_GREEN}[9]${C_RESET} 更新内核"
+    printf '%b\n' "    ${C_GREEN}[10]${C_RESET} 更新"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
-    printf '%b\n' "    ${C_RED}[12]${C_RESET} 卸载          ${C_GREEN}[13]${C_RESET} 客户端地址"
+    printf '%b\n' "    ${C_RED}[11]${C_RESET} 卸载          ${C_GREEN}[12]${C_RESET} 客户端地址"
     echo
     printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
     echo
-    printf '%b' "  请输入选项 [0-13]："
+    printf '%b' "  请输入选项 [0-12]："
     read MENU
 
     case "$MENU" in
@@ -4731,69 +4735,6 @@ while :; do
             ;;
 
         7)
-            echo "DNS 配置文件：$BASE/dns.json"
-            cat "$BASE/dns.json" 2>/dev/null
-            echo
-            echo "默认：1.1.1.1"
-            printf "输入新 DNS（可逗号分隔），留空取消："
-            read DNS_INPUT
-
-            if [ -n "$DNS_INPUT" ]; then
-
-                DNS1="$(printf '%s' "$DNS_INPUT" | cut -d',' -f1)"
-                DNS2="$(printf '%s' "$DNS_INPUT" | awk -F',' 'NF > 1 { print $2 }')"
-
-                if [ -n "$DNS2" ]; then
-
-                    cat > "$BASE/dns.json" <<DNSEOF
-{
-  "dns": {
-    "servers": [
-      {
-        "type": "udp",
-        "tag": "dns-1",
-        "server": "$DNS1"
-      },
-      {
-        "type": "udp",
-        "tag": "dns-2",
-        "server": "$DNS2"
-      }
-    ],
-    "final": "dns-1"
-  }
-}
-DNSEOF
-
-                else
-
-                    cat > "$BASE/dns.json" <<DNSEOF
-{
-  "dns": {
-    "servers": [
-      {
-        "type": "udp",
-        "tag": "dns-1",
-        "server": "$DNS1"
-      }
-    ],
-    "final": "dns-1"
-  }
-}
-DNSEOF
-
-                fi
-
-                if rebuild && service_restart; then
-                    echo "DNS 已更新：$DNS_INPUT"
-                else
-                    echo "DNS 更新失败：配置校验未通过，已保留原配置。"
-                fi
-            fi
-            pause
-            ;;
-
-        8)
             sh "$BASE/block-cn.sh" menu
             CN_RC=$?
 
@@ -4809,7 +4750,7 @@ DNSEOF
             pause
             ;;
 
-        9)
+        8)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
@@ -4827,17 +4768,17 @@ DNSEOF
             pause
             ;;
 
-        10)
+        9)
             switch_kernel
             pause
             ;;
 
-        11)
+        10)
             update_menu
             pause
             ;;
 
-        12)
+        11)
             echo
             if ask_yes_no "确认卸载？"; then
                 service_stop 2>/dev/null || true
@@ -4865,7 +4806,7 @@ DNSEOF
             fi
             ;;
 
-        13)
+        12)
             client_address_menu
             pause
             ;;
@@ -5370,6 +5311,10 @@ main() {
         install_service
         install_link_generator
         install_manager
+        ensure_default_dns
+        if ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
+            rebuild_config && start_service
+        fi
         if [ -x "$BASE/generate-links.sh" ]; then
             "$BASE/generate-links.sh" >/dev/null 2>&1 || true
         fi
