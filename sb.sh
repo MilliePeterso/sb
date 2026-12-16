@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.15"
+SCRIPT_VERSION="2026.12.16.16"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -2886,7 +2886,7 @@ init_client_address() {
 
     _PICK=""
     if [ -n "$_V4" ] && [ -n "$_V6" ]; then
-        ui_title "客户端连接地址"
+        ui_title "V4/V6订阅切换"
         printf '%b\n' "  检测到 IPv4: ${C_CYAN}${_V4}${C_RESET}"
         printf '%b\n' "  检测到 IPv6: ${C_CYAN}${_V6}${C_RESET}"
         echo
@@ -2912,7 +2912,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空，可稍后在管理面板 [12] 设置。"
+        echo "  地址格式无效，已留空，可稍后在管理面板 [12] V4/V6订阅切换 设置。"
         _PICK=""
     fi
 
@@ -4335,7 +4335,7 @@ client_address_menu() {
         _V6="$(client_detect_ipv6 || true)"
     fi
 
-    ui_title "客户端连接地址"
+    ui_title "V4/V6订阅切换"
     printf '%b\n' "  当前地址: ${C_CYAN}${_CUR}${C_RESET}"
     printf '%b\n' "  检测 IPv4: ${C_CYAN}${_V4:-未检测到}${C_RESET}"
     printf '%b\n' "  检测 IPv6: ${C_CYAN}${_V6:-未检测到}${C_RESET}"
@@ -4670,7 +4670,7 @@ while :; do
     printf '%b\n' "    ${C_GREEN}[10]${C_RESET} 更新脚本"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
-    printf '%b\n' "    ${C_RED}[11]${C_RESET} 卸载          ${C_GREEN}[12]${C_RESET} 客户端地址"
+    printf '%b\n' "    ${C_RED}[11]${C_RESET} 卸载          ${C_GREEN}[12]${C_RESET} V4/V6订阅切换"
     echo
     printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
