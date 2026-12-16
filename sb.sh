@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.11"
+SCRIPT_VERSION="2026.12.16.12"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -2922,7 +2922,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空，可稍后在管理面板 [16] 设置。"
+        echo "  地址格式无效，已留空，可稍后在管理面板 [14] 设置。"
         _PICK=""
     fi
 
@@ -4489,7 +4489,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 14 更新）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 12 更新）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4497,7 +4497,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 14 更新）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 12 更新）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4713,16 +4713,15 @@ while :; do
     echo
     printf '%b\n' "  ${C_CYAN}【配置与更新】${C_RESET}"
     printf '%b\n' "    ${C_GREEN}[10]${C_RESET} 证书管理         ${C_GREEN}[11]${C_RESET} 更新内核"
-    printf '%b\n' "    ${C_GREEN}[12]${C_RESET} 校验配置         ${C_GREEN}[13]${C_RESET} 查看日志"
-    printf '%b\n' "    ${C_GREEN}[14]${C_RESET} 更新"
+    printf '%b\n' "    ${C_GREEN}[12]${C_RESET} 更新"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
-    printf '%b\n' "    ${C_RED}[15]${C_RESET} 卸载          ${C_GREEN}[16]${C_RESET} 客户端地址"
+    printf '%b\n' "    ${C_RED}[13]${C_RESET} 卸载          ${C_GREEN}[14]${C_RESET} 客户端地址"
     echo
     printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
     echo
-    printf '%b' "  请输入选项 [0-16]："
+    printf '%b' "  请输入选项 [0-14]："
     read MENU
 
     case "$MENU" in
@@ -4886,23 +4885,11 @@ DNSEOF
             ;;
 
         12)
-            "$BIN" check -c "$BASE/config.json"
-            pause
-            ;;
-
-        13)
-            if command -v journalctl >/dev/null 2>&1; then
-                journalctl -u sing-box --no-pager -n 100
-            fi
-            pause
-            ;;
-
-        14)
             update_menu
             pause
             ;;
 
-        15)
+        13)
             echo
             if ask_yes_no "确认卸载？"; then
                 service_stop 2>/dev/null || true
@@ -4930,7 +4917,7 @@ DNSEOF
             fi
             ;;
 
-        16)
+        14)
             client_address_menu
             pause
             ;;
