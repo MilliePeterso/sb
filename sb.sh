@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.23"
+SCRIPT_VERSION="2026.12.16.24"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -1525,19 +1525,16 @@ add_anytls() {
     }
   ],
   "padding_scheme": [
-    "stop=8",
-    "0=30-30",
-    "1=100-400",
-    "2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000",
-    "3=9-9,500-1000",
-    "4=500-1000",
-    "5=500-1000",
-    "6=500-1000",
-    "7=500-1000"
+    "stop=2",
+    "0=100-200",
+    "1=100-200"
   ],
   "tls": {
     "enabled": true,
     "server_name": "$CERT_SNI",
+    "alpn": [
+      "http/1.1"
+    ],
     "min_version": "1.2",
     "certificate_path": "$CERT_CRT",
     "key_path": "$CERT_KEY"
@@ -1927,6 +1924,12 @@ mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
+ipv6: true
+find-process-mode: strict
+profile:
+  store-selected: true
+unified-delay: true
+tcp-concurrent: true
 rule-providers:
   anti-AD:
     type: http
@@ -1986,7 +1989,7 @@ for F in $INBOUND_FILES; do
                 PBK="$(sed -n 's/^PUBLIC_KEY=//p' "$BASE/info/$TAG" 2>/dev/null)"
                 SID="$(jq -r '.tls.reality.short_id[0]' "$F")"
                 XHTTP_PATH="$(jq -r '.transport.path // "/xhttp"' "$F")"
-                XHTTP_MODE="$(jq -r '.transport.mode // "auto"' "$F")"
+                XHTTP_MODE="stream-one"
                 PAD_BYTES="$(jq -r '.transport.x_padding_bytes // "100-1000"' "$F")"
                 PAD_OBFS="$(jq -r '.transport.x_padding_obfs_mode // false' "$F")"
                 PAD_KEY="$(jq -r '.transport.x_padding_key // "x_padding"' "$F")"
@@ -2009,6 +2012,7 @@ for F in $INBOUND_FILES; do
     reality-opts:
       public-key: "$PBK"
       short-id: "$SID"
+      support-x25519mlkem768: true
     xhttp-opts:
       path: "$XHTTP_PATH"
       host: "$SNI"
@@ -2037,6 +2041,7 @@ EOF
     psk: "$PSK"
     version: $VER
     mode: "$SNELL_MODE"
+    reuse: false
     udp: true
 EOF
             printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
@@ -2057,6 +2062,12 @@ EOF
     skip-cert-verify: $INS
     client-fingerprint: chrome
     udp: true
+    idle-session-check-interval: 30
+    idle-session-timeout: 30
+    min-idle-session: 0
+    alpn:
+      - h2
+      - http/1.1
 EOF
             printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
             ;;
@@ -2066,6 +2077,10 @@ EOF
             PASS="$(jq -r '.users[0].password' "$F")"
             SNI="$(jq -r '.tls.server_name' "$F")"
             OBFS="$(jq -r '.obfs.password // empty' "$F")"
+            HY_UP="$(sed -n 's/^UP=//p' "$BASE/info/$TAG" 2>/dev/null)"
+            HY_DOWN="$(sed -n 's/^DOWN=//p' "$BASE/info/$TAG" 2>/dev/null)"
+            case "$HY_UP" in ''|*[!0-9]*) HY_UP=100 ;; esac
+            case "$HY_DOWN" in ''|*[!0-9]*) HY_DOWN=100 ;; esac
 
             cat >> "$YAML_TMP" <<EOF
   - name: "$REMARK"
@@ -2077,6 +2092,9 @@ EOF
     skip-cert-verify: $INS
     alpn:
       - h3
+    up: $HY_UP
+    down: $HY_DOWN
+    fast-open: true
 EOF
             if [ -n "$OBFS" ]; then
                 cat >> "$YAML_TMP" <<EOF
@@ -2812,6 +2830,8 @@ generate_links() {
         TLS_INSECURE_TAIL=""
     fi
 
+    CERT_PIN="$(openssl x509 -in "$CERT_CRT" -noout -fingerprint -sha256 2>/dev/null | awk -F= 'NR==1 { gsub(":", "", $2); print tolower($2) }')"
+
     for FILE in "$INBOUND_DIR"/*.json; do
 
         [ -f "$FILE" ] || continue
@@ -2837,7 +2857,7 @@ generate_links() {
             UUID="$(jq -r '.users[0].uuid' "$FILE")"
             SNI="$(jq -r '.tls.server_name' "$FILE")"
             XHTTP_PATH="$(jq -r '.transport.path' "$FILE")"
-            XHTTP_MODE="$(jq -r '.transport.mode // "auto"' "$FILE")"
+            XHTTP_MODE="stream-one"
 
             if jq -e '.tls.reality.enabled == true' "$FILE" >/dev/null 2>&1; then
 
@@ -2869,11 +2889,11 @@ generate_links() {
                         }')"
                     EXTRA_ENC="$(cert_b64url "$EXTRA_JSON")"
 
-                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}"
+                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}"
 
                 else
 
-                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=tcp&headerType=none#${REMARK}"
+                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}"
                 fi
 
                 echo "$LINK" > "$LINK_DIR/$TAG.txt"
@@ -2895,7 +2915,8 @@ generate_links() {
   "server_port": $PORT,
   "version": 6,
   "psk": "$PSK",
-  "mode": "$SNELL_MODE"
+  "mode": "$SNELL_MODE",
+  "reuse": false
 }
 # Mihomo / Clash.Meta（需支持 Snell v6 的版本）：
 proxies:
@@ -2906,6 +2927,7 @@ proxies:
     psk: "$PSK"
     version: 6
     mode: "$SNELL_MODE"
+    reuse: false
 EOF
             ;;
 
@@ -2938,7 +2960,10 @@ EOF
                 OBFS_QUERY=""
             fi
 
-            echo "hysteria2://${PASSWORD_ENC}@${HOST}:${PORT}/?sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}#${REMARK}" \
+            PIN_QUERY=""
+            [ -n "$CERT_PIN" ] && PIN_QUERY="&pinSHA256=$CERT_PIN"
+
+            echo "hysteria2://${PASSWORD_ENC}@${HOST}:${PORT}/?sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}${PIN_QUERY}#${REMARK}" \
                 > "$LINK_DIR/$TAG.txt"
             ;;
 
@@ -4267,6 +4292,8 @@ else
     TLS_INSECURE_TAIL=""
 fi
 
+CERT_PIN="$(openssl x509 -in "$CERT_CRT" -noout -fingerprint -sha256 2>/dev/null | awk -F= 'NR==1 { gsub(":", "", $2); print tolower($2) }')"
+
 for FILE in "$BASE/inbounds"/*.json; do
 
     [ -f "$FILE" ] || continue
@@ -4296,7 +4323,7 @@ for FILE in "$BASE/inbounds"/*.json; do
             SNI="$(jq -r '.tls.server_name' "$FILE")"
             SID="$(jq -r '.tls.reality.short_id[0]' "$FILE")"
             XHTTP_PATH="$(jq -r '.transport.path' "$FILE")"
-            XHTTP_MODE="$(jq -r '.transport.mode // "auto"' "$FILE")"
+            XHTTP_MODE="stream-one"
 
             INFOFILE="$BASE/info/$TAG"
 
@@ -4323,13 +4350,13 @@ for FILE in "$BASE/inbounds"/*.json; do
                 EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | base64 | tr -d '\r\n=' | tr '+/' '-_')"
 
                 printf '%s\n' \
-                    "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}" \
+                    "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
 
             else
 
                 printf '%s\n' \
-                    "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&type=tcp&headerType=none#${REMARK}" \
+                    "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
             fi
         fi
@@ -4350,7 +4377,8 @@ for FILE in "$BASE/inbounds"/*.json; do
   "server_port": $PORT,
   "version": 6,
   "psk": "$PSK",
-  "mode": "$SNELL_MODE"
+  "mode": "$SNELL_MODE",
+  "reuse": false
 }
 # Mihomo / Clash.Meta（需支持 Snell v6 的版本）：
 proxies:
@@ -4361,6 +4389,7 @@ proxies:
     psk: "$PSK"
     version: 6
     mode: "$SNELL_MODE"
+    reuse: false
 SNELLEOF
         ;;
 
@@ -4394,8 +4423,11 @@ SNELLEOF
             OBFS_QUERY=""
         fi
 
+        PIN_QUERY=""
+        [ -n "$CERT_PIN" ] && PIN_QUERY="&pinSHA256=$CERT_PIN"
+
         printf '%s\n' \
-            "hysteria2://${PASSWORD_ENC}@${HOST}:${PORT}/?sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}#${REMARK}" \
+            "hysteria2://${PASSWORD_ENC}@${HOST}:${PORT}/?sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}${PIN_QUERY}#${REMARK}" \
             > "$LINK_DIR/$TAG.txt"
         ;;
 
