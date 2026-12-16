@@ -1,0 +1,147 @@
+# sing-box 纯配置：XHTTP / Snell v6 / AnyTLS / Hysteria2
+
+仓库：<https://github.com/peter1629/sb>
+
+此目录只包含配置和说明，不包含安装脚本、systemd 单元、测试或证书文件。
+
+| 文件 | 用途 |
+| --- | --- |
+| `server.json` | 服务端完整配置，四个入站同时启用 |
+| `client.json` | 客户端完整配置，包含四个出站和一个 `selector` |
+| `README.md` | 本说明 |
+
+## 协议与混淆
+
+| 协议 | 默认端口 | 混淆 / 伪装 |
+| --- | --- | --- |
+| VLESS + XHTTP + REALITY | TCP 40443 | REALITY + 随机路径 + XHTTP 填充混淆 |
+| Snell v6 | TCP 42443 | `mode: default` 流量塑形 |
+| AnyTLS | TCP 30443 | TLS + AnyTLS 填充方案 |
+| Hysteria2 | UDP 24443 | TLS + Salamander 混淆 |
+
+## 内核要求
+
+必须使用支持 XHTTP 的 `sing-box-extended`（推荐 `sing-box-extended-lite`）。官方 sing-box 不支持 XHTTP；Snell v6 还需要 sing-box 1.14.0 及以上。
+
+```bash
+sing-box version
+```
+
+如果版本输出中没有 `extended`，服务器配置里的 XHTTP 入站会报 `unknown transport type: xhttp`。
+
+参考：
+
+- Snell 入站：<https://singbox.ai/wiki/zh/configuration/inbound/snell/index.html>
+- sing-box-extended：<https://github.com/shtorm-7/sing-box-extended>
+
+## 部署前必须替换
+
+两个 JSON 里所有以 `CHANGE_ME_`、`YOUR_SERVER_IP` 开头的值，以及示例 UUID、路径、端口、证书路径，都要改成自己的真实值。
+
+| 位置 | 需要替换 |
+| --- | --- |
+| `server.json` / `client.json` | `CHANGE_ME_REALITY_PRIVATE_KEY`（仅服务端）→ 真实私钥；`CHANGE_ME_REALITY_PUBLIC_KEY`（仅客户端）→ 对应公钥 |
+| 两处 | `00000000-0000-0000-0000-000000000001` → 新 UUID |
+| 两处 | `0123456789abcdef` → 新 ShortID（16 位十六进制） |
+| 两处 | `/xhttp-7f3a9c2e` → 新的随机路径（客户端和服务端必须一致） |
+| 两处 | `CHANGE_ME_SNELL_V6_PSK_0123456789` → 12–255 字节的 PSK |
+| 两处 | `CHANGE_ME_ANYTLS_PASSWORD_0123456789` → AnyTLS 密码 |
+| 两处 | `CHANGE_ME_HYSTERIA2_PASSWORD_0123456789` → Hysteria2 认证密码 |
+| 两处 | `CHANGE_ME_SALAMANDER_PASSWORD_0123456789` → Hysteria2 混淆密码 |
+| 仅客户端 | `YOUR_SERVER_IP` → 服务器 IP 或域名 |
+| 服务端 | `/etc/sing-box/cert/example.com.crt` / `.key` → 真实证书路径；`example.com` → 证书域名 |
+
+### 生成凭据
+
+```bash
+# UUID
+sing-box generate uuid
+
+# REALITY 密钥对：PrivateKey 填服务端，PublicKey 填客户端
+sing-box generate reality-keypair
+
+# ShortID：取前 16 个十六进制字符
+openssl rand -hex 8
+
+# 32 位随机 PSK / 密码（Snell、AnyTLS、Hysteria2 可分别生成）
+LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo
+
+# 随机 XHTTP 路径
+printf '/xhttp-%s\n' "$(openssl rand -hex 4)"
+```
+
+UUID、REALITY 密钥、ShortID、XHTTP 路径、PSK 和各协议密码在服务端与客户端必须一致。
+
+### 证书
+
+AnyTLS 和 Hysteria2 需要 TLS 证书。可以使用已有证书（Nginx / 宝塔 / acme.sh / certbot），也可以生成自签证书：
+
+```bash
+mkdir -p /etc/sing-box/cert
+openssl req -x509 -newkey rsa:2048 -nodes -days 36500 \
+  -subj "/CN=example.com" \
+  -addext "subjectAltName=DNS:example.com" \
+  -keyout /etc/sing-box/cert/example.com.key \
+  -out /etc/sing-box/cert/example.com.crt
+```
+
+把证书域名同步填到 `server.json` 和 `client.json` 的 `server_name`。使用受信任的真实证书时，把客户端 AnyTLS / Hysteria2 的 `"insecure": true` 改成 `false`；使用自签证书时保留 `true`，或导入证书并固定。
+
+## 服务端
+
+```bash
+# 替换占位符并确认证书路径后校验
+sing-box check -c server.json
+
+# 前台运行测试
+sing-box run -c server.json
+```
+
+需要放行的端口：
+
+- TCP 40443（XHTTP）
+- TCP 42443（Snell v6）
+- TCP 30443（AnyTLS）
+- UDP 24443（Hysteria2）
+
+NAT 小鸡要在服务商面板分别做 TCP / UDP 端口映射。XHTTP、Snell、AnyTLS 走 TCP，Hysteria2 走 UDP。
+
+长期运行可用 systemd，例如：
+
+```ini
+[Unit]
+Description=sing-box server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+把 `server.json` 放到 `/etc/sing-box/config.json` 后启用。
+
+## 客户端
+
+```bash
+sing-box check -c client.json
+sing-box run -c client.json
+```
+
+- 本地混合代理入口：`127.0.0.1:10808`（HTTP 和 SOCKS5）
+- `selector` 默认选择 `xhttp`；可在 sing-box 客户端的出站选择中切换为 `snell`、`anytls` 或 `hysteria2`
+- 如果所用客户端不识别 XHTTP 填充混淆字段，请关闭服务端 `x_padding_obfs_mode`，并在客户端移除对应字段后重试
+- Snell v6 没有通用分享 URI，本配置直接使用 `snell` 出站
+- 客户端支持多出站时，四个协议可同时保留；只用一个时删除其余出站即可
+
+## 说明
+
+- `server.json` 中 Snell 使用单用户 PSK 模式；多用户需按 Snell 文档增加 `users[].userkey` 并在客户端填写 `userkey`
+- `mode: "default"` 是 Snell v6 的默认流量塑形；`unsafe-raw` 会失去 v6 的混淆效果
+- Hysteria2 客户端必须同时填写 `obfs: salamander` 和对应 `obfs-password`
+- XHTTP 的 `x_padding_*` 是客户端和服务端必须完全一致的参数
+- REALITY 的 SNI 与握手目标默认 `itunes.apple.com`，可替换成其他支持 TLS 1.3 的目标域名

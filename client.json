@@ -1,0 +1,113 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 10808
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": [
+        "xhttp",
+        "snell",
+        "anytls",
+        "hysteria2"
+      ],
+      "default": "xhttp"
+    },
+    {
+      "type": "vless",
+      "tag": "xhttp",
+      "server": "YOUR_SERVER_IP",
+      "server_port": 40443,
+      "uuid": "00000000-0000-0000-0000-000000000001",
+      "tls": {
+        "enabled": true,
+        "server_name": "itunes.apple.com",
+        "alpn": [
+          "h2"
+        ],
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "CHANGE_ME_REALITY_PUBLIC_KEY",
+          "short_id": "0123456789abcdef"
+        }
+      },
+      "transport": {
+        "type": "xhttp",
+        "mode": "auto",
+        "host": "itunes.apple.com",
+        "path": "/xhttp-7f3a9c2e",
+        "x_padding_bytes": "100-1000",
+        "x_padding_obfs_mode": true,
+        "x_padding_key": "x_padding",
+        "x_padding_header": "X-Cache",
+        "x_padding_placement": "header",
+        "x_padding_method": "tokenish"
+      }
+    },
+    {
+      "type": "snell",
+      "tag": "snell",
+      "server": "YOUR_SERVER_IP",
+      "server_port": 42443,
+      "version": 6,
+      "psk": "CHANGE_ME_SNELL_V6_PSK_0123456789",
+      "mode": "default"
+    },
+    {
+      "type": "anytls",
+      "tag": "anytls",
+      "server": "YOUR_SERVER_IP",
+      "server_port": 30443,
+      "password": "CHANGE_ME_ANYTLS_PASSWORD_0123456789",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "insecure": true,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "hysteria2",
+      "server": "YOUR_SERVER_IP",
+      "server_port": 24443,
+      "password": "CHANGE_ME_HYSTERIA2_PASSWORD_0123456789",
+      "obfs": {
+        "type": "salamander",
+        "password": "CHANGE_ME_SALAMANDER_PASSWORD_0123456789"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "alpn": [
+          "h3"
+        ],
+        "insecure": true
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "final": "proxy"
+  }
+}
