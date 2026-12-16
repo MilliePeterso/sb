@@ -42,8 +42,8 @@ sb
 
 本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `5. 分享链接 / 订阅` 会显示完整 URL：
 
-- `http://<服务器IP>:<订阅端口>/<token>/v2ray`：v2ray Base64 订阅，包含 XHTTP / AnyTLS / Hysteria2
-- `http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：Clash / Mihomo 订阅，包含全部四个协议（含 Snell v6）
+- `Clash/Mihomo本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：包含全部四个协议（含 Snell v6）
+- `v2ray本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/v2ray`：Base64 订阅，包含 XHTTP / AnyTLS / Hysteria2
 
 订阅路径带随机 token，不会直接暴露在根路径。只保留 Clash 和 v2ray 两种订阅；Snell v6 没有通用 URI，因此只出现在 Clash 订阅中。
 

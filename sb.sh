@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.4"
+SCRIPT_VERSION="2026.12.16.5"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -2195,7 +2195,9 @@ show_subscription_info() {
     [ -f "$SUB_INFO" ] || return 0
     echo
     echo "===== 本地 IP 订阅 ====="
-    sed -n 's/^PORT=/订阅端口：/p; s/^V2RAY_URL=/v2ray 订阅：/p; s/^CLASH_URL=/Clash 订阅：/p' "$SUB_INFO"
+    sed -n 's|^CLASH_URL=|Clash/Mihomo本地IP订阅地址：|p' "$SUB_INFO"
+    sed -n 's|^V2RAY_URL=|v2ray本地IP订阅地址：|p' "$SUB_INFO"
+    sed -n 's|^PORT=|订阅端口：|p' "$SUB_INFO"
 }
 
 # ==========================================================
@@ -4254,7 +4256,9 @@ show_links() {
     if [ -f "$BASE/subscription.info" ]; then
         echo
         echo "===== 本地 IP 订阅 ====="
-        sed -n 's/^PORT=/订阅端口：/p; s/^V2RAY_URL=/v2ray 订阅：/p; s/^CLASH_URL=/Clash 订阅：/p' "$BASE/subscription.info"
+        sed -n 's|^CLASH_URL=|Clash/Mihomo本地IP订阅地址：|p' "$BASE/subscription.info"
+        sed -n 's|^V2RAY_URL=|v2ray本地IP订阅地址：|p' "$BASE/subscription.info"
+        sed -n 's|^PORT=|订阅端口：|p' "$BASE/subscription.info"
     fi
 
     if [ "$CERT_INSECURE" = "0" ]; then
