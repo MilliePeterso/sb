@@ -195,6 +195,7 @@ sing-box run -c client.json
 - 手动 sing-box 客户端会把 `localhost`、`.local` 和私网目标直连，其余流量走 `proxy`；同时启用 `cache_file` 记住切换后的出站选择（默认在当前工作目录生成 `cache.db`）。
 - 协议和客户端参数参考 `yonggekkk/sing-box-yg`、`0xdabiaoge/singbox-lite` 优化：XHTTP 客户端 `stream-one` + `support-x25519mlkem768`，Snell `reuse=false`，AnyTLS ALPN/会话复用参数，Hysteria2 证书指纹与带宽参数等。
 - 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不再提供 DNS 修改入口。
+- v2ray 订阅里的 XHTTP `extra` 使用 URL 编码的 Xray JSON 字段（`xPaddingBytes` 等），同时保留 `x_padding_bytes` 给 sing-box 系客户端，保证 v2rayN 能正确读取填充参数。
 - `server.json` 中 Snell 使用单用户 PSK 模式；多用户需按 Snell 文档增加 `users[].userkey` 并在客户端填写 `userkey`
 - `mode: "default"` 是 Snell v6 的默认流量塑形；`unsafe-raw` 会失去 v6 的混淆效果
 - Hysteria2 客户端必须同时填写 `obfs: salamander` 和对应 `obfs-password`
@@ -221,7 +222,8 @@ curl -I "http://127.0.0.1:40442/<token>/v2ray"
 curl -I "http://127.0.0.1:40442/<token>/clash.yaml"
 ```
 
-4. 导入时区分格式：Clash / Clash Verge Rev 使用 `/clash.yaml`，v2rayN 使用 `/v2ray`。Clash 客户端需使用支持 XHTTP 和 Snell v6 的 Mihomo 版本（Snell v6 至少需要 Mihomo 1.19.34）。
+4. 导入时区分格式：Clash / Clash Verge Rev 使用 `/clash.yaml`，v2rayN 使用 `/v2ray`。Clash 客户端需使用支持 XHTTP 和 Snell v6 的 Mihomo 版本（XHTTP 至少 1.19.22，Snell v6 至少 1.19.34）。旧内核会报 `proxy 1: snell version error: 6` 并导致整个 Clash 订阅导入失败，更新内核即可。v2rayN 需要使用支持 XHTTP（`stream-one`）和 AnyTLS 的较新版本。
 5. Alpine 上提供订阅 HTTP 服务的程序来自 `busybox-extras` 包，脚本会自动安装；老版本升级脚本后请更新脚本并重启订阅服务。
-6. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败。请先确认服务器能访问外网，再重新生成链接。
+6. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败。请先确认服务器能访问外网，再重新生成链接。NAT 机的回程公网 IP 与入站公网 IP 不同时，把实际入站 IP 写入 `/etc/sing-box/server-ip`，再执行 `/etc/sing-box/generate-links.sh` 并重启订阅服务。
 7. 如果服务器只有 IPv6 或 IPv4 被墙：进入 `sb` → `[9] V4/V6订阅切换`，选择 `[2] 使用 IPv6`。脚本会重新生成分享链接、订阅并用 IPv6 绑定订阅 HTTP 服务；之后使用新的 `[IPv6]` 订阅地址。订阅端口仍需要在 IPv6 防火墙中放行。
+8. 还分不清是客户端还是网络问题时，从外网执行 `curl -v "http://<IP>:<PORT>/<TOKEN>/clash.yaml"`：返回 200 且能看到 `mixed-port` 是客户端版本/导入方式问题；连接超时是端口映射或防火墙问题；返回 404 检查 token 是否来自最新的 `/etc/sing-box/subscription.info`。

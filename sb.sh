@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.1"
+SCRIPT_VERSION="2026.12.17.2"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -2301,6 +2301,7 @@ show_subscription_info() {
     sed -n 's|^PORT=|订阅端口：|p' "$SUB_INFO"
     _P="$(sed -n 's/^PORT=//p' "$SUB_INFO" 2>/dev/null)"
     [ -n "$_P" ] && printf '  提示：外部导入需在防火墙/NAT 放行 TCP %s\n' "$_P"
+    printf '  客户端：Clash/Mihomo 内核需 >= 1.19.34（Snell v6）；v2rayN 需支持 XHTTP 与 AnyTLS\n'
 }
 
 # ==========================================================
@@ -2841,19 +2842,19 @@ generate_links() {
 
                     PATH_ENC="$(printf '%s' "$XHTTP_PATH" | sed 's|/|%2F|g; s|?|%3F|g; s|&|%26|g; s|=|%3D|g')"
 
-                    # XHTTP 额外混淆参数通过 v2rayN 的 extra（base64url JSON）传递
+                    # XHTTP 额外混淆参数通过 v2rayN 的 extra（URL 编码 JSON）传递
                     EXTRA_JSON="$(jq -cn \
                         --arg mode "$XHTTP_MODE" \
                         '{
                           mode: $mode,
-                          x_padding_bytes: "100-1000",
-                          x_padding_obfs_mode: true,
-                          x_padding_key: "x_padding",
-                          x_padding_header: "X-Cache",
-                          x_padding_placement: "header",
-                          x_padding_method: "tokenish"
+                          xPaddingBytes: "100-1000",
+                          xPaddingObfsMode: true,
+                          xPaddingKey: "x_padding",
+                          xPaddingHeader: "X-Cache",
+                          xPaddingPlacement: "header",
+                          xPaddingMethod: "tokenish"
                         }')"
-                    EXTRA_ENC="$(cert_b64url "$EXTRA_JSON")"
+                    EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | jq -sRr @uri)"
 
                     LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}"
 
@@ -3675,7 +3676,7 @@ client_address_menu() {
     service_restart
     echo "客户端地址已切换为：$_NEW"
     echo "分享链接和订阅已经按新地址重新生成。"
-    echo "请回到 [5] 查看新的订阅地址。"
+    echo "请回到 [2] 分享链接 / 订阅 查看新的订阅地址。"
 }
 
 show_links() {
@@ -3701,6 +3702,7 @@ show_links() {
         sed -n 's|^PORT=|订阅端口：|p' "$BASE/subscription.info"
         _P="$(sed -n 's/^PORT=//p' "$BASE/subscription.info" 2>/dev/null)"
         [ -n "$_P" ] && printf '  提示：外部导入需在防火墙/NAT 放行 TCP %s\n' "$_P"
+        printf '  客户端：Clash/Mihomo 内核需 >= 1.19.34（Snell v6）；v2rayN 需支持 XHTTP 与 AnyTLS\n'
     fi
 
     if [ "$CERT_INSECURE" = "0" ]; then
@@ -4253,14 +4255,14 @@ for FILE in "$BASE/inbounds"/*.json; do
                     --arg mode "$XHTTP_MODE" \
                     '{
                       mode: $mode,
-                      x_padding_bytes: "100-1000",
-                      x_padding_obfs_mode: true,
-                      x_padding_key: "x_padding",
-                      x_padding_header: "X-Cache",
-                      x_padding_placement: "header",
-                      x_padding_method: "tokenish"
+                      xPaddingBytes: "100-1000",
+                      xPaddingObfsMode: true,
+                      xPaddingKey: "x_padding",
+                      xPaddingHeader: "X-Cache",
+                      xPaddingPlacement: "header",
+                      xPaddingMethod: "tokenish"
                     }')"
-                EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | base64 | tr -d '\r\n=' | tr '+/' '-_')"
+                EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | jq -sRr @uri)"
 
                 printf '%s\n' \
                     "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}" \
