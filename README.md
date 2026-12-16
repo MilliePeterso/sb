@@ -9,7 +9,7 @@
 | `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书） |
 | `cert.sh` | 可选的真实证书申请脚本 |
 | `server.json` | 服务端完整配置，四个入站同时启用 |
-| `client.json` | 客户端完整配置，包含四个出站和一个 `selector` |
+| `client.json` | 手动 sing-box 客户端示例（不参与订阅输出） |
 | `README.md` | 本说明 |
 
 ## 一键安装
@@ -40,12 +40,12 @@ sb
 
 本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `5. 分享链接 / 订阅` 会显示完整 URL：
 
-- `http://<服务器IP>:<订阅端口>/<token>/sub`：Base64 标准链接订阅，包含 XHTTP / AnyTLS / Hysteria2
-- `http://<服务器IP>:<订阅端口>/<token>/sing-box.json`：sing-box 完整配置，包含全部四个协议（含 Snell v6）
+- `http://<服务器IP>:<订阅端口>/<token>/v2ray`：v2ray Base64 订阅，包含 XHTTP / AnyTLS / Hysteria2
+- `http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：Clash / Mihomo 订阅，包含全部四个协议（含 Snell v6）
 
-订阅路径带随机 token，不会直接暴露在根路径。标准 Base64 订阅里的 Snell v6 没有通用 URI，需使用 `sing-box.json` 或单独的 Snell 配置。
+订阅路径带随机 token，不会直接暴露在根路径。只保留 Clash 和 v2ray 两种订阅；Snell v6 没有通用 URI，因此只出现在 Clash 订阅中。
 
-> `sb.sh` 会在 `/etc/sing-box` 动态生成凭据；下面的 `server.json` 和 `client.json` 是适合手动部署的静态配置示例。两种方式选一种即可。
+> `sb.sh` 会在 `/etc/sing-box` 动态生成凭据；下面的 `server.json` 和 `client.json` 是适合手动部署的静态配置示例。订阅只输出 Clash 和 v2ray 两种格式。
 
 ## 协议与混淆
 

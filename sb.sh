@@ -1872,6 +1872,12 @@ CERT_INSECURE="1"
 [ -f "$BASE/cert-source.conf" ] && . "$BASE/cert-source.conf"
 if [ "$CERT_INSECURE" = "0" ]; then INS=false; else INS=true; fi
 
+COUNTRY="US"
+if [ -f "$BASE/server-info" ]; then
+    COUNTRY="$(sed -n 's/^COUNTRY=//p' "$BASE/server-info")"
+fi
+[ -n "$COUNTRY" ] || COUNTRY="US"
+
 IP="${SERVER_IP:-}"
 if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
     IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
@@ -1881,7 +1887,6 @@ if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
     [ -n "$IP" ] || IP="YOUR_SERVER_IP"
 fi
 
-# 每次生成前清掉旧入口信息；没有节点时不对外提供订阅
 rm -f "$BASE/sub-port" "$BASE/subscription.info"
 
 MIN_PORT=""
@@ -1929,9 +1934,18 @@ chmod 755 "$SUB_DIR" "$ENDPOINT"
 chmod 644 "$SUB_DIR/index.html"
 
 LINK_TMP="$BASE/.sub-links.$$"
-OUT_TMP="$BASE/.sub-outs.$$"
+YAML_TMP="$BASE/.sub-clash.$$"
+GROUP_TMP="$BASE/.sub-group.$$"
 : > "$LINK_TMP"
-: > "$OUT_TMP"
+: > "$GROUP_TMP"
+
+cat > "$YAML_TMP" <<'YAMLEOF'
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+proxies:
+YAMLEOF
 
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
@@ -1940,45 +1954,60 @@ for F in "$BASE/inbounds"/*.json; do
     TAG="$(jq -r '.tag' "$F")"
     PORT="$(jq -r '.listen_port' "$F")"
 
+    case "$TAG" in
+        xhttp) NAME="xhttp" ;;
+        snell) NAME="snell" ;;
+        anytls) NAME="anytls" ;;
+        hysteria2) NAME="hysteria2" ;;
+        *) NAME="$TAG" ;;
+    esac
+    REMARK="${COUNTRY}-${NAME}"
+
     case "$TYPE" in
         vless)
-            [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
-
             if [ "$(jq -r '.transport.type // empty' "$F")" = "xhttp" ]; then
+                [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
+
                 UUID="$(jq -r '.users[0].uuid' "$F")"
                 SNI="$(jq -r '.tls.server_name' "$F")"
                 PBK="$(sed -n 's/^PUBLIC_KEY=//p' "$BASE/info/$TAG" 2>/dev/null)"
                 SID="$(jq -r '.tls.reality.short_id[0]' "$F")"
-                TRANSPORT="$(jq -c '.transport' "$F")"
+                XHTTP_PATH="$(jq -r '.transport.path // "/xhttp"' "$F")"
+                XHTTP_MODE="$(jq -r '.transport.mode // "auto"' "$F")"
+                PAD_BYTES="$(jq -r '.transport.x_padding_bytes // "100-1000"' "$F")"
+                PAD_OBFS="$(jq -r '.transport.x_padding_obfs_mode // false' "$F")"
+                PAD_KEY="$(jq -r '.transport.x_padding_key // "x_padding"' "$F")"
+                PAD_HEADER="$(jq -r '.transport.x_padding_header // "X-Padding"' "$F")"
+                PAD_PLACEMENT="$(jq -r '.transport.x_padding_placement // "header"' "$F")"
+                PAD_METHOD="$(jq -r '.transport.x_padding_method // "repeat-x"' "$F")"
 
-                jq -cn \
-                    --arg tag "$TAG" \
-                    --arg ip "$IP" \
-                    --argjson port "$PORT" \
-                    --arg uuid "$UUID" \
-                    --arg sni "$SNI" \
-                    --arg pbk "$PBK" \
-                    --arg sid "$SID" \
-                    --argjson transport "$TRANSPORT" \
-                    '{
-                      type: "vless",
-                      tag: $tag,
-                      server: $ip,
-                      server_port: $port,
-                      uuid: $uuid,
-                      tls: {
-                        enabled: true,
-                        server_name: $sni,
-                        alpn: ["h2"],
-                        utls: { enabled: true, fingerprint: "chrome" },
-                        reality: {
-                          enabled: true,
-                          public_key: $pbk,
-                          short_id: $sid
-                        }
-                      },
-                      transport: $transport
-                    }' >> "$OUT_TMP"
+                cat >> "$YAML_TMP" <<EOF
+  - name: "$REMARK"
+    type: vless
+    server: "$IP"
+    port: $PORT
+    uuid: "$UUID"
+    udp: true
+    tls: true
+    network: xhttp
+    servername: "$SNI"
+    alpn: [h2]
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: "$PBK"
+      short-id: "$SID"
+    xhttp-opts:
+      path: "$XHTTP_PATH"
+      host: "$SNI"
+      mode: "$XHTTP_MODE"
+      x-padding-bytes: "$PAD_BYTES"
+      x-padding-obfs-mode: $PAD_OBFS
+      x-padding-key: "$PAD_KEY"
+      x-padding-header: "$PAD_HEADER"
+      x-padding-placement: "$PAD_PLACEMENT"
+      x-padding-method: "$PAD_METHOD"
+EOF
+                printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
             fi
             ;;
 
@@ -1987,22 +2016,17 @@ for F in "$BASE/inbounds"/*.json; do
             VER="$(jq -r '.version' "$F")"
             SNELL_MODE="$(jq -r '.mode // "default"' "$F")"
 
-            jq -cn \
-                --arg tag "$TAG" \
-                --arg ip "$IP" \
-                --argjson port "$PORT" \
-                --arg psk "$PSK" \
-                --argjson ver "$VER" \
-                --arg mode "$SNELL_MODE" \
-                '{
-                  type: "snell",
-                  tag: $tag,
-                  server: $ip,
-                  server_port: $port,
-                  version: $ver,
-                  psk: $psk,
-                  mode: $mode
-                }' >> "$OUT_TMP"
+            cat >> "$YAML_TMP" <<EOF
+  - name: "$REMARK"
+    type: snell
+    server: "$IP"
+    port: $PORT
+    psk: "$PSK"
+    version: $VER
+    mode: "$SNELL_MODE"
+    udp: true
+EOF
+            printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
             ;;
 
         anytls)
@@ -2010,26 +2034,18 @@ for F in "$BASE/inbounds"/*.json; do
             PASS="$(jq -r '.users[0].password' "$F")"
             SNI="$(jq -r '.tls.server_name' "$F")"
 
-            jq -cn \
-                --arg tag "$TAG" \
-                --arg ip "$IP" \
-                --argjson port "$PORT" \
-                --arg pass "$PASS" \
-                --arg sni "$SNI" \
-                --argjson ins "$INS" \
-                '{
-                  type: "anytls",
-                  tag: $tag,
-                  server: $ip,
-                  server_port: $port,
-                  password: $pass,
-                  tls: {
-                    enabled: true,
-                    server_name: $sni,
-                    insecure: $ins,
-                    utls: { enabled: true, fingerprint: "chrome" }
-                  }
-                }' >> "$OUT_TMP"
+            cat >> "$YAML_TMP" <<EOF
+  - name: "$REMARK"
+    type: anytls
+    server: "$IP"
+    port: $PORT
+    password: "$PASS"
+    sni: "$SNI"
+    skip-cert-verify: $INS
+    client-fingerprint: chrome
+    udp: true
+EOF
+            printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
             ;;
 
         hysteria2)
@@ -2038,74 +2054,58 @@ for F in "$BASE/inbounds"/*.json; do
             SNI="$(jq -r '.tls.server_name' "$F")"
             OBFS="$(jq -r '.obfs.password // empty' "$F")"
 
-            jq -cn \
-                --arg tag "$TAG" \
-                --arg ip "$IP" \
-                --argjson port "$PORT" \
-                --arg pass "$PASS" \
-                --arg sni "$SNI" \
-                --arg obfs "$OBFS" \
-                --argjson ins "$INS" \
-                '({
-                  type: "hysteria2",
-                  tag: $tag,
-                  server: $ip,
-                  server_port: $port,
-                  password: $pass,
-                  tls: {
-                    enabled: true,
-                    server_name: $sni,
-                    insecure: $ins,
-                    alpn: ["h3"]
-                  }
-                } + (if $obfs != "" then { obfs: { type: "salamander", password: $obfs } } else {} end))' >> "$OUT_TMP"
+            cat >> "$YAML_TMP" <<EOF
+  - name: "$REMARK"
+    type: hysteria2
+    server: "$IP"
+    port: $PORT
+    password: "$PASS"
+    sni: "$SNI"
+    skip-cert-verify: $INS
+    alpn:
+      - h3
+EOF
+            if [ -n "$OBFS" ]; then
+                cat >> "$YAML_TMP" <<EOF
+    obfs: salamander
+    obfs-password: "$OBFS"
+EOF
+            fi
+            printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
             ;;
     esac
 done
 
 if [ -s "$LINK_TMP" ]; then
-    cp "$LINK_TMP" "$ENDPOINT/links.txt"
-    base64 < "$LINK_TMP" | tr -d '\r\n' > "$ENDPOINT/sub"
+    base64 < "$LINK_TMP" | tr -d '\r\n' > "$ENDPOINT/v2ray"
 fi
 
-if [ -s "$OUT_TMP" ]; then
-    OUT_JSON="$BASE/.sub-outs.$$.json"
-    if jq -s '.' "$OUT_TMP" > "$OUT_JSON" 2>/dev/null; then
-        jq -n --slurpfile outs "$OUT_JSON" '{
-          log: { level: "warn", timestamp: true },
-          inbounds: [
-            {
-              type: "mixed",
-              tag: "mixed-in",
-              listen: "127.0.0.1",
-              listen_port: 10808
-            }
-          ],
-          outbounds: ([
-            {
-              type: "selector",
-              tag: "proxy",
-              outbounds: ($outs[0] | map(.tag))
-            }
-          ] + $outs[0] + [
-            { type: "direct", tag: "direct" }
-          ]),
-          route: { final: "proxy" }
-        }' > "$ENDPOINT/sing-box.json"
-    fi
-    rm -f "$OUT_JSON"
+if [ -s "$GROUP_TMP" ]; then
+    cat >> "$YAML_TMP" <<'YAMLEOF'
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+YAMLEOF
+    cat "$GROUP_TMP" >> "$YAML_TMP"
+    cat >> "$YAML_TMP" <<'YAMLEOF'
+rules:
+  - "MATCH,PROXY"
+YAMLEOF
+    mv "$YAML_TMP" "$ENDPOINT/clash.yaml"
 fi
 
 {
     printf '%s\n' "IP=$IP"
     printf '%s\n' "PORT=$SUB_PORT"
     printf '%s\n' "TOKEN=$TOKEN"
-    [ -f "$ENDPOINT/sub" ] && printf '%s\n' "SUB_URL=http://$IP:$SUB_PORT/$TOKEN/sub"
-    [ -f "$ENDPOINT/sing-box.json" ] && printf '%s\n' "SINGBOX_URL=http://$IP:$SUB_PORT/$TOKEN/sing-box.json"
+    [ -f "$ENDPOINT/v2ray" ] && printf '%s\n' "V2RAY_URL=http://$IP:$SUB_PORT/$TOKEN/v2ray"
+    [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=http://$IP:$SUB_PORT/$TOKEN/clash.yaml"
 } > "$BASE/subscription.info"
 
 chmod 644 "$ENDPOINT"/* 2>/dev/null || true
-rm -f "$LINK_TMP" "$OUT_TMP"
+rm -f "$LINK_TMP" "$YAML_TMP" "$GROUP_TMP" "$BASE/.sub-out.$$"
+
 SUBEOF
 
     chmod 755 "$BASE/generate-subscription.sh"
@@ -2195,7 +2195,7 @@ show_subscription_info() {
     [ -f "$SUB_INFO" ] || return 0
     echo
     echo "===== 本地 IP 订阅 ====="
-    sed -n 's/^PORT=/订阅端口：/p; s/^SUB_URL=/标准链接订阅：/p; s/^SINGBOX_URL=/sing-box 全协议配置：/p' "$SUB_INFO"
+    sed -n 's/^PORT=/订阅端口：/p; s/^V2RAY_URL=/v2ray 订阅：/p; s/^CLASH_URL=/Clash 订阅：/p' "$SUB_INFO"
 }
 
 # ==========================================================
@@ -4254,7 +4254,7 @@ show_links() {
     if [ -f "$BASE/subscription.info" ]; then
         echo
         echo "===== 本地 IP 订阅 ====="
-        sed -n 's/^PORT=/订阅端口：/p; s/^SUB_URL=/标准链接订阅：/p; s/^SINGBOX_URL=/sing-box 全协议配置：/p' "$BASE/subscription.info"
+        sed -n 's/^PORT=/订阅端口：/p; s/^V2RAY_URL=/v2ray 订阅：/p; s/^CLASH_URL=/Clash 订阅：/p' "$BASE/subscription.info"
     fi
 
     if [ "$CERT_INSECURE" = "0" ]; then
