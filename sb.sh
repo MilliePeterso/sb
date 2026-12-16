@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.16.22"
+SCRIPT_VERSION="2026.12.16.23"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-peter1629/sb}"
@@ -1698,50 +1698,6 @@ ensure_order() {
     mv "$TMPO" "$ORDER"
 }
 
-find_tag_by_number() {
-
-    n=0
-
-    if [ -f "$BASE/order" ]; then
-
-        while IFS= read -r FNAME; do
-
-            [ -n "$FNAME" ] || continue
-
-            FILE="$INBOUND_DIR/$FNAME"
-
-            [ -f "$FILE" ] || continue
-
-            n=$((n+1))
-
-            if [ "$n" = "$1" ]; then
-                jq -r '.tag' "$FILE"
-                return 0
-            fi
-
-        done < "$BASE/order"
-    fi
-
-    for FILE in "$INBOUND_DIR"/*.json; do
-
-        [ -f "$FILE" ] || continue
-
-        FNAME="$(basename "$FILE")"
-
-        if [ -f "$BASE/order" ] && grep -qxF "$FNAME" "$BASE/order"; then
-            continue
-        fi
-
-        n=$((n+1))
-
-        if [ "$n" = "$1" ]; then
-            jq -r '.tag' "$FILE"
-            return 0
-        fi
-    done
-
-    return 1
-}
 
 # ==========================================================
 # Rebuild config
@@ -2494,62 +2450,6 @@ service_status() {
 # Show configs
 # ==========================================================
 
-list_configs() {
-
-    echo
-    echo "=========================================="
-    echo " 当前配置"
-    echo "=========================================="
-
-    found=0
-    n=0
-
-    if [ -f "$BASE/order" ]; then
-
-        while IFS= read -r FNAME; do
-
-            [ -n "$FNAME" ] || continue
-
-            FILE="$INBOUND_DIR/$FNAME"
-
-            [ -f "$FILE" ] || continue
-
-            found=1
-            n=$((n+1))
-
-            TAG="$(jq -r '.tag' "$FILE")"
-            TYPE="$(jq -r '.type' "$FILE")"
-            PORT="$(jq -r '.listen_port' "$FILE")"
-
-            printf "%d.%s | %s | port=%s\n" \
-                "$n" "$TAG" "$TYPE" "$PORT"
-
-        done < "$BASE/order"
-    fi
-
-    for FILE in "$INBOUND_DIR"/*.json; do
-
-        [ -f "$FILE" ] || continue
-
-        FNAME="$(basename "$FILE")"
-
-        if [ -f "$BASE/order" ] && grep -qxF "$FNAME" "$BASE/order"; then
-            continue
-        fi
-
-        found=1
-        n=$((n+1))
-
-        TAG="$(jq -r '.tag' "$FILE")"
-        TYPE="$(jq -r '.type' "$FILE")"
-        PORT="$(jq -r '.listen_port' "$FILE")"
-
-        printf "%d.%s | %s | port=%s\n" \
-            "$n" "$TAG" "$TYPE" "$PORT"
-    done
-
-    [ "$found" = "1" ] || echo "暂无配置。"
-}
 
 # ==========================================================
 # Run multi selection (e.g. 1,3 / 1，3)
@@ -2719,52 +2619,6 @@ add_config_menu() {
 # Delete configuration
 # ==========================================================
 
-delete_config() {
-
-    list_configs
-
-    echo
-    printf "输入编号或 Tag："
-    read INPUT
-
-    [ -n "$INPUT" ] || return
-
-    case "$INPUT" in
-        ''|*[!0-9]*) TAG="$INPUT" ;;
-        *) TAG="$(find_tag_by_number "$INPUT")" ;;
-    esac
-
-    [ -n "$TAG" ] || {
-        echo "没有找到该配置。"
-        return
-    }
-
-    for FILE in "$INBOUND_DIR"/*.json; do
-
-        [ -f "$FILE" ] || continue
-
-        CURRENT="$(jq -r '.tag' "$FILE")"
-
-        if [ "$CURRENT" = "$TAG" ]; then
-
-            rm -f "$FILE"
-            rm -f "$BASE/info/$TAG"
-
-            if [ -f "$BASE/order" ]; then
-                sed -i "\|^$(basename "$FILE")$|d" "$BASE/order"
-            fi
-
-            echo "已删除：$TAG"
-
-            rebuild_config
-            start_service
-
-            return
-        fi
-    done
-
-    echo "没有找到该配置。"
-}
 
 # ==========================================================
 # View configuration
@@ -2775,59 +2629,6 @@ delete_config() {
 # Edit configuration
 # ==========================================================
 
-edit_config() {
-
-    list_configs
-
-    echo
-    printf "输入编号或 Tag："
-    read INPUT
-
-    [ -n "$INPUT" ] || return
-
-    case "$INPUT" in
-        ''|*[!0-9]*) TAG="$INPUT" ;;
-        *) TAG="$(find_tag_by_number "$INPUT")" ;;
-    esac
-
-    [ -n "$TAG" ] || {
-        echo "没有找到。"
-        return
-    }
-
-    FOUND=""
-
-    for FILE in "$INBOUND_DIR"/*.json; do
-
-        [ -f "$FILE" ] || continue
-
-        if [ "$(jq -r '.tag' "$FILE")" = "$TAG" ]; then
-            FOUND=1
-            break
-        fi
-    done
-
-    if [ -z "$FOUND" ]; then
-        echo "没有找到。"
-        return
-    fi
-
-    if [ -x /usr/local/bin/sing-box-edit-config ]; then
-        /usr/local/bin/sing-box-edit-config "$TAG"
-    else
-        echo "交互编辑器未安装，请重新运行安装脚本，或使用 vi 直接编辑。"
-        for FILE in "$INBOUND_DIR"/*.json; do
-            [ -f "$FILE" ] || continue
-            if [ "$(jq -r '.tag' "$FILE")" = "$TAG" ]; then
-                vi "$FILE"
-                break
-            fi
-        done
-    fi
-
-    rebuild_config
-    start_service
-}
 
 # ==========================================================
 # Share links
@@ -2958,7 +2759,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空，可稍后在管理面板 [11] V4/V6订阅切换 设置。"
+        echo "  地址格式无效，已留空，可稍后在管理面板 [9] V4/V6订阅切换 设置。"
         _PICK=""
     fi
 
@@ -3468,6 +3269,7 @@ install_manager() {
     rm -f /usr/local/bin/lsb
     rm -f /usr/local/bin/singbox
     rm -f /usr/local/bin/install-singbox.sh
+    rm -f /usr/local/bin/sing-box-edit-config
 
     cat > /usr/local/bin/sb <<'EOF'
 #!/bin/sh
@@ -3477,242 +3279,6 @@ EOF
 
     chmod 755 /usr/local/bin/sb
 
-    cat > /usr/local/bin/sing-box-edit-config <<'EOF'
-#!/bin/sh
-
-BASE="/etc/sing-box"
-INBOUND_DIR="$BASE/inbounds"
-
-TAG="$1"
-
-[ -n "$TAG" ] || exit 1
-
-FILE=""
-
-for F in "$INBOUND_DIR"/*.json; do
-
-    [ -f "$F" ] || continue
-
-    if [ "$(jq -r '.tag' "$F")" = "$TAG" ]; then
-        FILE="$F"
-        break
-    fi
-done
-
-[ -n "$FILE" ] || {
-    echo "没有找到该配置。"
-    exit 1
-}
-
-set_info() {
-
-    KEY="${2%%=*}"
-    INFOFILE="$BASE/info/$1"
-
-    mkdir -p "$BASE/info"
-
-    if [ -f "$INFOFILE" ] && grep -q "^$KEY=" "$INFOFILE"; then
-        sed -i "s|^$KEY=.*|$2|" "$INFOFILE"
-    else
-        printf '%s\n' "$2" >> "$INFOFILE"
-    fi
-}
-
-read_required() {
-
-    REQ=""
-
-    while :; do
-        printf "%s" "$1"
-        read REQ
-        [ -n "$REQ" ] && return 0
-        echo "输入不能为空，请重新输入。"
-    done
-}
-
-read_port() {
-
-    REQ=""
-
-    while :; do
-        printf "%s" "$1"
-        read REQ
-        case "$REQ" in
-            ''|*[!0-9]*) echo "端口必须是数字，请重新输入。" ;;
-            *) return 0 ;;
-        esac
-    done
-}
-
-read_shortid() {
-
-    REQ=""
-
-    while :; do
-        printf "%s" "$1"
-        read REQ
-        case "$REQ" in
-            ''|*[!0-9a-fA-F]*) echo "ShortID 必须是十六进制字符，请重新输入。" ;;
-            *) return 0 ;;
-        esac
-    done
-}
-
-TYPE="$(jq -r '.type' "$FILE")"
-
-while :; do
-
-    echo
-    echo "=========================================="
-    echo " 修改配置：$TAG（$TYPE）"
-    echo "=========================================="
-
-    PORT="$(jq -r '.listen_port' "$FILE")"
-    UUID="$(jq -r '.users[0].uuid // empty' "$FILE")"
-    PASS="$(jq -r '.users[0].password // .password // empty' "$FILE")"
-    PSK="$(jq -r '.psk // empty' "$FILE")"
-    SNI="$(jq -r '.tls.server_name // empty' "$FILE")"
-    PRIV="$(jq -r '.tls.reality.private_key // empty' "$FILE")"
-    SID="$(jq -r '.tls.reality.short_id | if type == "array" then .[0] else . end' "$FILE")"
-
-    echo
-    echo "  端口      : $PORT"
-    [ -n "$UUID" ] && echo "  UUID      : $UUID"
-    [ -n "$PASS" ] && echo "  密码      : $PASS"
-    [ -n "$PSK" ] && echo "  PSK       : $PSK"
-    [ -n "$SNI" ] && echo "  SNI       : $SNI"
-    [ -n "$PRIV" ] && echo "  PrivateKey: $PRIV"
-    [ -n "$SID" ] && echo "  ShortID   : $SID"
-
-    echo
-    echo "可修改字段："
-    echo "1. 端口"
-
-    if [ "$TYPE" = "vless" ]; then
-        echo "2. UUID"
-    fi
-
-    case "$TYPE" in
-        anytls|hysteria2)
-            echo "3. 密码"
-            ;;
-        snell)
-            echo "3. PSK"
-            ;;
-    esac
-
-    case "$TYPE" in
-        vless|anytls|hysteria2)
-            echo "4. SNI"
-            ;;
-    esac
-
-    if [ "$TYPE" = "vless" ]; then
-        echo "5. REALITY 私钥 + 公钥"
-        echo "6. ShortID"
-    fi
-
-    echo "0. 完成并应用"
-    echo
-    printf "请选择 [0]: "
-    read CH
-
-    case "$CH" in
-
-        1)
-            read_port "新端口 [$PORT]: "
-            NEW="$REQ"
-            jq --arg v "$NEW" '.listen_port = ($v | tonumber)' "$FILE" > "$FILE.tmp" 2>/dev/null || continue
-            mv "$FILE.tmp" "$FILE"
-            set_info "$TAG" "PORT=$NEW"
-            ;;
-
-        2)
-            if [ "$TYPE" = "vless" ]; then
-                read_required "新 UUID [$UUID]: "
-                NEW="$REQ"
-                jq --arg v "$NEW" '.users[0].uuid = $v' "$FILE" > "$FILE.tmp" 2>/dev/null || continue
-                mv "$FILE.tmp" "$FILE"
-                set_info "$TAG" "UUID=$NEW"
-            fi
-            ;;
-
-        3)
-            case "$TYPE" in
-                anytls|hysteria2)
-                    read_required "新密码 [$PASS]: "
-                    NEW="$REQ"
-                    jq --arg v "$NEW" '.users[0].password = $v' "$FILE" > "$FILE.tmp" 2>/dev/null || continue
-                    mv "$FILE.tmp" "$FILE"
-                    set_info "$TAG" "PASSWORD=$NEW"
-                    ;;
-                snell)
-                    read_required "新 PSK [$PSK]: "
-                    NEW="$REQ"
-                    jq --arg v "$NEW" '.psk = $v' "$FILE" > "$FILE.tmp" 2>/dev/null || continue
-                    mv "$FILE.tmp" "$FILE"
-                    set_info "$TAG" "PSK=$NEW"
-                    ;;
-            esac
-            ;;
-
-        4)
-            case "$TYPE" in
-                vless|anytls|hysteria2)
-                    read_required "新 SNI [$SNI]: "
-                    NEW="$REQ"
-                    jq --arg v "$NEW" '
-                        .tls.server_name = $v |
-                        if .tls.reality then .tls.reality.handshake.server = $v else . end
-                    ' "$FILE" > "$FILE.tmp" 2>/dev/null || continue
-                    mv "$FILE.tmp" "$FILE"
-                    set_info "$TAG" "SNI=$NEW"
-                    ;;
-            esac
-            ;;
-
-        5)
-            if [ "$TYPE" = "vless" ]; then
-                echo
-                echo "提示：先用 sing-box generate reality-keypair 生成新密钥对，"
-                echo "然后分别输入私钥和公钥。"
-                echo
-                read_required "新 PrivateKey："
-                NEWPK="$REQ"
-                read_required "对应的 PublicKey："
-                NEWPBK="$REQ"
-                jq --arg v "$NEWPK" '.tls.reality.private_key = $v' "$FILE" > "$FILE.tmp" 2>/dev/null || continue
-                mv "$FILE.tmp" "$FILE"
-                set_info "$TAG" "PUBLIC_KEY=$NEWPBK"
-            fi
-            ;;
-
-        6)
-            if [ "$TYPE" = "vless" ]; then
-                read_shortid "新 ShortID [$SID]: "
-                NEW="$REQ"
-                jq --arg v "$NEW" '.tls.reality.short_id = [$v]' "$FILE" > "$FILE.tmp" 2>/dev/null || continue
-                mv "$FILE.tmp" "$FILE"
-                set_info "$TAG" "SHORT_ID=$NEW"
-            fi
-            ;;
-
-        0|"")
-            break
-            ;;
-
-        *)
-            echo "无效选项。"
-            ;;
-    esac
-done
-
-echo
-echo "配置已更新：$TAG"
-exit 0
-EOF
-
-    chmod 755 /usr/local/bin/sing-box-edit-config
 
     cat > /usr/local/bin/sing-box-manager <<'EOF'
 #!/bin/sh
@@ -3896,95 +3462,7 @@ kernel_flavor() {
     printf '%s' "extended"
 }
 
-list_configs() {
 
-    echo
-    echo "当前配置："
-
-    found=0
-    n=0
-
-    if [ -f "$BASE/order" ]; then
-
-        while IFS= read -r FNAME; do
-
-            [ -n "$FNAME" ] || continue
-
-            FILE="$BASE/inbounds/$FNAME"
-
-            [ -f "$FILE" ] || continue
-
-            found=1
-            n=$((n+1))
-
-            jq -r --arg n "$n" '"\($n).\(.tag) | \(.type) | port=\(.listen_port)"' "$FILE"
-
-        done < "$BASE/order"
-    fi
-
-    for FILE in "$BASE/inbounds"/*.json; do
-
-        [ -f "$FILE" ] || continue
-
-        FNAME="$(basename "$FILE")"
-
-        if [ -f "$BASE/order" ] && grep -qxF "$FNAME" "$BASE/order"; then
-            continue
-        fi
-
-        found=1
-        n=$((n+1))
-
-        jq -r --arg n "$n" '"\($n).\(.tag) | \(.type) | port=\(.listen_port)"' "$FILE"
-    done
-
-    [ "$found" = "1" ] || echo "  暂无"
-}
-
-find_tag_by_number() {
-
-    n=0
-
-    if [ -f "$BASE/order" ]; then
-
-        while IFS= read -r FNAME; do
-
-            [ -n "$FNAME" ] || continue
-
-            FILE="$BASE/inbounds/$FNAME"
-
-            [ -f "$FILE" ] || continue
-
-            n=$((n+1))
-
-            if [ "$n" = "$1" ]; then
-                jq -r '.tag' "$FILE"
-                return 0
-            fi
-
-        done < "$BASE/order"
-    fi
-
-    for FILE in "$BASE/inbounds"/*.json; do
-
-        [ -f "$FILE" ] || continue
-
-        FNAME="$(basename "$FILE")"
-
-        if [ -f "$BASE/order" ] && grep -qxF "$FNAME" "$BASE/order"; then
-            continue
-        fi
-
-        n=$((n+1))
-
-        if [ "$n" = "$1" ]; then
-            jq -r '.tag' "$FILE"
-            return 0
-        fi
-    done
-
-    return 1
-}
 
 service_start() {
 
@@ -4196,106 +3674,7 @@ rebuild() {
 }
 
 
-delete_config() {
 
-    list_configs
-
-    echo
-    printf "输入编号或 Tag："
-    read INPUT
-
-    [ -n "$INPUT" ] || return
-
-    case "$INPUT" in
-        ''|*[!0-9]*) TAG="$INPUT" ;;
-        *) TAG="$(find_tag_by_number "$INPUT")" ;;
-    esac
-
-    [ -n "$TAG" ] || {
-        echo "不存在。"
-        return
-    }
-
-    FILE=""
-
-    for F in "$BASE/inbounds"/*.json; do
-        [ -f "$F" ] || continue
-        if [ "$(jq -r '.tag' "$F")" = "$TAG" ]; then
-            FILE="$F"
-            break
-        fi
-    done
-
-    if [ -f "$FILE" ]; then
-
-        rm -f "$FILE"
-        rm -f "$BASE/info/$TAG"
-        rm -f "$BASE/links/$TAG.txt"
-
-        FNAME="$(basename "$FILE")"
-
-        if [ -f "$BASE/order" ]; then
-            sed -i "\|^$FNAME$|d" "$BASE/order"
-        fi
-
-        rebuild
-        service_restart
-
-        echo "删除成功。"
-
-    else
-        echo "不存在。"
-    fi
-}
-
-edit_config() {
-
-    list_configs
-
-    echo
-    printf "输入编号或 Tag："
-    read INPUT
-
-    [ -n "$INPUT" ] || return
-
-    case "$INPUT" in
-        ''|*[!0-9]*) TAG="$INPUT" ;;
-        *) TAG="$(find_tag_by_number "$INPUT")" ;;
-    esac
-
-    [ -n "$TAG" ] || {
-        echo "没有找到。"
-        return
-    }
-
-    if [ -x /usr/local/bin/sing-box-edit-config ]; then
-
-        /usr/local/bin/sing-box-edit-config "$TAG" && {
-            rebuild
-            service_restart
-        }
-
-    else
-
-        FILE=""
-
-        for F in "$BASE/inbounds"/*.json; do
-            [ -f "$F" ] || continue
-            if [ "$(jq -r '.tag' "$F")" = "$TAG" ]; then
-                FILE="$F"
-                break
-            fi
-        done
-
-        if [ -n "$FILE" ]; then
-            vi "$FILE"
-            rebuild
-            service_restart
-        else
-            echo "不存在。"
-        fi
-    fi
-}
 
 client_detect_ipv4() {
     for _U in https://api.ipify.org https://ipv4.icanhazip.com https://ipinfo.io/ip; do
@@ -4463,7 +3842,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 8 更新内核）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 6 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4471,7 +3850,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 9 更新脚本）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 7 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4662,23 +4041,22 @@ while :; do
     printf '%b\n' "  订阅服务: ${SUB_STATE}  |  回国流量屏蔽: ${BLOCK_STATE}"
     echo
     printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 添加配置          ${C_GREEN}[2]${C_RESET} 更改配置"
-    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 删除配置          ${C_GREEN}[4]${C_RESET} 分享链接 / 订阅"
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 添加配置          ${C_GREEN}[2]${C_RESET} 分享链接 / 订阅"
     echo
     printf '%b\n' "  ${C_CYAN}【服务与网络】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 服务状态          ${C_GREEN}[6]${C_RESET} 回国流量屏蔽"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 服务状态          ${C_GREEN}[4]${C_RESET} 回国流量屏蔽"
     echo
     printf '%b\n' "  ${C_CYAN}【配置与更新】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[7]${C_RESET} 证书管理         ${C_GREEN}[8]${C_RESET} 更新内核"
-    printf '%b\n' "    ${C_GREEN}[9]${C_RESET} 更新脚本"
+    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 证书管理         ${C_GREEN}[6]${C_RESET} 更新内核"
+    printf '%b\n' "    ${C_GREEN}[7]${C_RESET} 更新脚本"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
-    printf '%b\n' "    ${C_RED}[10]${C_RESET} 卸载          ${C_GREEN}[11]${C_RESET} V4/V6订阅切换"
+    printf '%b\n' "    ${C_RED}[8]${C_RESET} 卸载          ${C_GREEN}[9]${C_RESET} V4/V6订阅切换"
     echo
     printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
     echo
-    printf '%b' "  请输入选项 [0-11]："
+    printf '%b' "  请输入选项 [0-9]："
     read MENU
 
     case "$MENU" in
@@ -4698,26 +4076,16 @@ while :; do
             ;;
 
         2)
-            edit_config
-            pause
-            ;;
-
-        3)
-            delete_config
-            pause
-            ;;
-
-        4)
             show_links
             pause
             ;;
 
-        5)
+        3)
             service_status
             pause
             ;;
 
-        6)
+        4)
             sh "$BASE/block-cn.sh" menu
             CN_RC=$?
 
@@ -4733,7 +4101,7 @@ while :; do
             pause
             ;;
 
-        7)
+        5)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh" -o /usr/local/bin/sb.sh || {
@@ -4751,17 +4119,17 @@ while :; do
             pause
             ;;
 
-        8)
+        6)
             switch_kernel
             pause
             ;;
 
-        9)
+        7)
             update_script
             pause
             ;;
 
-        10)
+        8)
             echo
             if ask_yes_no "确认卸载？"; then
                 service_stop 2>/dev/null || true
@@ -4789,7 +4157,7 @@ while :; do
             fi
             ;;
 
-        11)
+        9)
             client_address_menu
             pause
             ;;
