@@ -13,13 +13,13 @@
 在 Alpine / Debian / Ubuntu 上以 root 运行（脚本会自动安装内核和依赖）：
 
 ```bash
-wget -qO /tmp/sb.sh https://github.com/peter1629/sb/raw/main/sb.sh && sh /tmp/sb.sh
+wget -qO /tmp/sb.sh https://github.com/MilliePeterso/sb/raw/main/sb.sh && sh /tmp/sb.sh
 ```
 
 如果系统只有 curl：
 
 ```bash
-curl -fsSL https://github.com/peter1629/sb/raw/main/sb.sh -o /tmp/sb.sh && sh /tmp/sb.sh
+curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh -o /tmp/sb.sh && sh /tmp/sb.sh
 ```
 
 > 脚本已超过部分系统的 `sh -c` 参数长度限制（约 128 KiB），不要再用 `sh -c "$(wget -qO- ...)"` 这种把整个脚本塞进参数的方式。上面的命令会先下载到 `/tmp/sb.sh` 再执行，交互输入不会被管道占用。
