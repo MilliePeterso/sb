@@ -51,8 +51,9 @@ sb
 - 还包含 `🖥️影音社交`（`fallback`，Hysteria2 → xhttp → Snell v6 → AnyTLS；仅分流 Telegram / Instagram / YouTube / Twitter / TikTok）和 `🚫广告拦截`（`select`，`REJECT` / `DIRECT`）分组
 - Clash 通过 anti-AD 规则集拦截广告，规则源为 `https://anti-ad.net/clash.yaml`，默认走 `🚫广告拦截` 的 `REJECT`
 - TikTok、其 API/CDN 和支持域名（`tiktok*`、`ttwstatic.com`、`ttlivecdn.com`、`byteoversea.com`、`byteintlapi.com` 等）先于 anti-AD 和 ChinaMax 匹配，并加入 TikTok Android 包名 `com.zhiliaoapp.musically` / `com.ss.android.ugc.trill` 的 `PROCESS-NAME` 规则；避免 `mcs-*.tiktokv.com` 被广告规则拒绝、`tiktokrow-cdn.com` 被误判直连
+- YouTube Android 进程（`com.google.android.youtube`、YouTube Music、YouTube TV）和 `gvt1.com` / `gvt2.com` / `gvt3.com` 先于 anti-AD 和 ChinaMax；YouTube 主体域名用 `DOMAIN-KEYWORD,youtube` 兜底，并补齐 `ggpht.com`、`googleusercontent.com`、`gstatic.com`、`video.google.com`、`yt.be` 等，避免 `gvt2.com` 被广告规则拒绝、`redirector.gvt1.com` 被直连
 - 国内网站通过 ChinaMax 规则集直连，规则源为 jsDelivr 上的 `ChinaMax_Classical.yaml`
-- 规则按「本地/局域网直连 → TikTok → anti-AD 广告拦截 → 其余四应用代理 → 国内直连 → MATCH 故障切换」顺序匹配
+- 规则按「本地/局域网直连 → TikTok / YouTube 进程及 gvt 基础设施 → anti-AD 广告拦截 → 其余应用域名（含 YouTube 主体） → 国内直连 → MATCH 故障切换」顺序匹配
 - `v2ray本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/v2ray`：Base64 订阅，包含 XHTTP / AnyTLS / Hysteria2
 
 IPv6 地址会自动加上方括号，例如 `http://[2001:db8::1]:40442/<token>/clash.yaml`；v2ray 分享链接中的节点地址也会是 `@[2001:db8::1]:端口`。

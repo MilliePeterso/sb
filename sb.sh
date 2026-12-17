@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.5"
+SCRIPT_VERSION="2026.12.17.6"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -2140,6 +2140,14 @@ rules:
   - "DOMAIN-SUFFIX,pitaya-sg.bytedance.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,pitaya-va.bytedance.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,pitaya-task-va.bytedance.com,🖥️影音社交"
+  # YouTube Android 进程与 Google 视频基础设施同样先于 anti-AD/ChinaMax：
+  # 避免 gvt2 被广告规则拒绝、gvt1 被国内直连规则截走
+  - "PROCESS-NAME,com.google.android.youtube,🖥️影音社交"
+  - "PROCESS-NAME,com.google.android.apps.youtube.music,🖥️影音社交"
+  - "PROCESS-NAME,com.google.android.youtube.tv,🖥️影音社交"
+  - "DOMAIN-SUFFIX,gvt1.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,gvt2.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,gvt3.com,🖥️影音社交"
   - "RULE-SET,anti-AD,🚫广告拦截"
   - "DOMAIN-SUFFIX,telegram.org,🖥️影音社交"
   - "DOMAIN-SUFFIX,telegram.me,🖥️影音社交"
@@ -2150,14 +2158,15 @@ rules:
   - "DOMAIN-SUFFIX,cdninstagram.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,ig.me,🖥️影音社交"
   - "DOMAIN-SUFFIX,instagr.am,🖥️影音社交"
-  - "DOMAIN-SUFFIX,youtube.com,🖥️影音社交"
+  - "DOMAIN-KEYWORD,youtube,🖥️影音社交"
   - "DOMAIN-SUFFIX,youtu.be,🖥️影音社交"
-  - "DOMAIN-SUFFIX,googlevideo.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,youtubei.googleapis.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,youtube.googleapis.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,yt.be,🖥️影音社交"
   - "DOMAIN-SUFFIX,ytimg.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,youtube-nocookie.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,yt3.ggpht.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,ggpht.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,googleusercontent.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,gstatic.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,video.google.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,googlevideo.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,twitter.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,x.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,twimg.com,🖥️影音社交"
