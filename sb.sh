@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.12"
+SCRIPT_VERSION="2026.12.17.13"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -2149,19 +2149,6 @@ proxy-groups:
 YAMLEOF
     cat "$GROUP_TMP" >> "$YAML_TMP"
     cat >> "$YAML_TMP" <<'YAMLEOF'
-  # ChinaMax 优先直连；直连健康检查失败时回退到代理节点
-  - name: "🇨🇳国内直连"
-    type: fallback
-    url: "https://www.baidu.com"
-    expected-status: "200-399"
-    interval: 300
-    timeout: 5000
-    lazy: true
-    proxies:
-      - "DIRECT"
-YAMLEOF
-    cat "$GROUP_TMP" >> "$YAML_TMP"
-    cat >> "$YAML_TMP" <<'YAMLEOF'
   - name: "🖥️影音社交"
     type: fallback
     url: "http://www.gstatic.com/generate_204"
@@ -2327,7 +2314,7 @@ rules:
   - "IP-CIDR,202.160.128.0/22,🖥️影音社交,no-resolve"
   - "IP-CIDR,209.237.192.0/19,🖥️影音社交,no-resolve"
   - "IP-CIDR,69.195.160.0/19,🖥️影音社交,no-resolve"
-  - "RULE-SET,ChinaMax,🇨🇳国内直连"
+  - "RULE-SET,ChinaMax,DIRECT"
   - "MATCH,🛡️故障切换"
 YAMLEOF
     mv "$YAML_TMP" "$ENDPOINT/clash.yaml"
