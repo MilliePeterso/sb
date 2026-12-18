@@ -48,15 +48,10 @@ sb
 
 - `Clash/Mihomo本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：包含全部四个协议（含 Snell v6）
 - Clash 代理组为 `🛡️故障切换`，类型 `fallback`；顺序固定为 xhttp → Snell v6 → AnyTLS → Hysteria2，只在当前节点健康检查失败时切换到下一个可用节点，不按延迟切换
-- 还包含 `🖥️影音社交`（`fallback`，Hysteria2 → xhttp → Snell v6 → AnyTLS；仅分流 Telegram / Instagram / YouTube / Twitter / TikTok）和 `🚫广告拦截`（`select`，`REJECT` / `DIRECT`）分组
-- Clash 通过 anti-AD 规则集拦截广告，规则源为 `https://anti-ad.net/clash.yaml`，默认走 `🚫广告拦截` 的 `REJECT`
-- Clash 订阅内置 fake-ip DNS：国内域名通过新增的 `ChinaMaxDomain` 规则集走阿里 / 腾讯 DoH，其他域名走 `1.1.1.1` / `8.8.8.8`；代理节点域名和 `.lan` / `.local` 使用国内 DNS
-- `graph.instagram.com`、`graph-fallback.instagram.com` 在 anti-AD 之前放行，避免 Instagram Graph API 被误判为广告
-- TikTok、其 API/CDN 和支持域名（`tiktok*`、`ttwstatic.com`、`ttlivecdn.com`、`byteoversea.com`、`byteintlapi.com` 等）先于 anti-AD 和 ChinaMax 匹配，并加入 TikTok Android 包名 `com.zhiliaoapp.musically` / `com.ss.android.ugc.trill` 的 `PROCESS-NAME` 规则；避免 `mcs-*.tiktokv.com` 被广告规则拒绝、`tiktokrow-cdn.com` 被误判直连
-- YouTube Android 进程（`com.google.android.youtube`、YouTube Music、YouTube TV）先于 anti-AD 和 ChinaMax；`gvt1.com` / `gvt2.com` / `gvt3.com` 先于 anti-AD 和 ChinaMax 并走主 `🛡️故障切换` 组（它们也用于 Google Play / Chrome 组件下载）。YouTube 主体域名用 `DOMAIN-KEYWORD,youtube` 兜底，只保留 YouTube 需要的 `yt3.ggpht.com`、`yt3.googleusercontent.com`，以及 `gstatic.com`、`video.google.com`、`yt.be` 等，避免 `gvt2.com` 被广告规则拒绝、`redirector.gvt1.com` 被直连，也避免 Google Drive / Photos / Chrome 下载被误送进影音组
-- Telegram / Instagram / Twitter 补齐完整域名和客户端进程：Telegram 增加 `cdn-telegram.org`、`telegra.ph`、`telesco.pe` 等及通话 IP 段；Instagram 增加 Meta CDN `fbcdn.net`；Twitter 增加 `twvid.com`、`twimg.org`、`twttr.*`、`pscp.tv` 等视频域名和 IP 段
-- 国内直连拆分为三个规则集：`ChinaMaxDomain.yaml`（域名，同时供 DNS 策略使用）、`ChinaMax.yaml`（关键词与进程）和 `ChinaMax_IP.yaml`（IP），避免重复加载完整的 `ChinaMax_Classical.yaml`
-- 规则按「本地/局域网直连 → TikTok / YouTube 进程及 gvt 基础设施 → anti-AD 广告拦截 → 其余应用域名、进程与 IP（含 YouTube 主体） → 国内直连 → MATCH 故障切换」顺序匹配
+- Clash 规则改为甬哥同款：`GEOSITE,private,DIRECT` → `GEOSITE,CN,DIRECT` → `GEOIP,LAN,DIRECT,no-resolve` → `GEOIP,CN,DIRECT` → `MATCH,🛡️故障切换`
+- Clash 订阅内置 fake-ip DNS：`geosite:cn,private` 走阿里 / 腾讯 DoH，其他域名走 `1.1.1.1` / `8.8.8.8`；代理节点域名使用国内 DoH
+- 自定义 anti-AD、ChinaMax 规则、应用进程规则以及 `🖥️影音社交` / `🚫广告拦截` 分组已删除；仅保留主 `🛡️故障切换` 分组
+- 使用 GEOSITE / GEOIP 规则和 DNS 策略需要客户端加载 GeoIP / GeoSite 数据库，Mihomo 会自动下载
 - `v2ray本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/v2ray`：Base64 订阅，包含 XHTTP / AnyTLS / Hysteria2
 
 IPv6 地址会自动加上方括号，例如 `http://[2001:db8::1]:40442/<token>/clash.yaml`；v2ray 分享链接中的节点地址也会是 `@[2001:db8::1]:端口`。

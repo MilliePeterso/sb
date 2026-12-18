@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.19"
+SCRIPT_VERSION="2026.12.17.20"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1929,10 +1929,8 @@ chmod 644 "$SUB_DIR/index.html"
 LINK_TMP="$BASE/.sub-links.$$"
 YAML_TMP="$BASE/.sub-clash.$$"
 GROUP_TMP="$BASE/.sub-group.$$"
-VIDEO_GROUP_TMP="$BASE/.sub-video-group.$$"
 : > "$LINK_TMP"
 : > "$GROUP_TMP"
-: > "$VIDEO_GROUP_TMP"
 
 cat > "$YAML_TMP" <<'YAMLEOF'
 mixed-port: 7890
@@ -1940,7 +1938,6 @@ allow-lan: false
 mode: rule
 log-level: info
 ipv6: true
-find-process-mode: strict
 profile:
   store-selected: true
 unified-delay: true
@@ -1972,13 +1969,7 @@ dns:
     - "https://223.5.5.5/dns-query"
     - "https://doh.pub/dns-query"
   nameserver-policy:
-    "rule-set:ChinaMaxDomain":
-      - "https://223.5.5.5/dns-query"
-      - "https://doh.pub/dns-query"
-    "+.lan":
-      - "https://223.5.5.5/dns-query"
-      - "https://doh.pub/dns-query"
-    "+.local":
+    "geosite:cn,private":
       - "https://223.5.5.5/dns-query"
       - "https://doh.pub/dns-query"
   nameserver:
@@ -1987,39 +1978,6 @@ dns:
   proxy-server-nameserver:
     - "https://223.5.5.5/dns-query"
     - "https://doh.pub/dns-query"
-rule-providers:
-  anti-AD:
-    type: http
-    behavior: domain
-    format: yaml
-    url: "https://anti-ad.net/clash.yaml"
-    path: "./anti-AD.yaml"
-    interval: 86400
-    proxy: "DIRECT"
-  ChinaMax:
-    type: http
-    behavior: classical
-    format: yaml
-    url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax.yaml"
-    path: "./ChinaMax-Keyword.yaml"
-    interval: 86400
-    proxy: "DIRECT"
-  ChinaMaxDomain:
-    type: http
-    behavior: domain
-    format: yaml
-    url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax_Domain.yaml"
-    path: "./ChinaMax-Domain.yaml"
-    interval: 86400
-    proxy: "DIRECT"
-  ChinaMaxIP:
-    type: http
-    behavior: ipcidr
-    format: yaml
-    url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax_IP.yaml"
-    path: "./ChinaMax-IP.yaml"
-    interval: 86400
-    proxy: "DIRECT"
 proxies:
 YAMLEOF
 
@@ -2190,12 +2148,6 @@ if [ -s "$LINK_TMP" ]; then
     base64 < "$LINK_TMP" | tr -d '\r\n' > "$ENDPOINT/v2ray"
 fi
 
-# 影音社交优先使用 Hysteria2，其余协议沿用原顺序
-for _G in hysteria2 xhttp snell anytls; do
-    [ -f "$BASE/inbounds/$_G.json" ] || continue
-    printf '      - "%s-%s"\n' "$COUNTRY" "$_G" >> "$VIDEO_GROUP_TMP"
-done
-
 if [ -s "$GROUP_TMP" ]; then
     cat >> "$YAML_TMP" <<'YAMLEOF'
 proxy-groups:
@@ -2209,177 +2161,11 @@ proxy-groups:
 YAMLEOF
     cat "$GROUP_TMP" >> "$YAML_TMP"
     cat >> "$YAML_TMP" <<'YAMLEOF'
-  - name: "🖥️影音社交"
-    type: fallback
-    url: "http://www.gstatic.com/generate_204"
-    interval: 300
-    timeout: 5000
-    lazy: true
-    proxies:
-YAMLEOF
-    cat "$VIDEO_GROUP_TMP" >> "$YAML_TMP"
-    cat >> "$YAML_TMP" <<'YAMLEOF'
-  - name: "🚫广告拦截"
-    type: select
-    proxies:
-      - "REJECT"
-      - "DIRECT"
 rules:
-  - "DOMAIN,localhost,DIRECT"
-  - "DOMAIN-SUFFIX,local,DIRECT"
-  - "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
-  - "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
-  - "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
-  - "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
-  - "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve"
-  - "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"
-  - "IP-CIDR6,::1/128,DIRECT,no-resolve"
-  - "IP-CIDR6,fc00::/7,DIRECT,no-resolve"
-  - "IP-CIDR6,fe80::/10,DIRECT,no-resolve"
-  # TikTok 先于 anti-AD 与 ChinaMax：避免 mcs 接口被广告规则拒绝、CDN 被国内直连规则截走
-  - "PROCESS-NAME,com.zhiliaoapp.musically,🖥️影音社交"
-  - "PROCESS-NAME,com.ss.android.ugc.trill,🖥️影音社交"
-  - "DOMAIN-KEYWORD,tiktok,🖥️影音社交"
-  - "DOMAIN-KEYWORD,musical.ly,🖥️影音社交"
-  - "DOMAIN-SUFFIX,tik-tokapi.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ttwstatic.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ttwebview.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ttlivecdn.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,tlivecdn.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,byteoversea.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ibytedtos.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ibyteimg.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,muscdn.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,byteintl.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,byteintlapi.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,byteimg.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,bytegecko-i18n.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,bytedapm.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ibytedapm.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,isnssdk.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,sgsnssdk.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,snssdk.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ipstatp.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,sgpstatp.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,byteeffecttos-g.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,byteeffecttos.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,pitaya-clientai.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,pitaya-sg.bytedance.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,pitaya-va.bytedance.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,pitaya-task-va.bytedance.com,🖥️影音社交"
-  # YouTube Android 进程与 Google 视频基础设施同样先于 anti-AD/ChinaMax：
-  # 避免 gvt2 被广告规则拒绝、gvt1 被国内直连规则截走
-  # gvt1/2/3 也用于 Google Play / Chrome 组件，走主组避免影响下载
-  - "PROCESS-NAME,com.google.android.youtube,🖥️影音社交"
-  - "PROCESS-NAME,com.google.android.apps.youtube.music,🖥️影音社交"
-  - "PROCESS-NAME,com.google.android.youtube.tv,🖥️影音社交"
-  - "DOMAIN-SUFFIX,gvt1.com,🛡️故障切换"
-  - "DOMAIN-SUFFIX,gvt2.com,🛡️故障切换"
-  - "DOMAIN-SUFFIX,gvt3.com,🛡️故障切换"
-  - "DOMAIN-SUFFIX,ggpht.cn,🖥️影音社交"
-  # anti-AD 会把 Instagram Graph API 误判为广告，提前保留
-  - "DOMAIN,graph.instagram.com,🖥️影音社交"
-  - "DOMAIN,graph-fallback.instagram.com,🖥️影音社交"
-  - "RULE-SET,anti-AD,🚫广告拦截"
-  # Telegram：客户端进程、完整域名与 IP 段
-  - "PROCESS-NAME,Telegram.exe,🖥️影音社交"
-  - "PROCESS-NAME,nekox.messenger,🖥️影音社交"
-  - "PROCESS-NAME,org.telegram.messenger,🖥️影音社交"
-  - "PROCESS-NAME,telegram-desktop,🖥️影音社交"
-  - "PROCESS-NAME,tw.nekomimi.nekogram,🖥️影音社交"
-  - "PROCESS-NAME,xyz.nextalone.nagram,🖥️影音社交"
-  - "DOMAIN,api.imem.app,🖥️影音社交"
-  - "DOMAIN,api.swiftgram.app,🖥️影音社交"
-  - "DOMAIN-SUFFIX,cdn-telegram.org,🖥️影音社交"
-  - "DOMAIN-SUFFIX,comments.app,🖥️影音社交"
-  - "DOMAIN-SUFFIX,contest.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,graph.org,🖥️影音社交"
-  - "DOMAIN-SUFFIX,legra.ph,🖥️影音社交"
-  - "DOMAIN-SUFFIX,mbrx.app,🖥️影音社交"
-  - "DOMAIN-SUFFIX,quiz.directory,🖥️影音社交"
-  - "DOMAIN-SUFFIX,stel.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,t.me,🖥️影音社交"
-  - "DOMAIN-SUFFIX,tdesktop.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telega.one,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telegra.ph,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telegram-cdn.org,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telegram.dog,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telegram.me,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telegram.org,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telegram.space,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telegramdownload.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,telesco.pe,🖥️影音社交"
-  - "DOMAIN-SUFFIX,tg.dev,🖥️影音社交"
-  - "DOMAIN-SUFFIX,tx.me,🖥️影音社交"
-  - "DOMAIN-SUFFIX,usercontent.dev,🖥️影音社交"
-  - "DOMAIN-KEYWORD,nicegram,🖥️影音社交"
-  - "IP-CIDR,109.239.140.0/24,🖥️影音社交,no-resolve"
-  - "IP-CIDR,139.59.210.98/32,🖥️影音社交,no-resolve"
-  - "IP-CIDR,149.154.160.0/20,🖥️影音社交,no-resolve"
-  - "IP-CIDR,196.55.216.167/32,🖥️影音社交,no-resolve"
-  - "IP-CIDR,5.28.192.0/18,🖥️影音社交,no-resolve"
-  - "IP-CIDR,91.108.0.0/16,🖥️影音社交,no-resolve"
-  - "IP-CIDR6,2001:67c:4e8::/48,🖥️影音社交,no-resolve"
-  - "IP-CIDR6,2001:b28:f23c::/47,🖥️影音社交,no-resolve"
-  - "IP-CIDR6,2001:b28:f23f::/48,🖥️影音社交,no-resolve"
-  - "IP-CIDR6,2a0a:f280::/29,🖥️影音社交,no-resolve"
-  # Instagram / Meta CDN
-  - "PROCESS-NAME,com.instagram.android,🖥️影音社交"
-  - "DOMAIN-SUFFIX,instagram.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,cdninstagram.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ig.me,🖥️影音社交"
-  - "DOMAIN-SUFFIX,instagr.am,🖥️影音社交"
-  - "DOMAIN-SUFFIX,fbcdn.net,🖥️影音社交"
-  - "DOMAIN-KEYWORD,instagram,🖥️影音社交"
-  # YouTube
-  - "DOMAIN-KEYWORD,youtube,🖥️影音社交"
-  - "DOMAIN-SUFFIX,youtu.be,🖥️影音社交"
-  - "DOMAIN-SUFFIX,yt.be,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ytimg.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,yt3.ggpht.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,yt3.googleusercontent.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,gstatic.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,video.google.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,googlevideo.com,🖥️影音社交"
-  - "IP-CIDR,172.110.32.0/21,🖥️影音社交,no-resolve"
-  - "IP-CIDR,216.73.80.0/20,🖥️影音社交,no-resolve"
-  - "IP-CIDR6,2620:120:e000::/40,🖥️影音社交,no-resolve"
-  # Twitter / X
-  - "PROCESS-NAME,com.twitter.android,🖥️影音社交"
-  - "DOMAIN-SUFFIX,cms-twdigitalassets.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,grok.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,periscope.tv,🖥️影音社交"
-  - "DOMAIN-SUFFIX,pscp.tv,🖥️影音社交"
-  - "DOMAIN-SUFFIX,t.co,🖥️影音社交"
-  - "DOMAIN-SUFFIX,tweetdeck.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twimg.co,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twitter.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,x.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twimg.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twimg.org,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twitpic.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twitter.biz,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twitter.jp,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twittercommunity.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twitterflightschool.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twitterinc.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twitteroauth.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twitterstat.us,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twtrdns.net,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twttr.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twttr.net,🖥️影音社交"
-  - "DOMAIN-SUFFIX,twvid.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,vine.co,🖥️影音社交"
-  - "DOMAIN-KEYWORD,twitter,🖥️影音社交"
-  - "IP-CIDR,192.133.76.0/22,🖥️影音社交,no-resolve"
-  - "IP-CIDR,199.59.148.0/22,🖥️影音社交,no-resolve"
-  - "IP-CIDR,199.96.56.0/21,🖥️影音社交,no-resolve"
-  - "IP-CIDR,202.160.128.0/22,🖥️影音社交,no-resolve"
-  - "IP-CIDR,209.237.192.0/19,🖥️影音社交,no-resolve"
-  - "IP-CIDR,69.195.160.0/19,🖥️影音社交,no-resolve"
-  - "RULE-SET,ChinaMaxDomain,DIRECT"
-  - "RULE-SET,ChinaMax,DIRECT"
-  - "RULE-SET,ChinaMaxIP,DIRECT"
+  - "GEOSITE,private,DIRECT"
+  - "GEOSITE,CN,DIRECT"
+  - "GEOIP,LAN,DIRECT,no-resolve"
+  - "GEOIP,CN,DIRECT"
   - "MATCH,🛡️故障切换"
 YAMLEOF
     mv "$YAML_TMP" "$ENDPOINT/clash.yaml"
@@ -2394,7 +2180,7 @@ fi
 } > "$BASE/subscription.info"
 
 chmod 644 "$ENDPOINT"/* 2>/dev/null || true
-rm -f "$LINK_TMP" "$YAML_TMP" "$GROUP_TMP" "$VIDEO_GROUP_TMP" "$BASE/.sub-out.$$"
+rm -f "$LINK_TMP" "$YAML_TMP" "$GROUP_TMP" "$BASE/.sub-out.$$"
 
 SUBEOF
 
