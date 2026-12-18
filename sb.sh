@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.21"
+SCRIPT_VERSION="2026.12.17.22"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -2180,16 +2180,19 @@ YAMLEOF
     cat "$VIDEO_GROUP_TMP" >> "$YAML_TMP"
     cat >> "$YAML_TMP" <<'YAMLEOF'
 rules:
+  # 本地 / 局域网直连
+  - "GEOSITE,private,DIRECT"
+  - "GEOIP,LAN,DIRECT,no-resolve"
+  # 广告拦截
+  - "GEOSITE,category-ads-all,REJECT"
   # 影音社交平台
   - "GEOSITE,instagram,🖥️影音社交"
   - "GEOSITE,telegram,🖥️影音社交"
   - "GEOSITE,tiktok,🖥️影音社交"
   - "GEOSITE,youtube,🖥️影音社交"
   - "GEOSITE,twitter,🖥️影音社交"
-  # 原有规则
-  - "GEOSITE,private,DIRECT"
+  # 国内直连与兜底
   - "GEOSITE,CN,DIRECT"
-  - "GEOIP,LAN,DIRECT,no-resolve"
   - "GEOIP,CN,DIRECT"
   - "MATCH,🛡️故障切换"
 YAMLEOF
