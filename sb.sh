@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.18"
+SCRIPT_VERSION="2026.12.17.19"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -2000,8 +2000,8 @@ rule-providers:
     type: http
     behavior: classical
     format: yaml
-    url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax_Classical.yaml"
-    path: "./ChinaMax.yaml"
+    url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax.yaml"
+    path: "./ChinaMax-Keyword.yaml"
     interval: 86400
     proxy: "DIRECT"
   ChinaMaxDomain:
@@ -2010,6 +2010,14 @@ rule-providers:
     format: yaml
     url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax_Domain.yaml"
     path: "./ChinaMax-Domain.yaml"
+    interval: 86400
+    proxy: "DIRECT"
+  ChinaMaxIP:
+    type: http
+    behavior: ipcidr
+    format: yaml
+    url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax_IP.yaml"
+    path: "./ChinaMax-IP.yaml"
     interval: 86400
     proxy: "DIRECT"
 proxies:
@@ -2369,7 +2377,9 @@ rules:
   - "IP-CIDR,202.160.128.0/22,🖥️影音社交,no-resolve"
   - "IP-CIDR,209.237.192.0/19,🖥️影音社交,no-resolve"
   - "IP-CIDR,69.195.160.0/19,🖥️影音社交,no-resolve"
+  - "RULE-SET,ChinaMaxDomain,DIRECT"
   - "RULE-SET,ChinaMax,DIRECT"
+  - "RULE-SET,ChinaMaxIP,DIRECT"
   - "MATCH,🛡️故障切换"
 YAMLEOF
     mv "$YAML_TMP" "$ENDPOINT/clash.yaml"
