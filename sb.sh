@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.23"
+SCRIPT_VERSION="2026.12.17.24"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1935,18 +1935,15 @@ VIDEO_GROUP_TMP="$BASE/.sub-video-group.$$"
 : > "$VIDEO_GROUP_TMP"
 
 cat > "$YAML_TMP" <<'YAMLEOF'
-mixed-port: 7890
-allow-lan: false
+port: 7890
+allow-lan: true
 mode: rule
 log-level: info
-ipv6: true
-profile:
-  store-selected: true
 unified-delay: true
-tcp-concurrent: true
+
 dns:
   enable: true
-  listen: "127.0.0.1:1053"
+  listen: "0.0.0.0:1053"
   ipv6: true
   prefer-h3: false
   respect-rules: true
