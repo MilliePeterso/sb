@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.25"
+SCRIPT_VERSION="2026.12.17.27"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1122,9 +1122,9 @@ cert_menu() {
             fi
 
             echo "下载证书申请脚本..."
-            CERT_TOOL="/tmp/sb-cert.sh"
+            CERT_TOOL="/tmp/sb-acme.sh"
 
-            if curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/cert.sh" -o "$CERT_TOOL"; then
+            if curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/acme.sh" -o "$CERT_TOOL"; then
                 sh "$CERT_TOOL"
                 rm -f "$CERT_TOOL"
             else
@@ -1943,9 +1943,10 @@ dns:
   prefer-h3: false
   respect-rules: true
   use-system-hosts: false
-  cache-algorithm: "arc"
-  enhanced-mode: "fake-ip"
-  fake-ip-range: "198.18.0.1/16"
+  cache-algorithm: arc
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+
   fake-ip-filter:
     - "+.lan"
     - "+.local"
@@ -1959,16 +1960,24 @@ dns:
     - "time.*.gov"
     - "pool.ntp.org"
     - "localhost.work.weixin.qq.com"
+
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+
   direct-nameserver:
     - "https://223.5.5.5/dns-query"
     - "https://doh.pub/dns-query"
+
   nameserver-policy:
     "geosite:cn,private":
       - "https://223.5.5.5/dns-query"
       - "https://doh.pub/dns-query"
+
   nameserver:
     - "https://1.1.1.1/dns-query"
     - "https://8.8.8.8/dns-query"
+
   proxy-server-nameserver:
     - "https://223.5.5.5/dns-query"
     - "https://doh.pub/dns-query"
@@ -2171,21 +2180,38 @@ YAMLEOF
 YAMLEOF
     cat "$VIDEO_GROUP_TMP" >> "$YAML_TMP"
     cat >> "$YAML_TMP" <<'YAMLEOF'
+
+# Anti-AD 广告规则集
+rule-providers:
+  anti-AD:
+    type: http
+    behavior: domain
+    format: mrs
+    interval: 86400
+    url: "https://anti-ad.net/mihomo.mrs"
+    path: ./ruleset/anti-AD.mrs
+
 rules:
-  # 本地 / 局域网直连
+  # 本地与局域网
   - "GEOSITE,private,DIRECT"
   - "GEOIP,LAN,DIRECT,no-resolve"
+
   # 广告拦截
   - "GEOSITE,category-ads-all,REJECT"
+  - "RULE-SET,anti-AD,REJECT"
+
   # 影音社交平台
   - "GEOSITE,instagram,🖥️影音社交"
   - "GEOSITE,telegram,🖥️影音社交"
   - "GEOSITE,tiktok,🖥️影音社交"
   - "GEOSITE,youtube,🖥️影音社交"
   - "GEOSITE,twitter,🖥️影音社交"
-  # 国内直连与兜底
+
+  # 国内直连
   - "GEOSITE,CN,DIRECT"
   - "GEOIP,CN,DIRECT,no-resolve"
+
+  # 其他流量走故障切换
   - "MATCH,🛡️故障切换"
 YAMLEOF
     mv "$YAML_TMP" "$ENDPOINT/clash.yaml"

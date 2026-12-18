@@ -1,8 +1,9 @@
 #!/bin/sh
 # ==========================================================
-# sing-box 证书工具（acme.sh）—— 申请 / 恢复自签 / 卸载
+# sing-box 证书工具（基于 acme.sh）—— 申请 / 恢复自签 / 卸载
+# 脚本版本：2026.12.17.27
 #
-# 独立于主脚本：只在运行时下载 acme.sh，不预装。
+# 独立于主脚本：运行时下载并调用官方 acme.sh，不预装。
 # 申请到的真实证书装入 /etc/sing-box/cert/<域名>.crt/.key
 # （域名取自 cert-name，缺省 www.bing.com；IPv6 的冒号写作下划线）：
 # 主脚本部署协议时看到已有证书会直接复用，不会用自签名覆盖。
@@ -11,12 +12,14 @@
 # 并清除 acme 申请记录，防止自动续期把真证书换回来。
 #
 # 用法：
-#   交互：sh cert.sh
-#   申请：sh cert.sh -d 域名 -m dns_cf|standalone|webroot
+#   交互：sh acme.sh
+#   申请：sh acme.sh -d 域名 -m dns_cf|standalone|webroot
 #            [-w 网站目录] [-e 邮箱] [--staging] [-y]
-#   还原：sh cert.sh --restore [-y]
-#   卸载：sh cert.sh --uninstall-acme [-y]
+#   还原：sh acme.sh --restore [-y]
+#   卸载：sh acme.sh --uninstall-acme [-y]
 # ==========================================================
+
+SCRIPT_VERSION="2026.12.17.27"
 
 BASE="/etc/sing-box"
 CERT_DIR="$BASE/cert"
@@ -56,9 +59,10 @@ while [ $# -gt 0 ]; do
         --restore)        ACTION="restore"; shift ;;
         --uninstall-acme) ACTION="uninstall"; shift ;;
         -h|--help)
-            echo "用法：sh cert.sh -d 域名 -m dns_cf|standalone|webroot [-w 网站目录] [-e 邮箱] [--staging] [-y]"
-            echo "     sh cert.sh --restore [-y]         恢复自签名证书（还原备份、防续期换回）"
-            echo "     sh cert.sh --uninstall-acme [-y]  卸载 acme.sh"
+            echo "acme.sh 脚本版本：$SCRIPT_VERSION"
+            echo "用法：sh acme.sh -d 域名 -m dns_cf|standalone|webroot [-w 网站目录] [-e 邮箱] [--staging] [-y]"
+            echo "     sh acme.sh --restore [-y]         恢复自签名证书（还原备份、防续期换回）"
+            echo "     sh acme.sh --uninstall-acme [-y]  卸载 acme.sh"
             exit 0 ;;
         *)
             echo "未知参数：$1（--help 看用法）"
@@ -271,6 +275,7 @@ show_cert_status() {
 
 echo "=========================================="
 echo " sing-box 证书工具（acme.sh）"
+echo " 脚本版本：$SCRIPT_VERSION"
 echo "=========================================="
 show_cert_status
 echo
