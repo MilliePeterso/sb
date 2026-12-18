@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.9"
+SCRIPT_VERSION="2026.12.17.10"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1789,13 +1789,14 @@ rebuild_config() {
 
     # 小内存机器上，check 会再起一个约 34MB 的 Go 进程；先停掉正在运行的 sing-box
     # 并在完成后由调用方 start_service 拉起，避免两个进程同时占用内存。
+    # 维护锁先写入，即使服务当前已停止，也能挡住 cron watchdog 在校验期间拉起它。
     _SV_STOPPED=0
+    if ! printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null; then
+        rm -f "$TMP"
+        echo "创建维护锁失败，已取消本次配置更新。"
+        return 1
+    fi
     if singbox_running; then
-        if ! printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null; then
-            rm -f "$TMP"
-            echo "创建维护锁失败，已取消本次配置更新。"
-            return 1
-        fi
         if ! singbox_stop_for_check; then
             rm -f "$BASE/.maintenance" "$TMP"
             start_service >/dev/null 2>&1 || true
@@ -1809,6 +1810,8 @@ rebuild_config() {
         rm -f "$TMP"
         if [ "$_SV_STOPPED" = "1" ]; then
             start_service >/dev/null 2>&1 || true
+        else
+            rm -f "$BASE/.maintenance"
         fi
         echo "配置校验失败，已保留原配置。"
         return 1
@@ -2506,6 +2509,8 @@ After=network.target
 
 [Service]
 Type=simple
+Environment=GOMEMLIMIT=24MiB
+OOMScoreAdjust=800
 ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json
 Restart=on-failure
 RestartSec=5
@@ -2555,7 +2560,7 @@ EOF
 start_service() {
 
     if [ "$OS_ID" = "alpine" ] || ! systemd_running; then
-        kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
+        kill $(pgrep -f ^$BIN) 2>/dev/null || true
         sleep 1
         GOMEMLIMIT=24MiB nohup "$BIN" run -c "$CONFIG" > /dev/null 2>&1 &
         start_subscription_server
@@ -3454,7 +3459,7 @@ service_stop() {
         systemctl stop sing-box
         systemctl stop sing-box-sub >/dev/null 2>&1 || true
     else
-        kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
+        kill $(pgrep -f ^$BIN) 2>/dev/null || true
         W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
         [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
         P="$(cat "$BASE/.subscription-httpd.pid" 2>/dev/null)"
@@ -3469,7 +3474,7 @@ service_restart() {
         systemctl restart sing-box
         systemctl restart sing-box-sub >/dev/null 2>&1 || true
     else
-        kill $(pgrep -f ^$BIN) 2>/dev/null 2>/dev/null || true
+        kill $(pgrep -f ^$BIN) 2>/dev/null || true
         W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
         [ -n "$W" ] && kill -9 "$W" 2>/dev/null || true
         P="$(cat "$BASE/.subscription-httpd.pid" 2>/dev/null)"
@@ -3644,14 +3649,15 @@ rebuild() {
         fi
     fi
 
-    # 与主脚本一致：check 前停掉服务，避免小内存机器同时运行两个 sing-box 进程
+    # 与主脚本一致：check 前停掉服务，避免小内存机器同时运行两个 sing-box 进程；
+    # 服务原本已停止时也写锁，防止 cron watchdog 在校验期间把它拉起来。
     _MGR_STOPPED=0
+    if ! printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null; then
+        rm -f "$BASE/config.tmp.json"
+        echo "创建维护锁失败，已取消本次配置更新。"
+        return 1
+    fi
     if singbox_running; then
-        if ! printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null; then
-            rm -f "$BASE/config.tmp.json"
-            echo "创建维护锁失败，已取消本次配置更新。"
-            return 1
-        fi
         service_stop >/dev/null 2>&1 || true
         _MGR_WAIT=0
         while singbox_running && [ "$_MGR_WAIT" -lt 10 ]; do
@@ -3671,6 +3677,8 @@ rebuild() {
         rm -f "$BASE/config.tmp.json"
         if [ "$_MGR_STOPPED" = "1" ]; then
             service_restart >/dev/null 2>&1 || true
+        else
+            rm -f "$BASE/.maintenance"
         fi
         echo "配置校验失败，已保留原配置。"
         return 1
@@ -3871,6 +3879,29 @@ check_updates() {
     cat "$HINT" 2>/dev/null
 }
 
+download_install_script() {
+    _MARKER="$1"
+    _DL="/usr/local/bin/sb.sh.new.$$"
+
+    if ! curl -fsSL --max-time 30 --retry 2 --retry-delay 2 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" -o "$_DL"; then
+        rm -f "$_DL"
+        return 1
+    fi
+    if ! sh -n "$_DL"; then
+        rm -f "$_DL"
+        return 1
+    fi
+    if [ -n "$_MARKER" ] && ! grep -q -- "$_MARKER" "$_DL"; then
+        rm -f "$_DL"
+        return 1
+    fi
+    if ! chmod +x "$_DL" || ! mv -f "$_DL" /usr/local/bin/sb.sh; then
+        rm -f "$_DL"
+        return 1
+    fi
+    return 0
+}
+
 update_kernel() {
 
     echo
@@ -3971,20 +4002,34 @@ update_script() {
     check_updates
 
     echo "下载最新脚本..."
-    curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" -o /usr/local/bin/sb.sh || {
+    NEW_SCRIPT="/usr/local/bin/sb.sh.new.$$"
+    if ! curl -fsSL --max-time 30 --retry 2 --retry-delay 2 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" -o "$NEW_SCRIPT"; then
+        rm -f "$NEW_SCRIPT"
         echo "下载失败。"
         return
-    }
-    chmod +x /usr/local/bin/sb.sh
+    fi
+    chmod +x "$NEW_SCRIPT"
 
-    sh -n /usr/local/bin/sb.sh || {
+    if ! sh -n "$NEW_SCRIPT"; then
+        rm -f "$NEW_SCRIPT"
         echo "新脚本语法校验失败。"
         return
-    }
+    fi
 
-    DL_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
+    DL_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$NEW_SCRIPT" 2>/dev/null | head -n 1)"
     if [ -z "$DL_SV" ]; then
+        rm -f "$NEW_SCRIPT"
         echo "新脚本版本读取失败。"
+        return
+    fi
+    if ! grep -q -- '--update-components' "$NEW_SCRIPT"; then
+        rm -f "$NEW_SCRIPT"
+        echo "新脚本缺少组件更新入口。"
+        return
+    fi
+    if ! mv -f "$NEW_SCRIPT" /usr/local/bin/sb.sh; then
+        rm -f "$NEW_SCRIPT"
+        echo "脚本替换失败。"
         return
     fi
 
@@ -4115,12 +4160,11 @@ while :; do
         1)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--add-config' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
-                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" -o /usr/local/bin/sb.sh || {
-                    echo "下载失败，请检查网络。"
+                if ! download_install_script --add-config; then
+                    echo "下载或校验脚本失败，请检查网络。"
                     pause
                     continue
-                }
-                chmod +x /usr/local/bin/sb.sh
+                fi
             fi
             sh /usr/local/bin/sb.sh --add-config
             pause
@@ -4155,12 +4199,11 @@ while :; do
         5)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
-                curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" -o /usr/local/bin/sb.sh || {
-                    echo "下载失败，请检查网络。"
+                if ! download_install_script --cert; then
+                    echo "下载或校验脚本失败，请检查网络。"
                     pause
                     continue
-                }
-                chmod +x /usr/local/bin/sb.sh
+                fi
             fi
             sh /usr/local/bin/sb.sh --cert
 
@@ -4199,11 +4242,14 @@ while :; do
                 fi
                 rm -f /etc/systemd/system/sing-box.service
                 rm -f /etc/systemd/system/sing-box-sub.service
+                rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service
+                rm -f /etc/systemd/system/multi-user.target.wants/sing-box-sub.service
                 if systemd_running; then
                     systemctl daemon-reload
                 fi
                 rm -f /etc/init.d/sing-box
-                crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' | crontab - 2>/dev/null || true
+                rm -f /etc/local.d/sing-box.start
+                crontab -l 2>/dev/null | grep -v "GOMEMLIMIT=24MiB $BIN" | grep -v "$SUB_SCRIPT" | crontab - 2>/dev/null || true
 
                 exit 0
             fi
@@ -4630,8 +4676,6 @@ initial_setup() {
 
     start_service
 
-    "$BASE/generate-links.sh"
-
     ui_title "安装完成"
 
     echo
@@ -4705,9 +4749,6 @@ main() {
         ensure_default_dns
         if ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
             rebuild_config && start_service
-        fi
-        if [ -x "$BASE/generate-links.sh" ]; then
-            "$BASE/generate-links.sh" >/dev/null 2>&1 || true
         fi
         start_subscription_server
         printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version"

@@ -200,6 +200,8 @@ sing-box run -c client.json
 - 协议和客户端参数参考 `yonggekkk/sing-box-yg`、`0xdabiaoge/singbox-lite` 优化：XHTTP 客户端 `stream-one` + `support-x25519mlkem768`，Snell `reuse=false`，AnyTLS ALPN/会话复用参数，Hysteria2 证书指纹与带宽参数等。
 - 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不再提供 DNS 修改入口。
 - 更新脚本/组件时，依赖已齐全则跳过包管理器；配置校验前会暂停正在运行的 sing-box，校验后再由启动流程拉起，避免 64MB 机器同时运行两个 sing-box 进程触发 OOM。
+- 脚本更新先下载到临时文件，通过语法和版本校验后再原子替换；下载或校验失败时保留原脚本。
+- systemd 的 sing-box 服务同样设置 `GOMEMLIMIT=24MiB` 和 `OOMScoreAdjust=800`，与 cron/直连启动模式的内存限制保持一致。
 - 服务运行中且版本记录缺失时，更新检测和面板不会额外拉起 `sing-box version`，避免再启动第二个内核进程占用内存。
 - systemd 与 crontab 自启入口互斥；cron watchdog 在维护锁中的进程仍存活时不会拉起服务，避免更新期间重复启动。
 - v2ray 订阅里的 XHTTP `extra` 使用 URL 编码的 Xray JSON 字段（`xPaddingBytes` 等），同时保留 `x_padding_bytes` 给 sing-box 系客户端，保证 v2rayN 能正确读取填充参数。
