@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.13"
+SCRIPT_VERSION="2026.12.17.14"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -2217,6 +2217,9 @@ rules:
   - "DOMAIN-SUFFIX,gvt2.com,🛡️故障切换"
   - "DOMAIN-SUFFIX,gvt3.com,🛡️故障切换"
   - "DOMAIN-SUFFIX,ggpht.cn,🖥️影音社交"
+  # anti-AD 会把 Instagram Graph API 误判为广告，提前保留
+  - "DOMAIN,graph.instagram.com,🖥️影音社交"
+  - "DOMAIN,graph-fallback.instagram.com,🖥️影音社交"
   - "RULE-SET,anti-AD,🚫广告拦截"
   # Telegram：客户端进程、完整域名与 IP 段
   - "PROCESS-NAME,Telegram.exe,🖥️影音社交"
