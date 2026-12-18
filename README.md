@@ -50,6 +50,7 @@ sb
 - Clash 代理组为 `🛡️故障切换`，类型 `fallback`；顺序固定为 xhttp → Snell v6 → AnyTLS → Hysteria2，只在当前节点健康检查失败时切换到下一个可用节点，不按延迟切换
 - 还包含 `🖥️影音社交`（`fallback`，Hysteria2 → xhttp → Snell v6 → AnyTLS；仅分流 Telegram / Instagram / YouTube / Twitter / TikTok）和 `🚫广告拦截`（`select`，`REJECT` / `DIRECT`）分组
 - Clash 通过 anti-AD 规则集拦截广告，规则源为 `https://anti-ad.net/clash.yaml`，默认走 `🚫广告拦截` 的 `REJECT`
+- Clash 订阅内置 fake-ip DNS：国内域名通过新增的 `ChinaMaxDomain` 规则集走阿里 / 腾讯 DoH，其他域名走 `1.1.1.1` / `8.8.8.8`；代理节点域名和 `.lan` / `.local` 使用国内 DNS
 - `graph.instagram.com`、`graph-fallback.instagram.com` 在 anti-AD 之前放行，避免 Instagram Graph API 被误判为广告
 - TikTok、其 API/CDN 和支持域名（`tiktok*`、`ttwstatic.com`、`ttlivecdn.com`、`byteoversea.com`、`byteintlapi.com` 等）先于 anti-AD 和 ChinaMax 匹配，并加入 TikTok Android 包名 `com.zhiliaoapp.musically` / `com.ss.android.ugc.trill` 的 `PROCESS-NAME` 规则；避免 `mcs-*.tiktokv.com` 被广告规则拒绝、`tiktokrow-cdn.com` 被误判直连
 - YouTube Android 进程（`com.google.android.youtube`、YouTube Music、YouTube TV）先于 anti-AD 和 ChinaMax；`gvt1.com` / `gvt2.com` / `gvt3.com` 先于 anti-AD 和 ChinaMax 并走主 `🛡️故障切换` 组（它们也用于 Google Play / Chrome 组件下载）。YouTube 主体域名用 `DOMAIN-KEYWORD,youtube` 兜底，只保留 YouTube 需要的 `yt3.ggpht.com`、`yt3.googleusercontent.com`，以及 `gstatic.com`、`video.google.com`、`yt.be` 等，避免 `gvt2.com` 被广告规则拒绝、`redirector.gvt1.com` 被直连，也避免 Google Drive / Photos / Chrome 下载被误送进影音组

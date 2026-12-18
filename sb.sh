@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.17"
+SCRIPT_VERSION="2026.12.17.18"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1945,6 +1945,48 @@ profile:
   store-selected: true
 unified-delay: true
 tcp-concurrent: true
+dns:
+  enable: true
+  listen: "127.0.0.1:1053"
+  ipv6: true
+  prefer-h3: false
+  respect-rules: true
+  use-system-hosts: false
+  cache-algorithm: "arc"
+  enhanced-mode: "fake-ip"
+  fake-ip-range: "198.18.0.1/16"
+  fake-ip-filter:
+    - "+.lan"
+    - "+.local"
+    - "+.msftconnecttest.com"
+    - "+.msftncsi.com"
+    - "localhost.ptlogin2.qq.com"
+    - "localhost.sec.qq.com"
+    - "+.in-addr.arpa"
+    - "+.ip6.arpa"
+    - "time.*.com"
+    - "time.*.gov"
+    - "pool.ntp.org"
+    - "localhost.work.weixin.qq.com"
+  direct-nameserver:
+    - "https://223.5.5.5/dns-query"
+    - "https://doh.pub/dns-query"
+  nameserver-policy:
+    "rule-set:ChinaMaxDomain":
+      - "https://223.5.5.5/dns-query"
+      - "https://doh.pub/dns-query"
+    "+.lan":
+      - "https://223.5.5.5/dns-query"
+      - "https://doh.pub/dns-query"
+    "+.local":
+      - "https://223.5.5.5/dns-query"
+      - "https://doh.pub/dns-query"
+  nameserver:
+    - "https://1.1.1.1/dns-query"
+    - "https://8.8.8.8/dns-query"
+  proxy-server-nameserver:
+    - "https://223.5.5.5/dns-query"
+    - "https://doh.pub/dns-query"
 rule-providers:
   anti-AD:
     type: http
@@ -1960,6 +2002,14 @@ rule-providers:
     format: yaml
     url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax_Classical.yaml"
     path: "./ChinaMax.yaml"
+    interval: 86400
+    proxy: "DIRECT"
+  ChinaMaxDomain:
+    type: http
+    behavior: domain
+    format: yaml
+    url: "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMax/ChinaMax_Domain.yaml"
+    path: "./ChinaMax-Domain.yaml"
     interval: 86400
     proxy: "DIRECT"
 proxies:
