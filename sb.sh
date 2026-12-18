@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.15"
+SCRIPT_VERSION="2026.12.17.16"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1251,7 +1251,7 @@ EOF
 apply_protocol_defaults() {
     _F="$BASE/inbounds/anytls.json"
     if [ -f "$_F" ] && command_exists jq; then
-        if jq '.padding_scheme = ["stop=2", "0=100-200", "1=100-200"] | .tls.alpn = ["h2", "http/1.1"]' "$_F" > "$_F.opt" 2>/dev/null; then
+        if jq '.padding_scheme = ["stop=2", "0=100-200", "1=100-200"] | .tls.alpn = ["http/1.1"]' "$_F" > "$_F.opt" 2>/dev/null; then
             mv -f "$_F.opt" "$_F"
             chmod 600 "$_F" 2>/dev/null || true
         else
@@ -1503,7 +1503,6 @@ add_anytls() {
     "enabled": true,
     "server_name": "$CERT_SNI",
     "alpn": [
-      "h2",
       "http/1.1"
     ],
     "min_version": "1.2",
@@ -2079,7 +2078,7 @@ EOF
     udp: true
     idle-session-check-interval: 30
     idle-session-timeout: 30
-    min-idle-session: 5
+    min-idle-session: 0
     alpn:
       - h2
       - http/1.1

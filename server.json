@@ -91,7 +91,6 @@
         "enabled": true,
         "server_name": "example.com",
         "alpn": [
-          "h2",
           "http/1.1"
         ],
         "min_version": "1.2",
