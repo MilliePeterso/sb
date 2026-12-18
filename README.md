@@ -94,7 +94,7 @@ sing-box version
 | `server.json` / `client.json` | `CHANGE_ME_REALITY_PRIVATE_KEY`（仅服务端）→ 真实私钥；`CHANGE_ME_REALITY_PUBLIC_KEY`（仅客户端）→ 对应公钥 |
 | 两处 | `00000000-0000-0000-0000-000000000001` → 新 UUID |
 | 两处 | `0123456789abcdef` → 新 ShortID（16 位十六进制） |
-| 两处 | `/xhttp-7f3a9c2e` → 新的随机路径（客户端和服务端必须一致） |
+| 两处 | `/7f3a9c2e5b1d` → 新的随机路径（客户端和服务端必须一致） |
 | 两处 | `CHANGE_ME_SNELL_V6_PSK_0123456789` → 12–255 字节的 PSK |
 | 两处 | `CHANGE_ME_ANYTLS_PASSWORD_0123456789` → AnyTLS 密码 |
 | 两处 | `CHANGE_ME_HYSTERIA2_PASSWORD_0123456789` → Hysteria2 认证密码 |
@@ -208,7 +208,8 @@ sing-box run -c client.json
 - Hysteria2 客户端必须同时填写 `obfs: salamander` 和对应 `obfs-password`
 - Hysteria2 默认不写带宽（留空），由 BBR 自动探测吞吐，能跑多少用多少；只有上下行都填写带宽时才会限速并同步到 Clash 配置
 - XHTTP 的 `x_padding_*` 是客户端和服务端必须完全一致的参数
-- REALITY 的 SNI 与握手目标默认 `itunes.apple.com`，可替换成其他支持 TLS 1.3 的目标域名
+- 默认伪装域统一为 `www.analog.com`：用于 XHTTP Reality 的 SNI / 握手目标，以及 AnyTLS、Hysteria2 自签证书的 SNI；可替换成其他支持 TLS 1.3 的目标域名
+- 已安装节点不会自动修改 SNI，需新建或重置节点后生效
 
 ## 订阅导入失败排查
 

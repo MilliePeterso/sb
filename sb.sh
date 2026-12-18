@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.24"
+SCRIPT_VERSION="2026.12.17.25"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -75,7 +75,7 @@ ui_title() {
 
 # TLS 证书：默认脚本自签（域名可自定义）；cert-source.conf 可指向已有证书目录
 CERT_DIR="$BASE/cert"
-CERT_DEFAULT_SNI="www.bing.com"
+CERT_DEFAULT_SNI="www.analog.com"
 CERT_SNI="$CERT_DEFAULT_SNI"
 CERT_CRT=""
 CERT_KEY=""
@@ -241,7 +241,7 @@ cert_save_name() {
 
 load_cert_source() {
 
-    # 1) 默认：脚本自签，域名取 cert-name（缺省 www.bing.com）
+    # 1) 默认：脚本自签，域名取 cert-name（缺省 www.analog.com）
     CERT_SNI="$CERT_DEFAULT_SNI"
 
     if [ -s "$CERT_NAME_FILE" ]; then
@@ -825,11 +825,6 @@ x509_extensions = v3_req
 prompt = no
 
 [req_distinguished_name]
-C = US
-ST = Washington
-L = Redmond
-O = Microsoft
-OU = Web
 CN = $CERT_SNI
 
 [v3_req]
@@ -1358,13 +1353,13 @@ add_xhttp() {
     UUID="$(generate_uuid)"; [ -n "$UUID" ] || { echo "UUID 生成失败。"; return 1; }
     generate_reality || return 1
 
-    SNI="itunes.apple.com"
+    SNI="www.analog.com"
     PORT="${1:-40443}"
     # 随机路径，避免固定特征；同一节点的客户端必须使用相同路径
-    XHTTP_PATH="/$(generate_uuid | tr -d '-' | cut -c1-16)"
+    XHTTP_PATH="/$(generate_uuid | tr -d '-' | cut -c1-12)"
 
     echo
-    printf "SNI [itunes.apple.com]: "
+    printf "SNI [www.analog.com]: "
     read X
 
     [ -n "$X" ] && SNI="$X"
@@ -3257,7 +3252,7 @@ ui_title() {
 
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
-CERT_DEFAULT_SNI="www.bing.com"
+CERT_DEFAULT_SNI="www.analog.com"
 CERT_SNI="$CERT_DEFAULT_SNI"
 CERT_CRT=""
 CERT_KEY=""
@@ -4175,7 +4170,7 @@ SERVER_IP_FILE="$BASE/server-ip"
 
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
-CERT_DEFAULT_SNI="www.bing.com"
+CERT_DEFAULT_SNI="www.analog.com"
 CERT_SNI="$CERT_DEFAULT_SNI"
 CERT_CRT=""
 CERT_KEY=""

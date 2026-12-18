@@ -32,7 +32,7 @@
       ],
       "tls": {
         "enabled": true,
-        "server_name": "itunes.apple.com",
+        "server_name": "www.analog.com",
         "alpn": [
           "h2"
         ],
@@ -40,7 +40,7 @@
         "reality": {
           "enabled": true,
           "handshake": {
-            "server": "itunes.apple.com",
+            "server": "www.analog.com",
             "server_port": 443
           },
           "private_key": "CHANGE_ME_REALITY_PRIVATE_KEY",
@@ -52,8 +52,8 @@
       "transport": {
         "type": "xhttp",
         "mode": "auto",
-        "host": "itunes.apple.com",
-        "path": "/xhttp-7f3a9c2e",
+        "host": "www.analog.com",
+        "path": "/7f3a9c2e5b1d",
         "x_padding_bytes": "100-1000",
         "x_padding_obfs_mode": true,
         "x_padding_key": "x_padding",
