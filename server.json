@@ -91,6 +91,7 @@
         "enabled": true,
         "server_name": "example.com",
         "alpn": [
+          "h2",
           "http/1.1"
         ],
         "min_version": "1.2",
@@ -103,6 +104,7 @@
       "tag": "hysteria2",
       "listen": "::",
       "listen_port": 40446,
+      "ignore_client_bandwidth": false,
       "users": [
         {
           "name": "user1",
