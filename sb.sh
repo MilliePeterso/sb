@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.20"
+SCRIPT_VERSION="2026.12.17.21"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1929,8 +1929,10 @@ chmod 644 "$SUB_DIR/index.html"
 LINK_TMP="$BASE/.sub-links.$$"
 YAML_TMP="$BASE/.sub-clash.$$"
 GROUP_TMP="$BASE/.sub-group.$$"
+VIDEO_GROUP_TMP="$BASE/.sub-video-group.$$"
 : > "$LINK_TMP"
 : > "$GROUP_TMP"
+: > "$VIDEO_GROUP_TMP"
 
 cat > "$YAML_TMP" <<'YAMLEOF'
 mixed-port: 7890
@@ -2148,6 +2150,12 @@ if [ -s "$LINK_TMP" ]; then
     base64 < "$LINK_TMP" | tr -d '\r\n' > "$ENDPOINT/v2ray"
 fi
 
+# 影音社交优先使用 Hysteria2
+for _G in hysteria2 xhttp snell anytls; do
+    [ -f "$BASE/inbounds/$_G.json" ] || continue
+    printf '      - "%s-%s"\n' "$COUNTRY" "$_G" >> "$VIDEO_GROUP_TMP"
+done
+
 if [ -s "$GROUP_TMP" ]; then
     cat >> "$YAML_TMP" <<'YAMLEOF'
 proxy-groups:
@@ -2161,7 +2169,24 @@ proxy-groups:
 YAMLEOF
     cat "$GROUP_TMP" >> "$YAML_TMP"
     cat >> "$YAML_TMP" <<'YAMLEOF'
+  - name: "🖥️影音社交"
+    type: fallback
+    url: "http://www.gstatic.com/generate_204"
+    interval: 300
+    timeout: 5000
+    lazy: true
+    proxies:
+YAMLEOF
+    cat "$VIDEO_GROUP_TMP" >> "$YAML_TMP"
+    cat >> "$YAML_TMP" <<'YAMLEOF'
 rules:
+  # 影音社交平台
+  - "GEOSITE,instagram,🖥️影音社交"
+  - "GEOSITE,telegram,🖥️影音社交"
+  - "GEOSITE,tiktok,🖥️影音社交"
+  - "GEOSITE,youtube,🖥️影音社交"
+  - "GEOSITE,twitter,🖥️影音社交"
+  # 原有规则
   - "GEOSITE,private,DIRECT"
   - "GEOSITE,CN,DIRECT"
   - "GEOIP,LAN,DIRECT,no-resolve"
@@ -2180,7 +2205,7 @@ fi
 } > "$BASE/subscription.info"
 
 chmod 644 "$ENDPOINT"/* 2>/dev/null || true
-rm -f "$LINK_TMP" "$YAML_TMP" "$GROUP_TMP" "$BASE/.sub-out.$$"
+rm -f "$LINK_TMP" "$YAML_TMP" "$GROUP_TMP" "$VIDEO_GROUP_TMP" "$BASE/.sub-out.$$"
 
 SUBEOF
 
