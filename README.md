@@ -199,6 +199,9 @@ sing-box run -c client.json
 - Debian/Ubuntu 未运行 systemd 时，脚本回退到 crontab 自启并直接启动服务；系统没有 cron 时当前会话仍会启动服务，重启后需要手工拉起。
 - 协议和客户端参数参考 `yonggekkk/sing-box-yg`、`0xdabiaoge/singbox-lite` 优化：XHTTP 客户端 `stream-one` + `support-x25519mlkem768`，Snell `reuse=false`，AnyTLS ALPN/会话复用参数，Hysteria2 证书指纹与带宽参数等。
 - 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不再提供 DNS 修改入口。
+- 更新脚本/组件时，依赖已齐全则跳过包管理器；配置校验前会暂停正在运行的 sing-box，校验后再由启动流程拉起，避免 64MB 机器同时运行两个 sing-box 进程触发 OOM。
+- 服务运行中且版本记录缺失时，更新检测和面板不会额外拉起 `sing-box version`，避免再启动第二个内核进程占用内存。
+- systemd 与 crontab 自启入口互斥；cron watchdog 在维护锁中的进程仍存活时不会拉起服务，避免更新期间重复启动。
 - v2ray 订阅里的 XHTTP `extra` 使用 URL 编码的 Xray JSON 字段（`xPaddingBytes` 等），同时保留 `x_padding_bytes` 给 sing-box 系客户端，保证 v2rayN 能正确读取填充参数。
 - `server.json` 中 Snell 使用单用户 PSK 模式；多用户需按 Snell 文档增加 `users[].userkey` 并在客户端填写 `userkey`
 - `mode: "default"` 是 Snell v6 的默认流量塑形；`unsafe-raw` 会失去 v6 的混淆效果

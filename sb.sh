@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.8"
+SCRIPT_VERSION="2026.12.17.9"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -340,6 +340,39 @@ systemd_running() {
     [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1
 }
 
+dependencies_ready() {
+    for _DC in curl wget tar gzip jq openssl busybox; do
+        command_exists "$_DC" || return 1
+    done
+    if command_exists httpd || [ -x /usr/sbin/httpd ]; then
+        return 0
+    fi
+    busybox --list 2>/dev/null | grep -qx httpd
+}
+
+singbox_running() {
+    if pgrep -f ^$BIN >/dev/null 2>&1; then
+        return 0
+    fi
+    systemd_running && systemctl is-active --quiet sing-box 2>/dev/null
+}
+
+singbox_stop_for_check() {
+    if systemd_running; then
+        systemctl stop sing-box 2>/dev/null || true
+    fi
+    _STOP_PIDS="$(pgrep -f ^$BIN 2>/dev/null)"
+    if [ -n "$_STOP_PIDS" ]; then
+        kill $_STOP_PIDS 2>/dev/null || true
+    fi
+    _STOP_WAIT=0
+    while singbox_running && [ "$_STOP_WAIT" -lt 10 ]; do
+        sleep 1
+        _STOP_WAIT=$((_STOP_WAIT + 1))
+    done
+    ! singbox_running
+}
+
 ask_yes_no() {
 
     printf "%s [y/N]: " "$1"
@@ -446,6 +479,10 @@ detect_os() {
 
 install_dependencies() {
 
+    if dependencies_ready; then
+        return 0
+    fi
+
     echo
     echo "[+] 安装依赖..."
 
@@ -521,7 +558,7 @@ install_dependencies() {
 
     # 逐个核对，缺什么说什么，不再静默继续到后面才炸
     MISSING=""
-    for c in curl tar gzip jq openssl busybox; do
+    for c in curl wget tar gzip jq openssl busybox; do
         command_exists "$c" || MISSING="${MISSING:+$MISSING }$c"
     done
 
@@ -1750,8 +1787,29 @@ rebuild_config() {
         fi
     fi
 
+    # 小内存机器上，check 会再起一个约 34MB 的 Go 进程；先停掉正在运行的 sing-box
+    # 并在完成后由调用方 start_service 拉起，避免两个进程同时占用内存。
+    _SV_STOPPED=0
+    if singbox_running; then
+        if ! printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null; then
+            rm -f "$TMP"
+            echo "创建维护锁失败，已取消本次配置更新。"
+            return 1
+        fi
+        if ! singbox_stop_for_check; then
+            rm -f "$BASE/.maintenance" "$TMP"
+            start_service >/dev/null 2>&1 || true
+            echo "sing-box 未能正常停止，已保留原配置。"
+            return 1
+        fi
+        _SV_STOPPED=1
+    fi
+
     if ! "$BIN" check -c "$TMP"; then
         rm -f "$TMP"
+        if [ "$_SV_STOPPED" = "1" ]; then
+            start_service >/dev/null 2>&1 || true
+        fi
         echo "配置校验失败，已保留原配置。"
         return 1
     fi
@@ -2384,12 +2442,12 @@ install_cron_autostart() {
     command_exists crontab || return 1
 
     CRON_LINE="@reboot GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 &"
-    WATCHDOG="* * * * * pgrep -f ^$BIN >/dev/null 2>&1 || { GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 & sleep 2; echo 800 > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }"
+    WATCHDOG="* * * * * if [ -s $BASE/.maintenance ] && kill -0 \"\$(cat $BASE/.maintenance 2>/dev/null)\" 2>/dev/null; then :; elif pgrep -f ^$BIN >/dev/null 2>&1; then :; else { GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 & sleep 2; echo 800 > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }; fi"
     SUB_CRON="@reboot $SUB_SCRIPT > /dev/null 2>&1 &"
-    SUB_WATCHDOG="* * * * * pgrep -f $SUB_SCRIPT >/dev/null 2>&1 || { $SUB_SCRIPT > /dev/null 2>&1 & }"
+    SUB_WATCHDOG="* * * * * if [ -s $BASE/.maintenance ] && kill -0 \"\$(cat $BASE/.maintenance 2>/dev/null)\" 2>/dev/null; then :; elif pgrep -f $SUB_SCRIPT >/dev/null 2>&1; then :; else { $SUB_SCRIPT > /dev/null 2>&1 & }; fi"
 
     (
-        crontab -l 2>/dev/null | grep -v 'GOMEMLIMIT' | grep -v 'pgrep' | grep -v 'serve-subscription' || true
+        crontab -l 2>/dev/null | grep -v "GOMEMLIMIT=24MiB $BIN" | grep -v "$SUB_SCRIPT" || true
         printf '%s\n' "$CRON_LINE" "$WATCHDOG" "$SUB_CRON" "$SUB_WATCHDOG"
     ) | crontab - || return 1
 }
@@ -2402,6 +2460,8 @@ install_service() {
 
         # Alpine 64MB 内存下 OpenRC 容易出问题，改用 crontab 开机自启（参考部署指南 2.5）
         rm -f /etc/init.d/sing-box
+        rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service
+        rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service
 
         if install_cron_autostart; then
             echo "[+] 已配置 crontab 开机自启："
@@ -2472,7 +2532,14 @@ EOF
 
         systemctl daemon-reload
         systemctl enable sing-box sing-box-sub >/dev/null 2>&1
+        if command_exists crontab; then
+            crontab -l 2>/dev/null | grep -v "GOMEMLIMIT=24MiB $BIN" | grep -v "$SUB_SCRIPT" | crontab - 2>/dev/null || true
+        fi
     else
+
+        # 无 systemd 时清掉残留的 systemd 入口，避免以后 systemd 启动后与 cron 重复拉起服务
+        rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service
+        rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service
 
         if install_cron_autostart; then
             if command_exists crond && ! pgrep -x crond >/dev/null 2>&1; then
@@ -2497,6 +2564,7 @@ start_service() {
         systemctl restart sing-box
         systemctl restart sing-box-sub >/dev/null 2>&1 || true
     fi
+    rm -f "$BASE/.maintenance"
 }
 
 
@@ -3270,6 +3338,13 @@ systemd_running() {
     [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1
 }
 
+singbox_running() {
+    if pgrep -f ^$BIN >/dev/null 2>&1; then
+        return 0
+    fi
+    systemd_running && systemctl is-active --quiet sing-box 2>/dev/null
+}
+
 if [ -t 1 ]; then
     C_RESET='\033[0m'
     C_CYAN='\033[36m'
@@ -3406,6 +3481,7 @@ service_restart() {
             nohup "$BASE/serve-subscription.sh" >/dev/null 2>&1 &
         fi
     fi
+    rm -f "$BASE/.maintenance"
 }
 
 service_status() {
@@ -3568,8 +3644,34 @@ rebuild() {
         fi
     fi
 
+    # 与主脚本一致：check 前停掉服务，避免小内存机器同时运行两个 sing-box 进程
+    _MGR_STOPPED=0
+    if singbox_running; then
+        if ! printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null; then
+            rm -f "$BASE/config.tmp.json"
+            echo "创建维护锁失败，已取消本次配置更新。"
+            return 1
+        fi
+        service_stop >/dev/null 2>&1 || true
+        _MGR_WAIT=0
+        while singbox_running && [ "$_MGR_WAIT" -lt 10 ]; do
+            sleep 1
+            _MGR_WAIT=$((_MGR_WAIT + 1))
+        done
+        if singbox_running; then
+            service_restart >/dev/null 2>&1 || true
+            rm -f "$BASE/config.tmp.json"
+            echo "sing-box 未能正常停止，已保留原配置。"
+            return 1
+        fi
+        _MGR_STOPPED=1
+    fi
+
     if ! "$BIN" check -c "$BASE/config.tmp.json"; then
         rm -f "$BASE/config.tmp.json"
+        if [ "$_MGR_STOPPED" = "1" ]; then
+            service_restart >/dev/null 2>&1 || true
+        fi
         echo "配置校验失败，已保留原配置。"
         return 1
     fi
@@ -3746,7 +3848,9 @@ check_updates() {
     : > "$HINT"
 
     CURRENT_K="$(cat "$BASE/sing-box-version" 2>/dev/null)"
-    [ -n "$CURRENT_K" ] || CURRENT_K="$("$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}')"
+    if [ -z "$CURRENT_K" ] && ! singbox_running; then
+        CURRENT_K="$("$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}')"
+    fi
 
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
@@ -3911,9 +4015,11 @@ while :; do
 
     VER="$(cat "$BASE/sing-box-version" 2>/dev/null)"
     if [ -z "$VER" ]; then
-        VER="$( ( "$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}' ) 2>/dev/null )"
-        if [ -n "$VER" ]; then
-            printf '%s\n' "$VER" > "$BASE/sing-box-version"
+        if ! singbox_running; then
+            VER="$( ( "$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}' ) 2>/dev/null )"
+            if [ -n "$VER" ]; then
+                printf '%s\n' "$VER" > "$BASE/sing-box-version"
+            fi
         fi
     fi
     [ -n "$VER" ] || VER="unknown"
