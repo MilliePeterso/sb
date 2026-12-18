@@ -49,7 +49,7 @@ sb
 - `Clash/Mihomo本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：包含全部四个协议（含 Snell v6）
 - Clash 代理组为 `🛡️故障切换`，类型 `fallback`；顺序固定为 xhttp → Snell v6 → AnyTLS → Hysteria2，只在当前节点健康检查失败时切换到下一个可用节点，不按延迟切换
 - 新增 `🖥️影音社交` 分组，类型 `fallback`，顺序为 Hysteria2 → xhttp → Snell v6 → AnyTLS；Instagram、Telegram、TikTok、YouTube、Twitter 的 GEOSITE 规则命中该组
-- 规则顺序：`GEOSITE,private,DIRECT` → `GEOIP,LAN,DIRECT,no-resolve` → `GEOSITE,category-ads-all,REJECT` → 五个影音社交 GEOSITE → `GEOSITE,CN,DIRECT` → `GEOIP,CN,DIRECT` → `MATCH,🛡️故障切换`
+- 规则顺序：`GEOSITE,private,DIRECT` → `GEOIP,LAN,DIRECT,no-resolve` → `GEOSITE,category-ads-all,REJECT` → 五个影音社交 GEOSITE → `GEOSITE,CN,DIRECT` → `GEOIP,CN,DIRECT,no-resolve` → `MATCH,🛡️故障切换`
 - Clash 订阅内置 fake-ip DNS：`geosite:cn,private` 走阿里 / 腾讯 DoH，其他域名走 `1.1.1.1` / `8.8.8.8`；代理节点域名使用国内 DoH
 - 自定义 anti-AD、ChinaMax 规则、应用进程规则以及 `🚫广告拦截` 分组已删除；保留 `🛡️故障切换` 和 `🖥️影音社交` 分组
 - 使用 GEOSITE / GEOIP 规则和 DNS 策略需要客户端加载 GeoIP / GeoSite 数据库，Mihomo 会自动下载

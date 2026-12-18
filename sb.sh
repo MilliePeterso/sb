@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.22"
+SCRIPT_VERSION="2026.12.17.23"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -2193,7 +2193,7 @@ rules:
   - "GEOSITE,twitter,🖥️影音社交"
   # 国内直连与兜底
   - "GEOSITE,CN,DIRECT"
-  - "GEOIP,CN,DIRECT"
+  - "GEOIP,CN,DIRECT,no-resolve"
   - "MATCH,🛡️故障切换"
 YAMLEOF
     mv "$YAML_TMP" "$ENDPOINT/clash.yaml"
