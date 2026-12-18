@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.7"
+SCRIPT_VERSION="2026.12.17.8"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -2141,12 +2141,13 @@ rules:
   - "DOMAIN-SUFFIX,pitaya-task-va.bytedance.com,🖥️影音社交"
   # YouTube Android 进程与 Google 视频基础设施同样先于 anti-AD/ChinaMax：
   # 避免 gvt2 被广告规则拒绝、gvt1 被国内直连规则截走
+  # gvt1/2/3 也用于 Google Play / Chrome 组件，走主组避免影响下载
   - "PROCESS-NAME,com.google.android.youtube,🖥️影音社交"
   - "PROCESS-NAME,com.google.android.apps.youtube.music,🖥️影音社交"
   - "PROCESS-NAME,com.google.android.youtube.tv,🖥️影音社交"
-  - "DOMAIN-SUFFIX,gvt1.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,gvt2.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,gvt3.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,gvt1.com,🛡️故障切换"
+  - "DOMAIN-SUFFIX,gvt2.com,🛡️故障切换"
+  - "DOMAIN-SUFFIX,gvt3.com,🛡️故障切换"
   - "DOMAIN-SUFFIX,ggpht.cn,🖥️影音社交"
   - "RULE-SET,anti-AD,🚫广告拦截"
   # Telegram：客户端进程、完整域名与 IP 段
@@ -2204,8 +2205,8 @@ rules:
   - "DOMAIN-SUFFIX,youtu.be,🖥️影音社交"
   - "DOMAIN-SUFFIX,yt.be,🖥️影音社交"
   - "DOMAIN-SUFFIX,ytimg.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,ggpht.com,🖥️影音社交"
-  - "DOMAIN-SUFFIX,googleusercontent.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,yt3.ggpht.com,🖥️影音社交"
+  - "DOMAIN-SUFFIX,yt3.googleusercontent.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,gstatic.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,video.google.com,🖥️影音社交"
   - "DOMAIN-SUFFIX,googlevideo.com,🖥️影音社交"
