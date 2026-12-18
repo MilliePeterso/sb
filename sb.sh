@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.10"
+SCRIPT_VERSION="2026.12.17.11"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1538,12 +1538,13 @@ add_hysteria2() {
     PORT="${1:-40446}"
 
     echo
-    printf "上行 Mbps（留空=服务端不限速，客户端默认 100）："
+    printf "上行 Mbps（留空=不限制；上下行都填才启用限速）："
     read UP
 
-    printf "下行 Mbps（留空=服务端不限速，客户端默认 100）："
+    printf "下行 Mbps（留空=不限制；上下行都填才启用限速）："
     read DOWN
 
+    # 上下行都留空时不写带宽字段，让客户端使用 BBR 自动探测吞吐
     if [ -n "$UP" ] && [ -n "$DOWN" ]; then
 
         SPEED="
@@ -2091,8 +2092,8 @@ EOF
             OBFS="$(jq -r '.obfs.password // empty' "$F")"
             HY_UP="$(sed -n 's/^UP=//p' "$BASE/info/$TAG" 2>/dev/null)"
             HY_DOWN="$(sed -n 's/^DOWN=//p' "$BASE/info/$TAG" 2>/dev/null)"
-            case "$HY_UP" in ''|*[!0-9]*) HY_UP=100 ;; esac
-            case "$HY_DOWN" in ''|*[!0-9]*) HY_DOWN=100 ;; esac
+            case "$HY_UP" in ''|*[!0-9]*) HY_UP="" ;; esac
+            case "$HY_DOWN" in ''|*[!0-9]*) HY_DOWN="" ;; esac
 
             cat >> "$YAML_TMP" <<EOF
   - name: "$REMARK"
@@ -2104,8 +2105,14 @@ EOF
     skip-cert-verify: $INS
     alpn:
       - h3
+EOF
+            if [ -n "$HY_UP" ] && [ -n "$HY_DOWN" ]; then
+                cat >> "$YAML_TMP" <<EOF
     up: $HY_UP
     down: $HY_DOWN
+EOF
+            fi
+            cat >> "$YAML_TMP" <<EOF
     fast-open: true
 EOF
             if [ -n "$OBFS" ]; then

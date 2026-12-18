@@ -99,8 +99,6 @@
       "server": "YOUR_SERVER_IP",
       "server_port": 40446,
       "password": "CHANGE_ME_HYSTERIA2_PASSWORD_0123456789",
-      "up_mbps": 100,
-      "down_mbps": 100,
       "obfs": {
         "type": "salamander",
         "password": "CHANGE_ME_SALAMANDER_PASSWORD_0123456789"
