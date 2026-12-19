@@ -1,11 +1,11 @@
 #!/bin/sh
 # ==========================================================
 # sing-box 证书工具（基于 acme.sh）—— 申请 / 恢复自签 / 卸载
-# 脚本版本：2026.12.17.27
+# 脚本版本：2026.12.17.28
 #
 # 独立于主脚本：运行时下载并调用官方 acme.sh，不预装。
 # 申请到的真实证书装入 /etc/sing-box/cert/<域名>.crt/.key
-# （域名取自 cert-name，缺省 www.bing.com；IPv6 的冒号写作下划线）：
+# （域名取自 cert-name，缺省 www.analog.com；IPv6 的冒号写作下划线）：
 # 主脚本部署协议时看到已有证书会直接复用，不会用自签名覆盖。
 # 覆盖安装前自动把现有证书备份到 /root/sb-cert-backup，
 # 选"恢复自签名"时原样还原（固定证书 PEM 继续有效），
@@ -19,11 +19,11 @@
 #   卸载：sh acme.sh --uninstall-acme [-y]
 # ==========================================================
 
-SCRIPT_VERSION="2026.12.17.27"
+SCRIPT_VERSION="2026.12.17.28"
 
 BASE="/etc/sing-box"
 CERT_DIR="$BASE/cert"
-CERT_DEFAULT_SNI="www.bing.com"
+CERT_DEFAULT_SNI="www.analog.com"
 CERT_NAME_FILE="$BASE/cert-name"
 
 # 自签证书的域名：跟随主脚本写入的 cert-name
@@ -286,7 +286,7 @@ if [ -f "$CERT_SRC_CONF" ]; then
     . "$CERT_SRC_CONF"
     echo "[!] 当前使用已有证书目录：$CERT_CRT"
     echo "    本工具安装的证书不会生效。"
-    echo "    如需 acme 证书，请先在面板 12 选 3 恢复脚本自签证书。"
+    echo "    如需 acme 证书，请先在面板 [5] 证书管理选 [3] 重新生成自签证书。"
     echo
     if [ "$ACTION" = "issue" ] && [ -z "$YES" ]; then
         printf "仍要继续？[y/N]："

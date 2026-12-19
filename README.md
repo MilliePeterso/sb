@@ -1,6 +1,6 @@
 # sing-box 四协议部署：XHTTP / Snell v6 / AnyTLS / Hysteria2
 
-当前脚本版本：`2026.12.17.27`（`sb.sh` / `acme.sh`）
+当前脚本版本：`2026.12.17.28`（`sb.sh` / `acme.sh`）
 
 | 文件 | 用途 |
 | --- | --- |
