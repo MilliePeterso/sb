@@ -1,11 +1,11 @@
 # sing-box 四协议部署：XHTTP / Snell v6 / AnyTLS / Hysteria2
 
-当前脚本版本：`2026.12.17.28`（`sb.sh` / `acme.sh`）
+当前脚本版本：`2026.12.19.1`（`sb.sh` / `acme.sh`）
 
 | 文件 | 用途 |
 | --- | --- |
 | `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书） |
-| `acme.sh` | 可选的真实证书申请脚本（基于官方 acme.sh） |
+| `acme.sh` | 可选的真实证书工具（acme-yg 包装器，运行时清理作者标识） |
 | `server.json` | 服务端完整配置，四个入站同时启用 |
 | `client.json` | 手动 sing-box 客户端示例（不参与订阅输出） |
 | `README.md` | 本说明 |
@@ -140,6 +140,14 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 36500 \
 
 把证书域名同步填到 `server.json` 和 `client.json` 的 `server_name`。使用受信任的真实证书时，把客户端 AnyTLS / Hysteria2 的 `"insecure": true` 改成 `false`；使用自签证书时保留 `true`，或导入证书并固定。
 
+需要受信任的真实证书时，面板 `[5]` → `[1]` 会运行仓库里的 `acme.sh`。它下载并执行以下上游脚本，运行前自动清理作者标识、个人链接、字符横幅和旧证书路径：
+
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/acme-yg/main/acme.sh)
+```
+
+申请结果写入 `/etc/sing-box/acme-yg/fullchain.pem` 与 `privkey.pem`，随后自动切换到该证书并重启服务。续期由 acme.sh 的 cron 完成，续期后会重启 sing-box。
+
 ## 服务端
 
 ```bash
@@ -197,7 +205,7 @@ sing-box run -c client.json
 - 服务端路由默认拒绝访问私网和保留地址（`route.rules` 第一条 `ip_is_private` 拒绝规则），避免客户端借服务器探测其内网；需要访问服务器内网的场景可删掉该条规则后重启。
 - 手动 sing-box 客户端会把 `localhost`、`.local` 和私网目标直连，其余流量走 `proxy`；同时启用 `cache_file` 记住切换后的出站选择（默认在当前工作目录生成 `cache.db`）。
 - Debian/Ubuntu 未运行 systemd 时，脚本回退到 crontab 自启并直接启动服务；系统没有 cron 时当前会话仍会启动服务，重启后需要手工拉起。
-- 协议和客户端参数参考 `yonggekkk/sing-box-yg`、`0xdabiaoge/singbox-lite` 优化：XHTTP 服务端 `mode=auto`、客户端 `stream-one` + `support-x25519mlkem768` 且 `flow` 留空，Snell `reuse=false`，AnyTLS 使用 `stop=2` / `100-200` padding、服务端 `h2` / `http/1.1` ALPN、空闲检查 30 秒并预热 5 条空闲会话，Hysteria2 分享链接包含 `alpn=h3` 与证书指纹、默认不写带宽等。
+- 协议和客户端参数参考 `0xdabiaoge/singbox-lite` 优化：XHTTP 服务端 `mode=auto`、客户端 `stream-one` + `support-x25519mlkem768` 且 `flow` 留空，Snell `reuse=false`，AnyTLS 使用 `stop=2` / `100-200` padding、服务端 `h2` / `http/1.1` ALPN、空闲检查 30 秒并预热 5 条空闲会话，Hysteria2 分享链接包含 `alpn=h3` 与证书指纹、默认不写带宽等。
 - 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不再提供 DNS 修改入口。
 - 更新脚本/组件时，依赖已齐全则跳过包管理器；配置校验前会暂停正在运行的 sing-box，校验后再由启动流程拉起，避免 64MB 机器同时运行两个 sing-box 进程触发 OOM。
 - 脚本更新先下载到临时文件，通过语法和版本校验后再原子替换；下载或校验失败时保留原脚本。

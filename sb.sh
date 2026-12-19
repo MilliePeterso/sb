@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.17.28"
+SCRIPT_VERSION="2026.12.19.1"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -82,6 +82,7 @@ CERT_KEY=""
 CERT_INSECURE="1"
 CERT_SRC_CONF="$BASE/cert-source.conf"
 CERT_NAME_FILE="$BASE/cert-name"
+ACME_YG_DIR="$BASE/acme-yg"
 CERT_SERVICE="https://ssl.641666.xyz/generate"
 
 mkdir -p "$BASE"
@@ -1103,7 +1104,7 @@ cert_menu() {
     fi
 
     echo "  【证书操作】"
-    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 申请真实证书（acme.sh）"
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 申请真实证书（acme-yg）"
     printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）"
     printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 重新生成自签证书（可自定义域名 / IP）"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
@@ -1114,19 +1115,16 @@ cert_menu() {
     case "$C" in
 
         1)
-            if cert_using_external; then
-                echo
-                echo "当前使用外部证书目录，acme 安装的证书不会生效。"
-                echo "如需使用 acme，请先选 3 恢复自签证书。"
-                return
-            fi
-
             echo "下载证书申请脚本..."
             CERT_TOOL="/tmp/sb-acme.sh"
 
             if curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/acme.sh" -o "$CERT_TOOL"; then
-                sh "$CERT_TOOL"
+                SB_CERT_FROM_MENU=1 sh "$CERT_TOOL"
                 rm -f "$CERT_TOOL"
+
+                if [ -s "$ACME_YG_DIR/fullchain.pem" ] && [ -s "$ACME_YG_DIR/privkey.pem" ]; then
+                    set_cert_dir "$ACME_YG_DIR"
+                fi
             else
                 echo "下载失败，请检查网络。"
             fi
@@ -3242,6 +3240,27 @@ BIN="/usr/local/bin/sing-box"
 DEPLOY_REPO="__DEPLOY_REPO__"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
+
+load_cert_source() {
+    CERT_SNI="$CERT_DEFAULT_SNI"
+
+    if [ -s "$CERT_NAME_FILE" ]; then
+        _N="$(sed -n '1p' "$CERT_NAME_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        [ -n "$_N" ] && CERT_SNI="$_N"
+    fi
+
+    CERT_INSECURE="1"
+    cert_apply_name
+
+    [ -f "$CERT_SRC_CONF" ] || return 0
+    . "$CERT_SRC_CONF"
+
+    if [ ! -s "$CERT_CRT" ] || [ ! -s "$CERT_KEY" ]; then
+        CERT_SNI="$CERT_DEFAULT_SNI"
+        CERT_INSECURE="1"
+        cert_apply_name
+    fi
+}
 
 systemd_running() {
     [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1
