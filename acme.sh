@@ -7,7 +7,7 @@
 # ==========================================================
 set -eu
 
-SCRIPT_VERSION="2026.12.19.7"
+SCRIPT_VERSION="2026.12.19.8"
 BASE="${SB_BASE:-/etc/sing-box}"
 ACME_DIR="${ACME_CERT_DIR:-$BASE/acme}"
 UPSTREAM_OWNER="$(printf '\171\157\156\147\147\145\153\153\153')"

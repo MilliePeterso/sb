@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.19.7"
+SCRIPT_VERSION="2026.12.19.8"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -3434,21 +3434,17 @@ service_restart() {
 service_status() {
 
     if systemd_running; then
-        systemctl status sing-box --no-pager
-        systemctl status sing-box-sub --no-pager 2>/dev/null || true
-
-        echo
-        echo "中文说明："
+        echo "运行模式：systemd（系统服务）"
         for _UNIT in sing-box sing-box-sub; do
             _ST="$(systemctl is-active "$_UNIT" 2>/dev/null || true)"
             case "$_ST" in
                 active)       _STATE="正在运行" ;;
                 inactive)     _STATE="未运行" ;;
-                failed)       _STATE="启动失败（请查看上方日志）" ;;
+                failed)       _STATE="启动失败" ;;
                 activating)   _STATE="正在启动" ;;
                 deactivating) _STATE="正在停止" ;;
                 reloading)    _STATE="正在重载" ;;
-                *)            _STATE="状态未知${_ST:+（$_ST）}" ;;
+                *)            _STATE="状态未知" ;;
             esac
 
             _EN="$(systemctl is-enabled "$_UNIT" 2>/dev/null || true)"
@@ -3458,45 +3454,54 @@ service_status() {
                 static)     _ENABLED="静态服务（无独立自启开关）" ;;
                 not-found|'') _ENABLED="未安装或未注册" ;;
                 masked)     _ENABLED="已屏蔽" ;;
-                *)          _ENABLED="未知${_EN:+（$_EN）}" ;;
+                *)          _ENABLED="状态未知" ;;
             esac
 
             case "$_UNIT" in
-                sing-box)      echo "  sing-box 主服务：$_STATE；$_ENABLED" ;;
-                sing-box-sub)  echo "  sing-box-sub 订阅服务：$_STATE；$_ENABLED" ;;
+                sing-box)      _LABEL="sing-box 主服务" ;;
+                sing-box-sub)  _LABEL="sing-box-sub 订阅服务" ;;
             esac
+
+            echo
+            echo "$_LABEL"
+            echo "  运行状态：$_STATE"
+            echo "  开机自启：$_ENABLED"
+
+            _PID="$(systemctl show -p MainPID --value "$_UNIT" 2>/dev/null || true)"
+            case "$_PID" in
+                ''|0|*[!0-9]*) ;;
+                *) echo "  进程号：$_PID" ;;
+            esac
+
+            if [ "$_UNIT" = "sing-box-sub" ] && [ "$_ST" = "active" ]; then
+                _SUBPORT="$(cat "$BASE/sub-port" 2>/dev/null || true)"
+                [ -n "$_SUBPORT" ] && echo "  监听端口：$_SUBPORT"
+            fi
         done
-        echo "  提示：active (running)=正在运行，inactive (dead)=未运行，failed=启动失败，enabled=已设置开机自启。"
     else
-        _MAIN_RUNNING=0
-        if pgrep -f ^$BIN >/dev/null 2>&1; then
-            _MAIN_RUNNING=1
-            echo "sing-box 运行中："
-            ps w 2>/dev/null | grep '[s]ing-box'
+        echo "运行模式：非 systemd（crontab 看门狗或直接启动）"
+
+        _PIDS="$(pgrep -f ^$BIN 2>/dev/null || true)"
+        echo
+        echo "sing-box 主服务"
+        if [ -n "$_PIDS" ]; then
+            _PID="$(printf '%s\n' "$_PIDS" | head -n 1)"
+            echo "  运行状态：正在运行"
+            echo "  进程号：$_PID"
         else
-            echo "sing-box 未运行。"
-        fi
-        W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
-        _SUB_RUNNING=0
-        if [ -n "$W" ] && kill -0 "$W" 2>/dev/null; then
-            _SUB_RUNNING=1
-            echo "订阅服务运行中（端口 $(cat "$BASE/sub-port" 2>/dev/null || echo ?)）"
-        else
-            echo "订阅服务未运行。"
+            echo "  运行状态：未运行"
         fi
 
+        W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
         echo
-        echo "中文说明："
-        echo "  运行模式：非 systemd（crontab 看门狗或直接启动）"
-        if [ "$_MAIN_RUNNING" = "1" ]; then
-            echo "  sing-box 主服务：正在运行"
+        echo "sing-box-sub 订阅服务"
+        if [ -n "$W" ] && kill -0 "$W" 2>/dev/null; then
+            echo "  运行状态：正在运行"
+            echo "  进程号：$W"
+            _SUBPORT="$(cat "$BASE/sub-port" 2>/dev/null || true)"
+            [ -n "$_SUBPORT" ] && echo "  监听端口：$_SUBPORT"
         else
-            echo "  sing-box 主服务：未运行"
-        fi
-        if [ "$_SUB_RUNNING" = "1" ]; then
-            echo "  sing-box-sub 订阅服务：正在运行（端口 $(cat "$BASE/sub-port" 2>/dev/null || echo ?)）"
-        else
-            echo "  sing-box-sub 订阅服务：未运行"
+            echo "  运行状态：未运行"
         fi
     fi
 }
