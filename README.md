@@ -1,6 +1,6 @@
 # sing-box 四协议部署：XHTTP / Snell v6 / AnyTLS / Hysteria2
 
-当前脚本版本：`2026.12.19.3`（`sb.sh` / `acme.sh`）
+当前脚本版本：`2026.12.19.4`（`sb.sh` / `acme.sh`）
 
 | 文件 | 用途 |
 | --- | --- |
@@ -140,11 +140,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 36500 \
 
 把证书域名同步填到 `server.json` 和 `client.json` 的 `server_name`。使用受信任的真实证书时，把客户端 AnyTLS / Hysteria2 的 `"insecure": true` 改成 `false`；使用自签证书时保留 `true`，或导入证书并固定。
 
-需要受信任的真实证书时，安装时在证书来源提示里选 `[3]`，或安装后在面板 `[5]` → `[1]` 运行仓库里的 `acme.sh`。它下载并执行以下上游脚本，运行前自动清理作者标识、个人链接、字符横幅和旧证书路径：
-
-```bash
-bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/acme-%79g/main/acme.sh)
-```
+需要受信任的真实证书时，安装时在证书来源提示里选 `[3]`，或安装后在面板 `[5]` → `[1]` 运行仓库里的 `acme.sh`。它会下载并执行上游证书申请脚本，运行前自动清理作者标识、个人链接、字符横幅和旧证书路径。
 
 申请结果写入 `/etc/sing-box/acme/fullchain.pem` 与 `privkey.pem`，随后自动切换到该证书并重启服务。续期由 acme.sh 的 cron 完成，续期后会重启 sing-box。
 

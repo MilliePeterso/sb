@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.19.3"
+SCRIPT_VERSION="2026.12.19.4"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"

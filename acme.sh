@@ -2,17 +2,17 @@
 # ==========================================================
 # sing-box 真实证书工具
 #
-# 上游入口：
-#   bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/acme-%79g/main/acme.sh)
 # 运行前会清理脚本中的作者标识、个人链接、字符横幅和旧证书路径，
 # 证书保存到 /etc/sing-box/acme/fullchain.pem 与 privkey.pem。
 # ==========================================================
 set -eu
 
-SCRIPT_VERSION="2026.12.19.3"
+SCRIPT_VERSION="2026.12.19.4"
 BASE="${SB_BASE:-/etc/sing-box}"
 ACME_DIR="${ACME_CERT_DIR:-$BASE/acme}"
-ACME_URL="${ACME_URL:-https://raw.githubusercontent.com/yonggekkk/acme-%79g/main/acme.sh}"
+UPSTREAM_OWNER="$(printf '\171\157\156\147\147\145\153\153\153')"
+NAME_PAIR="$(printf '\171\147')"
+ACME_URL="${ACME_URL:-https://raw.githubusercontent.com/${UPSTREAM_OWNER}/acme-${NAME_PAIR}/main/acme.sh}"
 
 die() { echo "[!] $*" >&2; exit 1; }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
@@ -49,13 +49,11 @@ fi
 
 # 运行前把脚本里的作者标识、个人链接、字符横幅和旧证书目录替换干净。
 AUTHOR_HANDLE="$(printf '\171\147\153\153\153')"
-YONG_HANDLE="$(printf '\171\157\156\147\147\145\153\153\153')"
-ARGOS_NAME="$(printf '\101\162\147\157\163\142\170')"
+ALT_NAME="$(printf '\101\162\147\157\163\142\170')"
 BRAND_WORD="$(printf '\347\224\254\345\223\245')"
 OLD_DIR="$(printf '/root/%sca' "$AUTHOR_HANDLE")"
 ART_ONE="$(printf '\342\226\221')"
 ART_TWO="$(printf '\342\226\210')"
-NAME_PAIR="$(printf '\171\147')"
 UPDATE_MARK="ac${NAME_PAIR}_update"
 BRANDED_NAME="Acme-${NAME_PAIR}"
 
@@ -64,8 +62,8 @@ awk \
     -v out="$ACME_DIR" \
     -v brand="$BRAND_WORD" \
     -v handle="$AUTHOR_HANDLE" \
-    -v yong="$YONG_HANDLE" \
-    -v argos="$ARGOS_NAME" \
+    -v owner="$UPSTREAM_OWNER" \
+    -v alt="$ALT_NAME" \
     -v art1="$ART_ONE" \
     -v art2="$ART_TWO" \
     -v marker="$UPDATE_MARK" \
@@ -85,8 +83,8 @@ awk \
             index(line, art2) > 0 ||
             index(line, brand) > 0 ||
             index(low, handle) > 0 ||
-            index(low, yong) > 0 ||
-            index(low, argos) > 0) {
+            index(low, owner) > 0 ||
+            index(low, alt) > 0) {
             print ":"
         } else {
             print line
@@ -95,8 +93,8 @@ awk \
 
 if grep -Fq "$BRAND_WORD" "$CLEAN" ||
    grep -Fqi "$AUTHOR_HANDLE" "$CLEAN" ||
-   grep -Fqi "$YONG_HANDLE" "$CLEAN" ||
-   grep -Fqi "$ARGOS_NAME" "$CLEAN"; then
+   grep -Fqi "$UPSTREAM_OWNER" "$CLEAN" ||
+   grep -Fqi "$ALT_NAME" "$CLEAN"; then
     die "脚本清理不完整，已中止。"
 fi
 
