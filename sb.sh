@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.19.4"
+SCRIPT_VERSION="2026.12.19.5"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -3333,20 +3333,7 @@ cert_apply_name() {
     CERT_KEY="$CERT_DIR/$_BASE_NAME.key"
 }
 
-if [ -s "$CERT_NAME_FILE" ]; then
-    _N="$(sed -n '1p' "$CERT_NAME_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-    [ -n "$_N" ] && CERT_SNI="$_N"
-fi
-
-cert_apply_name
-
-[ -f "$CERT_SRC_CONF" ] && . "$CERT_SRC_CONF"
-
-if [ ! -s "$CERT_CRT" ] || [ ! -s "$CERT_KEY" ]; then
-    CERT_SNI="$CERT_DEFAULT_SNI"
-    CERT_INSECURE="1"
-    cert_apply_name
-fi
+load_cert_source
 
 # 限制 Go 堆内存，避免小内存机器上 sing-box 启动/运行时触发 OOM
 export GOMEMLIMIT=24MiB
