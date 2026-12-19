@@ -86,7 +86,7 @@
           "h2",
           "http/1.1"
         ],
-        "insecure": true,
+        "insecure": false,
         "utls": {
           "enabled": true,
           "fingerprint": "chrome"
@@ -109,7 +109,7 @@
         "alpn": [
           "h3"
         ],
-        "insecure": true
+        "insecure": false
       }
     },
     {

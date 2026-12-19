@@ -95,8 +95,8 @@
           "http/1.1"
         ],
         "min_version": "1.2",
-        "certificate_path": "/etc/sing-box/cert/example.com.crt",
-        "key_path": "/etc/sing-box/cert/example.com.key"
+        "certificate_path": "/etc/sing-box/acme/fullchain.pem",
+        "key_path": "/etc/sing-box/acme/privkey.pem"
       }
     },
     {
@@ -122,8 +122,8 @@
           "h3"
         ],
         "min_version": "1.2",
-        "certificate_path": "/etc/sing-box/cert/example.com.crt",
-        "key_path": "/etc/sing-box/cert/example.com.key"
+        "certificate_path": "/etc/sing-box/acme/fullchain.pem",
+        "key_path": "/etc/sing-box/acme/privkey.pem"
       }
     }
   ],

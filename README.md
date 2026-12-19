@@ -6,8 +6,8 @@
 | --- | --- |
 | `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书） |
 | `acme.sh` | 可选的真实证书工具 |
-| `server.json` | 服务端完整配置，四个入站同时启用 |
-| `client.json` | 手动 sing-box 客户端示例（不参与订阅输出） |
+| `server.json` | 手动部署示例：服务端完整配置，四个入站同时启用 |
+| `client.json` | 手动部署示例：sing-box 客户端配置（不参与订阅输出） |
 | `README.md` | 本说明 |
 
 ## 一键安装
@@ -24,7 +24,7 @@ wget -qO /tmp/sb.sh https://github.com/MilliePeterso/sb/raw/main/sb.sh && sh /tm
 curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh -o /tmp/sb.sh && sh /tmp/sb.sh
 ```
 
-> 脚本已超过部分系统的 `sh -c` 参数长度限制（约 128 KiB），不要再用 `sh -c "$(wget -qO- ...)"` 这种把整个脚本塞进参数的方式。上面的命令会先下载到 `/tmp/sb.sh` 再执行，交互输入不会被管道占用。
+> 脚本体积约 130 KiB，请先下载到 `/tmp/sb.sh` 再执行；交互输入不会被下载过程占用。
 
 部署完成后管理命令：
 
@@ -32,7 +32,7 @@ curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh -o /tmp/sb.sh && s
 sb
 ```
 
-脚本会创建 `sb` 命令；旧的 `lsb`、`singbox` 命令和 `install-singbox.sh` 安装入口已移除。安装脚本会自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 XHTTP、Snell v6、AnyTLS、Hysteria2。
+脚本会创建 `sb` 命令，自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 XHTTP、Snell v6、AnyTLS、Hysteria2。
 
 ## 管理面板
 
@@ -44,7 +44,7 @@ sb
 
 ## 端口与订阅
 
-安装时自动添加全部四个协议，不再逐个选择协议；仍需确认证书来源（可直接选证书申请）、起始端口、Hysteria2 带宽（默认留空不限速）和回国流量屏蔽等选项，端口默认使用 40443、40444、40445、40446。管理面板 `[1] 添加配置` 会自动补齐缺失协议。
+安装时自动添加全部四个协议（无需逐个选择）；仍需确认证书来源（可直接选证书申请）、起始端口、Hysteria2 带宽（默认留空不限速）和回国流量屏蔽等选项，端口默认使用 40443、40444、40445、40446。管理面板 `[1] 添加配置` 会自动补齐缺失协议。
 
 本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `[2] 分享链接 / 订阅` 会显示完整 URL：
 
@@ -87,7 +87,9 @@ sing-box version
 - Snell 入站：<https://singbox.ai/wiki/zh/configuration/inbound/snell/index.html>
 - sing-box-extended：<https://github.com/shtorm-7/sing-box-extended>
 
-## 部署前必须替换
+## 手动部署配置（可选）
+
+> 以下 `server.json` / `client.json` 章节仅用于手动部署参考；使用 `sb.sh` 安装时，凭据、证书、入站配置和服务都由脚本自动生成，不需要编辑这两个示例文件。
 
 两个 JSON 里所有以 `CHANGE_ME_`、`YOUR_SERVER_IP` 开头的值，以及示例 UUID、路径、端口、证书路径，都要改成自己的真实值。
 
@@ -102,7 +104,7 @@ sing-box version
 | 两处 | `CHANGE_ME_HYSTERIA2_PASSWORD_0123456789` → Hysteria2 认证密码 |
 | 两处 | `CHANGE_ME_SALAMANDER_PASSWORD_0123456789` → Hysteria2 混淆密码 |
 | 仅客户端 | `YOUR_SERVER_IP` → 服务器 IP 或域名 |
-| 服务端 | `/etc/sing-box/cert/example.com.crt` / `.key` → 真实证书路径；`example.com` → 证书域名 |
+| 服务端 | `/etc/sing-box/acme/fullchain.pem` / `privkey.pem` → 真实证书路径（使用自签证书时为 `/etc/sing-box/cert/<域名>.crt` / `.key`）；`example.com` → 证书域名 |
 
 ### 生成凭据
 
@@ -127,24 +129,17 @@ UUID、REALITY 密钥、ShortID、XHTTP 路径、PSK 和各协议密码在服务
 
 ### 证书
 
-AnyTLS 和 Hysteria2 需要 TLS 证书。可以使用已有证书（Nginx / 宝塔 / acme.sh / certbot），也可以生成自签证书：
+AnyTLS 和 Hysteria2 需要 TLS 证书。`sb.sh` 在安装时会提示证书来源：
 
-```bash
-mkdir -p /etc/sing-box/cert
-openssl req -x509 -newkey rsa:2048 -nodes -days 36500 \
-  -subj "/CN=example.com" \
-  -addext "subjectAltName=DNS:example.com" \
-  -keyout /etc/sing-box/cert/example.com.key \
-  -out /etc/sing-box/cert/example.com.crt
-```
+- `[1]` 脚本自签（默认，100 年，可自定义域名 / IP）：`/etc/sing-box/cert/<域名>.crt` / `.key`
+- `[2]` 使用已有证书目录：递归查找 `fullchain.pem` + `privkey.pem`
+- `[3]` 申请真实证书：运行仓库里的 `acme.sh`（80 端口 / DNS API 验证），证书保存到 `/etc/sing-box/acme/fullchain.pem` / `privkey.pem`
 
-把证书域名同步填到 `server.json` 和 `client.json` 的 `server_name`。使用受信任的真实证书时，把客户端 AnyTLS / Hysteria2 的 `"insecure": true` 改成 `false`；使用自签证书时保留 `true`，或导入证书并固定。
+安装后可在面板 `[5] 证书管理` 随时重新申请、切换已有证书目录或恢复自签证书；切换后脚本会自动更新节点证书路径、写入 `cert-source.conf` 并重启服务。真实证书续期由 acme.sh 的 cron 完成，续期后自动重启 sing-box。
 
-需要受信任的真实证书时，安装时在证书来源提示里选 `[3]`，或安装后在面板 `[5]` → `[1]` 运行仓库里的 `acme.sh`。它会下载并执行上游证书申请脚本，运行前自动清理作者标识、个人链接、字符横幅和旧证书路径。
+手动使用 `server.json` / `client.json` 时，请把证书路径和 `server_name` 改成实际值；示例按真实证书配置，客户端 AnyTLS / Hysteria2 的 `"insecure"` 为 `false`。如果改用自签证书，证书路径改为 `/etc/sing-box/cert/<域名>.crt` / `.key`，并把客户端 AnyTLS / Hysteria2 的 `"insecure"` 设为 `true`（或导入证书并固定）。
 
-申请结果写入 `/etc/sing-box/acme/fullchain.pem` 与 `privkey.pem`，随后自动切换到该证书并重启服务。续期由 acme.sh 的 cron 完成，续期后会重启 sing-box。
-
-## 服务端
+### 手动服务端示例
 
 ```bash
 # 替换占位符并确认证书路径后校验
@@ -183,7 +178,7 @@ WantedBy=multi-user.target
 
 把 `server.json` 放到 `/etc/sing-box/config.json` 后启用。
 
-## 客户端
+### 手动客户端示例
 
 ```bash
 sing-box check -c client.json
@@ -202,7 +197,7 @@ sing-box run -c client.json
 - 手动 sing-box 客户端会把 `localhost`、`.local` 和私网目标直连，其余流量走 `proxy`；同时启用 `cache_file` 记住切换后的出站选择（默认在当前工作目录生成 `cache.db`）。
 - Debian/Ubuntu 未运行 systemd 时，脚本回退到 crontab 自启并直接启动服务；系统没有 cron 时当前会话仍会启动服务，重启后需要手工拉起。
 - 协议和客户端参数参考 `0xdabiaoge/singbox-lite` 优化：XHTTP 服务端 `mode=auto`、客户端 `stream-one` + `support-x25519mlkem768` 且 `flow` 留空，Snell `reuse=false`，AnyTLS 使用 `stop=2` / `100-200` padding、服务端 `h2` / `http/1.1` ALPN、空闲检查 30 秒并预热 5 条空闲会话，Hysteria2 分享链接包含 `alpn=h3` 与证书指纹、默认不写带宽等。
-- 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不再提供 DNS 修改入口。
+- 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不提供 DNS 修改入口。
 - 更新脚本/组件时，依赖已齐全则跳过包管理器；配置校验前会暂停正在运行的 sing-box，校验后再由启动流程拉起，避免 64MB 机器同时运行两个 sing-box 进程触发 OOM。
 - 脚本更新先下载到临时文件，通过语法和版本校验后再原子替换；下载或校验失败时保留原脚本。
 - systemd 的 sing-box 服务同样设置 `GOMEMLIMIT=24MiB` 和 `OOMScoreAdjust=800`，与 cron/直连启动模式的内存限制保持一致。
@@ -236,8 +231,8 @@ curl -I "http://127.0.0.1:40442/<token>/v2ray"
 curl -I "http://127.0.0.1:40442/<token>/clash.yaml"
 ```
 
-4. 导入时区分格式：Clash / Clash Verge Rev 使用 `/clash.yaml`，v2rayN 使用 `/v2ray`。Clash 客户端需使用支持 XHTTP 和 Snell v6 的 Mihomo 版本（XHTTP 至少 1.19.22，Snell v6 至少 1.19.34）。旧内核会报 `proxy 1: snell version error: 6` 并导致整个 Clash 订阅导入失败，更新内核即可。v2rayN 需要使用支持 XHTTP（`stream-one`）和 AnyTLS 的较新版本。
-5. Alpine 上提供订阅 HTTP 服务的程序来自 `busybox-extras` 包，脚本会自动安装；老版本升级脚本后请更新脚本并重启订阅服务。
+4. 导入时区分格式：Clash / Clash Verge Rev 使用 `/clash.yaml`，v2rayN 使用 `/v2ray`。Clash 客户端需使用支持 XHTTP 和 Snell v6 的 Mihomo 版本（XHTTP 至少 1.19.22，Snell v6 至少 1.19.34）；内核版本过低会报 `proxy 1: snell version error: 6` 并导致整个 Clash 订阅导入失败，更新内核即可。v2rayN 需要使用支持 XHTTP（`stream-one`）和 AnyTLS 的较新版本。
+5. Alpine 上提供订阅 HTTP 服务的程序来自 `busybox-extras` 包，脚本会自动安装。
 6. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败。请先确认服务器能访问外网，再重新生成链接。NAT 机的回程公网 IP 与入站公网 IP 不同时，把实际入站 IP 写入 `/etc/sing-box/server-ip`，再执行 `/etc/sing-box/generate-links.sh` 并重启订阅服务。
 7. 如果服务器只有 IPv6 或 IPv4 被墙：进入 `sb` → `[9] V4/V6订阅切换`，选择 `[2] 使用 IPv6`。脚本会重新生成分享链接、订阅并用 IPv6 绑定订阅 HTTP 服务；之后使用新的 `[IPv6]` 订阅地址。订阅端口仍需要在 IPv6 防火墙中放行。
 8. 还分不清是客户端还是网络问题时，从外网执行 `curl -v "http://<IP>:<PORT>/<TOKEN>/clash.yaml"`：返回 200 且能看到 `port: 7890` 是客户端版本/导入方式问题；连接超时是端口映射或防火墙问题；返回 404 检查 token 是否来自最新的 `/etc/sing-box/subscription.info`。
