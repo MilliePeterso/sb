@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.19.2"
+SCRIPT_VERSION="2026.12.19.3"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -82,7 +82,7 @@ CERT_KEY=""
 CERT_INSECURE="1"
 CERT_SRC_CONF="$BASE/cert-source.conf"
 CERT_NAME_FILE="$BASE/cert-name"
-ACME_YG_DIR="$BASE/acme-yg"
+ACME_CERT_DIR="$BASE/acme"
 CERT_SERVICE="https://ssl.641666.xyz/generate"
 
 mkdir -p "$BASE"
@@ -1088,7 +1088,7 @@ cert_use_selfsigned() {
     echo "[+] 已切回脚本自签证书（SNI $CERT_SNI）。"
 }
 
-# 下载并运行仓库里的 acme.sh（acme-yg 包装器），再把申请结果接入当前节点。
+# 下载并运行仓库里的证书申请脚本，再把申请结果接入当前节点。
 # SB_CERT_FROM_MENU=1 让包装器只负责申请，应用证书在当前进程内完成。
 apply_real_cert_acme() {
     echo "下载证书申请脚本..."
@@ -1100,13 +1100,13 @@ apply_real_cert_acme() {
         return 1
     fi
 
-    SB_CERT_FROM_MENU=1 sh "$CERT_TOOL"
+    ACME_CERT_DIR="$ACME_CERT_DIR" SB_CERT_FROM_MENU=1 sh "$CERT_TOOL"
     rm -f "$CERT_TOOL"
 
-    if [ -s "$ACME_YG_DIR/fullchain.pem" ] && [ -s "$ACME_YG_DIR/privkey.pem" ]; then
-        set_cert_dir "$ACME_YG_DIR"
+    if [ -s "$ACME_CERT_DIR/fullchain.pem" ] && [ -s "$ACME_CERT_DIR/privkey.pem" ]; then
+        set_cert_dir "$ACME_CERT_DIR"
     else
-        echo "未生成证书文件：$ACME_YG_DIR"
+        echo "未生成证书文件：$ACME_CERT_DIR"
         return 1
     fi
 }
@@ -1127,7 +1127,7 @@ cert_menu() {
     fi
 
     echo "  【证书操作】"
-    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 申请真实证书（acme-yg）"
+    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 申请真实证书（acme.sh）"
     printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）"
     printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 重新生成自签证书（可自定义域名 / IP）"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
@@ -1173,7 +1173,7 @@ select_cert_source() {
     echo "  【证书来源】"
     printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 脚本自签证书（默认，100 年，域名可自定义，客户端跳过验证或固定 PEM）"
     printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用已有证书目录（递归查找 fullchain.pem + privkey.pem）"
-    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 申请真实证书（acme-yg，80 端口 / DNS API 验证）"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 申请真实证书（80 端口 / DNS API 验证）"
     echo
     printf "  请输入选项 [1]："
     read C

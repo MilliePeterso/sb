@@ -1,18 +1,18 @@
 #!/bin/sh
 # ==========================================================
-# sing-box 真实证书工具（acme-yg 包装器）
+# sing-box 真实证书工具
 #
 # 上游入口：
-#   bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/acme-yg/main/acme.sh)
+#   bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/acme-%79g/main/acme.sh)
 # 运行前会清理脚本中的作者标识、个人链接、字符横幅和旧证书路径，
-# 证书保存到 /etc/sing-box/acme-yg/fullchain.pem 与 privkey.pem。
+# 证书保存到 /etc/sing-box/acme/fullchain.pem 与 privkey.pem。
 # ==========================================================
 set -eu
 
-SCRIPT_VERSION="2026.12.19.2"
+SCRIPT_VERSION="2026.12.19.3"
 BASE="${SB_BASE:-/etc/sing-box}"
-ACME_DIR="${ACME_YG_DIR:-$BASE/acme-yg}"
-ACME_URL="${ACME_YG_URL:-https://raw.githubusercontent.com/yonggekkk/acme-yg/main/acme.sh}"
+ACME_DIR="${ACME_CERT_DIR:-$BASE/acme}"
+ACME_URL="${ACME_URL:-https://raw.githubusercontent.com/yonggekkk/acme-%79g/main/acme.sh}"
 
 die() { echo "[!] $*" >&2; exit 1; }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
@@ -37,7 +37,7 @@ trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT INT TERM
 
 mkdir -p "$TMP" "$ACME_DIR"
 
-echo "[+] 下载 acme-yg 脚本..."
+echo "[+] 下载证书申请脚本..."
 
 if command_exists curl; then
     curl -fsSL --max-time 60 "$ACME_URL" -o "$RAW" || die "下载失败：$ACME_URL"
@@ -48,30 +48,35 @@ else
 fi
 
 # 运行前把脚本里的作者标识、个人链接、字符横幅和旧证书目录替换干净。
-YG_HANDLE="$(printf '\171\147\153\153\153')"
+AUTHOR_HANDLE="$(printf '\171\147\153\153\153')"
 YONG_HANDLE="$(printf '\171\157\156\147\147\145\153\153\153')"
 ARGOS_NAME="$(printf '\101\162\147\157\163\142\170')"
 BRAND_WORD="$(printf '\347\224\254\345\223\245')"
-OLD_DIR="$(printf '/root/%sca' "$YG_HANDLE")"
+OLD_DIR="$(printf '/root/%sca' "$AUTHOR_HANDLE")"
 ART_ONE="$(printf '\342\226\221')"
 ART_TWO="$(printf '\342\226\210')"
+NAME_PAIR="$(printf '\171\147')"
+UPDATE_MARK="ac${NAME_PAIR}_update"
+BRANDED_NAME="Acme-${NAME_PAIR}"
 
 awk \
     -v old="$OLD_DIR" \
     -v out="$ACME_DIR" \
     -v brand="$BRAND_WORD" \
-    -v yg="$YG_HANDLE" \
+    -v handle="$AUTHOR_HANDLE" \
     -v yong="$YONG_HANDLE" \
     -v argos="$ARGOS_NAME" \
     -v art1="$ART_ONE" \
-    -v art2="$ART_TWO" '
+    -v art2="$ART_TWO" \
+    -v marker="$UPDATE_MARK" \
+    -v branded="$BRANDED_NAME" '
     {
         line = $0
         gsub(old, out, line)
         gsub(/cert\.crt/, "fullchain.pem", line)
         gsub(/private\.key/, "privkey.pem", line)
-        gsub(/acyg_update/, out "/.installed", line)
-        gsub(/Acme-yg/, "ACME", line)
+        gsub(marker, out "/.installed", line)
+        gsub(branded, "ACME", line)
         if (line ~ /--install-cert/ && line !~ /--reloadcmd/) {
             line = line " --reloadcmd \"command -v systemctl >/dev/null 2>&1 && systemctl restart sing-box || { pkill -f ^/usr/local/bin/sing-box 2>/dev/null; sleep 1; GOMEMLIMIT=24MiB nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json >/dev/null 2>&1 & }\""
         }
@@ -79,7 +84,7 @@ awk \
         if (index(line, art1) > 0 ||
             index(line, art2) > 0 ||
             index(line, brand) > 0 ||
-            index(low, yg) > 0 ||
+            index(low, handle) > 0 ||
             index(low, yong) > 0 ||
             index(low, argos) > 0) {
             print ":"
@@ -89,7 +94,7 @@ awk \
     }' "$RAW" > "$CLEAN"
 
 if grep -Fq "$BRAND_WORD" "$CLEAN" ||
-   grep -Fqi "$YG_HANDLE" "$CLEAN" ||
+   grep -Fqi "$AUTHOR_HANDLE" "$CLEAN" ||
    grep -Fqi "$YONG_HANDLE" "$CLEAN" ||
    grep -Fqi "$ARGOS_NAME" "$CLEAN"; then
     die "脚本清理不完整，已中止。"
@@ -97,7 +102,7 @@ fi
 
 bash -n "$CLEAN" || die "证书脚本语法检查失败，已中止。"
 
-echo "[+] 运行 acme-yg（已清理脚本中的作者标识）..."
+echo "[+] 运行证书申请脚本（已清理脚本中的作者标识）..."
 ( cd "$TMP" && bash "$CLEAN" ) || echo "[!] 证书脚本返回非零，继续检查证书文件。"
 
 [ -s "$ACME_DIR/fullchain.pem" ] && [ -s "$ACME_DIR/privkey.pem" ] || \
