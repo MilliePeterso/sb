@@ -9,7 +9,7 @@
 # ==========================================================
 set -eu
 
-SCRIPT_VERSION="2026.12.19.1"
+SCRIPT_VERSION="2026.12.19.2"
 BASE="${SB_BASE:-/etc/sing-box}"
 ACME_DIR="${ACME_YG_DIR:-$BASE/acme-yg}"
 ACME_URL="${ACME_YG_URL:-https://raw.githubusercontent.com/yonggekkk/acme-yg/main/acme.sh}"

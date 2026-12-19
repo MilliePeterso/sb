@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.19.1"
+SCRIPT_VERSION="2026.12.19.2"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1088,6 +1088,29 @@ cert_use_selfsigned() {
     echo "[+] 已切回脚本自签证书（SNI $CERT_SNI）。"
 }
 
+# 下载并运行仓库里的 acme.sh（acme-yg 包装器），再把申请结果接入当前节点。
+# SB_CERT_FROM_MENU=1 让包装器只负责申请，应用证书在当前进程内完成。
+apply_real_cert_acme() {
+    echo "下载证书申请脚本..."
+    CERT_TOOL="/tmp/sb-acme.sh"
+
+    if ! curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" \
+        "https://api.github.com/repos/${DEPLOY_REPO}/contents/acme.sh" -o "$CERT_TOOL"; then
+        echo "下载失败，请检查网络。"
+        return 1
+    fi
+
+    SB_CERT_FROM_MENU=1 sh "$CERT_TOOL"
+    rm -f "$CERT_TOOL"
+
+    if [ -s "$ACME_YG_DIR/fullchain.pem" ] && [ -s "$ACME_YG_DIR/privkey.pem" ]; then
+        set_cert_dir "$ACME_YG_DIR"
+    else
+        echo "未生成证书文件：$ACME_YG_DIR"
+        return 1
+    fi
+}
+
 cert_menu() {
 
     load_cert_source
@@ -1115,19 +1138,7 @@ cert_menu() {
     case "$C" in
 
         1)
-            echo "下载证书申请脚本..."
-            CERT_TOOL="/tmp/sb-acme.sh"
-
-            if curl -fsSL --max-time 20 -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/${DEPLOY_REPO}/contents/acme.sh" -o "$CERT_TOOL"; then
-                SB_CERT_FROM_MENU=1 sh "$CERT_TOOL"
-                rm -f "$CERT_TOOL"
-
-                if [ -s "$ACME_YG_DIR/fullchain.pem" ] && [ -s "$ACME_YG_DIR/privkey.pem" ]; then
-                    set_cert_dir "$ACME_YG_DIR"
-                fi
-            else
-                echo "下载失败，请检查网络。"
-            fi
+            apply_real_cert_acme
             ;;
 
         2)
@@ -1162,6 +1173,7 @@ select_cert_source() {
     echo "  【证书来源】"
     printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 脚本自签证书（默认，100 年，域名可自定义，客户端跳过验证或固定 PEM）"
     printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用已有证书目录（递归查找 fullchain.pem + privkey.pem）"
+    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 申请真实证书（acme-yg，80 端口 / DNS API 验证）"
     echo
     printf "  请输入选项 [1]："
     read C
@@ -1173,6 +1185,12 @@ select_cert_source() {
 
             if [ -n "$DIR" ]; then
                 set_cert_dir "$DIR" || echo "已保持脚本自签证书。"
+            fi
+            ;;
+        3)
+            if ! apply_real_cert_acme; then
+                echo "真实证书申请未完成，继续使用脚本自签证书。"
+                ask_cert_domain
             fi
             ;;
         *)
