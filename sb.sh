@@ -31,7 +31,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.19.5"
+SCRIPT_VERSION="2026.12.19.6"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -975,7 +975,7 @@ cert_using_external() {
     [ "${CERT_EXTERNAL:-0}" = "1" ]
 }
 
-# 把当前证书路径/SNI 同步到已有节点
+# 把当前证书路径/SNI 同步到已有节点（REALITY 同步 SNI、握手目标与 XHTTP host）
 apply_cert_paths() {
 
     CHANGED=""
@@ -984,17 +984,25 @@ apply_cert_paths() {
 
         [ -f "$F" ] || continue
 
-        # REALITY 节点不使用证书文件
-        jq -e '.tls != null and (.tls.reality.enabled != true)' "$F" >/dev/null 2>&1 || continue
+        jq -e '.tls != null' "$F" >/dev/null 2>&1 || continue
 
         TMPF="$F.cert.tmp"
 
         if jq --arg crt "$CERT_CRT" \
               --arg key "$CERT_KEY" \
               --arg sni "$CERT_SNI" \
-              '.tls.certificate_path = $crt
-               | .tls.key_path = $key
-               | .tls.server_name = $sni' \
+              'if .tls.reality.enabled == true then
+                 .tls.server_name = $sni
+                 | .tls.reality.handshake.server = $sni
+                 | if (.transport | type) == "object"
+                   then .transport.host = $sni
+                   else .
+                   end
+               else
+                 .tls.certificate_path = $crt
+                 | .tls.key_path = $key
+                 | .tls.server_name = $sni
+               end' \
               "$F" > "$TMPF" 2>/dev/null; then
             mv "$TMPF" "$F"
             CHANGED=1
@@ -1006,7 +1014,13 @@ apply_cert_paths() {
 
     [ -n "$CHANGED" ] || return 0
 
-    echo "[+] 已刷新现有节点的证书路径。"
+    for INF in "$BASE/info"/*; do
+        [ -f "$INF" ] || continue
+        grep -q '^SNI=' "$INF" 2>/dev/null || continue
+        sed -i "s|^SNI=.*|SNI=$CERT_SNI|" "$INF"
+    done
+
+    echo "[+] 已刷新现有节点的证书路径、SNI 和订阅配置。"
 
     if rebuild_config; then
         start_service >/dev/null 2>&1 || true
@@ -1369,13 +1383,13 @@ add_xhttp() {
     UUID="$(generate_uuid)"; [ -n "$UUID" ] || { echo "UUID 生成失败。"; return 1; }
     generate_reality || return 1
 
-    SNI="www.analog.com"
+    SNI="$CERT_SNI"
     PORT="${1:-40443}"
     # 随机路径，避免固定特征；同一节点的客户端必须使用相同路径
     XHTTP_PATH="/$(generate_uuid | tr -d '-' | cut -c1-12)"
 
     echo
-    printf "SNI [www.analog.com]: "
+    printf "SNI [%s]: " "$CERT_SNI"
     read X
 
     [ -n "$X" ] && SNI="$X"

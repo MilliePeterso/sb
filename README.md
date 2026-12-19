@@ -1,6 +1,6 @@
 # sing-box 四协议部署：XHTTP / Snell v6 / AnyTLS / Hysteria2
 
-当前脚本版本：`2026.12.19.5`（`sb.sh` / `acme.sh`）
+当前脚本版本：`2026.12.19.6`（`sb.sh` / `acme.sh`）
 
 | 文件 | 用途 |
 | --- | --- |
@@ -209,8 +209,8 @@ sing-box run -c client.json
 - Hysteria2 客户端必须同时填写 `obfs: salamander` 和对应 `obfs-password`
 - Hysteria2 默认不写带宽（留空），由 BBR 自动探测吞吐，能跑多少用多少；只有上下行都填写带宽时才会限速并同步到 Clash 配置
 - XHTTP 的 `x_padding_*` 是客户端和服务端必须完全一致的参数
-- 默认伪装域统一为 `www.analog.com`：用于 XHTTP Reality 的 SNI / 握手目标，以及 AnyTLS、Hysteria2 自签证书的 SNI；可替换成其他支持 TLS 1.3 的目标域名
-- 已安装节点不会自动修改 SNI，需新建或重置节点后生效
+- 默认伪装域统一为 `www.analog.com`：用于 XHTTP Reality 的 SNI / 握手目标，以及 AnyTLS、Hysteria2 自签证书的 SNI；可在面板 `[5] 证书管理` 修改证书域名 / SNI（Reality 握手域名需支持 TLS 1.3）
+- 修改后，现有节点配置中的证书路径、SNI、XHTTP host 和订阅内容会自动同步；客户端更新订阅即可使用新参数，无需新建或重置节点
 
 ## 订阅导入失败排查
 
