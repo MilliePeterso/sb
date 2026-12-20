@@ -9,14 +9,15 @@
 #   Ubuntu
 #
 # Protocol:
-#   VLESS + XHTTP + REALITY（XHTTP 填充混淆）
+#   Vless-tcp-reality-enc（VLESS + TCP + REALITY + VLESS Encryption）
+#   Vless-xhttp-reality-enc（VLESS + XHTTP + REALITY + VLESS Encryption）
 #   Snell v6（流量塑形混淆）
 #   AnyTLS（TLS + 填充方案）
 #   Hysteria2（TLS + Salamander QUIC 混淆）
 #
 # Features:
 #   - Auto detect architecture
-#   - 使用支持 XHTTP 的 sing-box-extended-lite 内核（含 Snell v6）
+#   - 使用支持 XHTTP / VLESS Encryption 的 sing-box-extended-lite 内核（含 Snell v6）
 #   - UUID / Reality KeyPair / ShortID
 #   - 100-year self-signed certificate (domain / IP configurable)
 #   - 支持指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）
@@ -24,14 +25,14 @@
 #   - Default dual DNS 1.1.1.1 + 8.8.8.8
 #   - Interactive configuration
 #   - Multi-config management
-#   - XHTTP / AnyTLS / Hysteria2 links + Snell 客户端配置
+#   - Vless-tcp-reality-enc / Vless-xhttp-reality-enc / AnyTLS / Hysteria2 links + Snell 客户端配置
 #   - systemd / crontab（Alpine）
 #   - sb management panel
 # ==========================================================
 
 set -u
 
-SCRIPT_VERSION="2026.12.19.8"
+SCRIPT_VERSION="2026.12.20.1"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -635,8 +636,8 @@ select_kernel_flavor() {
 
     ui_title "内核准备"
     printf '%b\n' "  将安装: ${C_CYAN}sing-box-extended-lite${C_RESET}"
-    printf '%b\n' "  支持: VLESS + XHTTP + REALITY / Snell v6"
-    printf '%b\n' "  说明: 官方 sing-box 不支持 XHTTP，因此不提供官方内核选项"
+    printf '%b\n' "  支持: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6"
+    printf '%b\n' "  说明: 官方 sing-box 不支持 XHTTP / VLESS Encryption，因此不提供官方内核选项"
     echo
     SB_KERNEL="extended"
 }
@@ -1273,6 +1274,60 @@ EOF
 # DNS
 # ==========================================================
 
+ensure_vless_encryption_for_tag() {
+    _VE_TAG="$1"
+    _VE_FILE="$BASE/inbounds/$_VE_TAG.json"
+    [ -f "$_VE_FILE" ] || return 0
+    command_exists jq || return 0
+
+    _VE_INFO="$BASE/info/$_VE_TAG"
+    [ -f "$_VE_INFO" ] || return 0
+    jq -e '.type == "vless"' "$_VE_FILE" >/dev/null 2>&1 || return 0
+
+    _VE_DEC="$(jq -r '.decryption // empty' "$_VE_FILE" 2>/dev/null)"
+    if [ -n "$_VE_DEC" ] && [ "$_VE_DEC" != "none" ]; then
+        return 0
+    fi
+
+    # 不在迁移时额外拉起 sing-box check，避免 64MB 机器上出现两个内核进程；
+    # VLESS Encryption 从扩展内核 1.14 起可用，版本读不到时保持原配置。
+    _VE_KVER="$(sed -n '1p' "$BASE/sing-box-version" 2>/dev/null)"
+    _VE_KVER="${_VE_KVER#v}"
+    if [ -z "$_VE_KVER" ] ||
+       ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
+        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [6] 更新内核。"
+        return 1
+    fi
+
+    generate_vless_encryption || return 1
+
+    _VE_TMP="$BASE/.vless-enc.$_VE_TAG.$$.json"
+
+    if jq --arg dec "$VLESS_DECRYPTION" '.decryption = $dec' "$_VE_FILE" > "$_VE_TMP" 2>/dev/null; then
+
+        mv -f "$_VE_TMP" "$_VE_FILE"
+        chmod 600 "$_VE_FILE" 2>/dev/null || true
+
+        _VE_INFO_TMP="$_VE_INFO.$$.tmp"
+        if awk '!/^VLESS_DECRYPTION=/ && !/^VLESS_ENCRYPTION=/' "$_VE_INFO" > "$_VE_INFO_TMP" 2>/dev/null; then
+            printf 'VLESS_DECRYPTION=%s\n' "$VLESS_DECRYPTION" >> "$_VE_INFO_TMP"
+            printf 'VLESS_ENCRYPTION=%s\n' "$VLESS_ENCRYPTION" >> "$_VE_INFO_TMP"
+            mv -f "$_VE_INFO_TMP" "$_VE_INFO"
+            chmod 600 "$_VE_INFO" 2>/dev/null || true
+        else
+            rm -f "$_VE_INFO_TMP"
+        fi
+
+        rm -f "$_VE_TMP"
+        echo "[+] 已为 $_VE_TAG 节点启用 VLESS Encryption。"
+        return 0
+    fi
+
+    rm -f "$_VE_TMP"
+    echo "[!] $_VE_TAG 配置写入 VLESS Encryption 字段失败，已保留原配置。"
+    return 1
+}
+
 apply_protocol_defaults() {
     _F="$BASE/inbounds/anytls.json"
     if [ -f "$_F" ] && command_exists jq; then
@@ -1283,6 +1338,10 @@ apply_protocol_defaults() {
             rm -f "$_F.opt"
         fi
     fi
+
+    ensure_vless_encryption_for_tag xhttp
+    ensure_vless_encryption_for_tag vless-tcp-reality-enc
+    return 0
 }
 
 ensure_default_dns() {
@@ -1366,8 +1425,42 @@ generate_reality() {
     }
 }
 
+generate_vless_encryption() {
+
+    VLESS_PRIVATE_KEY=""
+    VLESS_PUBLIC_KEY=""
+
+    TRY=0
+
+    while [ -z "$VLESS_PRIVATE_KEY" ] && [ "$TRY" -lt 3 ]; do
+        TRY=$((TRY+1))
+        VLESS_PAIR="$("$BIN" generate reality-keypair 2>/dev/null)"
+        VLESS_PRIVATE_KEY="$(
+            printf '%s\n' "$VLESS_PAIR" |
+            sed -n 's/^PrivateKey: //p'
+        )"
+        VLESS_PUBLIC_KEY="$(
+            printf '%s\n' "$VLESS_PAIR" |
+            sed -n 's/^PublicKey: //p'
+        )"
+        [ -n "$VLESS_PRIVATE_KEY" ] && [ -n "$VLESS_PUBLIC_KEY" ] || {
+            VLESS_PRIVATE_KEY=""
+            VLESS_PUBLIC_KEY=""
+            sleep 1
+        }
+    done
+
+    [ -n "$VLESS_PRIVATE_KEY" ] && [ -n "$VLESS_PUBLIC_KEY" ] || {
+        echo "VLESS Encryption 密钥生成失败。"
+        return 1
+    }
+
+    VLESS_DECRYPTION="mlkem768x25519plus.native.600s.$VLESS_PRIVATE_KEY"
+    VLESS_ENCRYPTION="mlkem768x25519plus.native.0rtt.$VLESS_PUBLIC_KEY"
+}
+
 # ==========================================================
-# VLESS + XHTTP + REALITY
+# Vless-xhttp-reality-enc（VLESS + XHTTP + REALITY + VLESS Encryption）
 # ==========================================================
 
 add_xhttp() {
@@ -1382,6 +1475,7 @@ add_xhttp() {
 
     UUID="$(generate_uuid)"; [ -n "$UUID" ] || { echo "UUID 生成失败。"; return 1; }
     generate_reality || return 1
+    generate_vless_encryption || return 1
 
     SNI="$CERT_SNI"
     PORT="${1:-40443}"
@@ -1406,6 +1500,7 @@ add_xhttp() {
       "uuid": "$UUID"
     }
   ],
+  "decryption": "$VLESS_DECRYPTION",
   "tls": {
     "enabled": true,
     "server_name": "$SNI",
@@ -1447,11 +1542,89 @@ EOF
         "SNI=$SNI" \
         "PORT=$PORT" \
         "PATH=$XHTTP_PATH" \
-        "MODE=auto"
+        "MODE=auto" \
+        "VLESS_DECRYPTION=$VLESS_DECRYPTION" \
+        "VLESS_ENCRYPTION=$VLESS_ENCRYPTION"
 
     append_order "$(basename "$FILE")"
 
-    echo "VLESS + XHTTP + REALITY 已添加。"
+    echo "Vless-xhttp-reality-enc 已添加。"
+}
+
+# ==========================================================
+# Vless-tcp-reality-enc（VLESS + TCP + REALITY + VLESS Encryption）
+# ==========================================================
+
+add_vless_tcp() {
+
+    TAG="vless-tcp-reality-enc"
+    FILE="$INBOUND_DIR/${TAG}.json"
+
+    if [ -f "$FILE" ]; then
+        echo "该配置已经存在。"
+        return
+    fi
+
+    UUID="$(generate_uuid)"; [ -n "$UUID" ] || { echo "UUID 生成失败。"; return 1; }
+    generate_reality || return 1
+    generate_vless_encryption || return 1
+
+    SNI="$CERT_SNI"
+    PORT="${1:-40447}"
+
+    echo
+    printf "SNI [%s]: " "$CERT_SNI"
+    read X
+
+    [ -n "$X" ] && SNI="$X"
+
+    cat > "$FILE" <<EOF
+{
+  "type": "vless",
+  "tag": "$TAG",
+  "listen": "::",
+  "listen_port": $PORT,
+  "users": [
+    {
+      "name": "user1",
+      "uuid": "$UUID"
+    }
+  ],
+  "decryption": "$VLESS_DECRYPTION",
+  "tls": {
+    "enabled": true,
+    "server_name": "$SNI",
+    "alpn": [
+      "h2"
+    ],
+    "min_version": "1.3",
+    "reality": {
+      "enabled": true,
+      "handshake": {
+        "server": "$SNI",
+        "server_port": 443
+      },
+      "private_key": "$PRIVATE_KEY",
+      "short_id": [
+        "$SHORT_ID"
+      ]
+    }
+  }
+}
+EOF
+
+    save_info "$TAG" \
+        "UUID=$UUID" \
+        "PUBLIC_KEY=$PUBLIC_KEY" \
+        "SHORT_ID=$SHORT_ID" \
+        "SNI=$SNI" \
+        "PORT=$PORT" \
+        "VLESS_DECRYPTION=$VLESS_DECRYPTION" \
+        "VLESS_ENCRYPTION=$VLESS_ENCRYPTION"
+
+    append_order "$(basename "$FILE")"
+
+    echo "Vless-tcp-reality-enc 已添加。"
 }
 
 # ==========================================================
@@ -2014,15 +2187,15 @@ dns:
 proxies:
 YAMLEOF
 
-# 故障切换顺序固定为 xhttp → snell → anytls → hysteria2
+# 故障切换顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2
 INBOUND_FILES=""
-for _ORDER_TAG in xhttp snell anytls hysteria2; do
+for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
     [ -f "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
 done
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
     case "$F" in
-        "$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json") continue ;;
+        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json") continue ;;
     esac
     INBOUND_FILES="$INBOUND_FILES $F"
 done
@@ -2035,7 +2208,8 @@ for F in $INBOUND_FILES; do
     PORT="$(jq -r '.listen_port' "$F")"
 
     case "$TAG" in
-        xhttp) NAME="xhttp" ;;
+        xhttp) NAME="Vless-xhttp-reality-enc" ;;
+        vless-tcp-reality-enc) NAME="Vless-tcp-reality-enc" ;;
         snell) NAME="snell" ;;
         anytls) NAME="anytls" ;;
         hysteria2) NAME="hysteria2" ;;
@@ -2045,13 +2219,20 @@ for F in $INBOUND_FILES; do
 
     case "$TYPE" in
         vless)
-            if [ "$(jq -r '.transport.type // empty' "$F")" = "xhttp" ]; then
-                [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
+            VLESS_ENC=""
+            if [ -f "$BASE/info/$TAG" ]; then
+                VLESS_ENC="$(sed -n 's/^VLESS_ENCRYPTION=//p' "$BASE/info/$TAG" | head -n 1)"
+            fi
+            [ -n "$VLESS_ENC" ] || VLESS_ENC="none"
 
-                UUID="$(jq -r '.users[0].uuid' "$F")"
-                SNI="$(jq -r '.tls.server_name' "$F")"
-                PBK="$(sed -n 's/^PUBLIC_KEY=//p' "$BASE/info/$TAG" 2>/dev/null)"
-                SID="$(jq -r '.tls.reality.short_id[0]' "$F")"
+            [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
+
+            UUID="$(jq -r '.users[0].uuid' "$F")"
+            SNI="$(jq -r '.tls.server_name' "$F")"
+            PBK="$(sed -n 's/^PUBLIC_KEY=//p' "$BASE/info/$TAG" 2>/dev/null)"
+            SID="$(jq -r '.tls.reality.short_id[0]' "$F")"
+
+            if [ "$(jq -r '.transport.type // empty' "$F")" = "xhttp" ]; then
                 XHTTP_PATH="$(jq -r '.transport.path // "/xhttp"' "$F")"
                 XHTTP_MODE="stream-one"
                 PAD_BYTES="$(jq -r '.transport.x_padding_bytes // "100-1000"' "$F")"
@@ -2077,6 +2258,7 @@ for F in $INBOUND_FILES; do
       public-key: "$PBK"
       short-id: "$SID"
       support-x25519mlkem768: true
+    encryption: "$VLESS_ENC"
     xhttp-opts:
       path: "$XHTTP_PATH"
       host: "$SNI"
@@ -2088,8 +2270,27 @@ for F in $INBOUND_FILES; do
       x-padding-placement: "$PAD_PLACEMENT"
       x-padding-method: "$PAD_METHOD"
 EOF
-                printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
+            else
+                cat >> "$YAML_TMP" <<EOF
+  - name: "$REMARK"
+    type: vless
+    server: "$IP"
+    port: $PORT
+    uuid: "$UUID"
+    udp: true
+    tls: true
+    network: tcp
+    servername: "$SNI"
+    alpn: [h2]
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: "$PBK"
+      short-id: "$SID"
+      support-x25519mlkem768: true
+    encryption: "$VLESS_ENC"
+EOF
             fi
+            printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
             ;;
 
         snell)
@@ -2182,9 +2383,14 @@ if [ -s "$LINK_TMP" ]; then
 fi
 
 # 影音社交优先使用 Hysteria2
-for _G in hysteria2 xhttp snell anytls; do
+for _G in hysteria2 vless-tcp-reality-enc xhttp snell anytls; do
     [ -f "$BASE/inbounds/$_G.json" ] || continue
-    printf '      - "%s-%s"\n' "$COUNTRY" "$_G" >> "$VIDEO_GROUP_TMP"
+    case "$_G" in
+        vless-tcp-reality-enc) _GN="Vless-tcp-reality-enc" ;;
+        xhttp) _GN="Vless-xhttp-reality-enc" ;;
+        *) _GN="$_G" ;;
+    esac
+    printf '      - "%s-%s"\n' "$COUNTRY" "$_GN" >> "$VIDEO_GROUP_TMP"
 done
 
 if [ -s "$GROUP_TMP" ]; then
@@ -2367,7 +2573,7 @@ show_subscription_info() {
     sed -n 's|^PORT=|订阅端口：|p' "$SUB_INFO"
     _P="$(sed -n 's/^PORT=//p' "$SUB_INFO" 2>/dev/null)"
     [ -n "$_P" ] && printf '  提示：外部导入需在防火墙/NAT 放行 TCP %s\n' "$_P"
-    printf '  客户端：Clash/Mihomo 内核需 >= 1.19.34（Snell v6）；v2rayN 需支持 XHTTP 与 AnyTLS\n'
+    printf '  客户端：Clash/Mihomo 需 >= 1.19.34（Snell v6 / XHTTP / VLESS Encryption）；v2rayN 需使用 Xray-core 25.9.5+\n'
 }
 
 # ==========================================================
@@ -2518,19 +2724,20 @@ run_selection() {
     RAW="$(printf '%s' "$SELECTION" | sed 's/，/,/g' | tr ',' ' ')"
     WANT_ALL=0
     for ITEM in $RAW; do
-        [ "$ITEM" = "5" ] && WANT_ALL=1
+        [ "$ITEM" = "6" ] && WANT_ALL=1
     done
-    [ "$WANT_ALL" = "1" ] && RAW="1 2 3 4"
+    [ "$WANT_ALL" = "1" ] && RAW="1 2 3 4 5"
 
     ITEMS=""
     for ITEM in $RAW; do
         [ -n "$ITEM" ] || continue
 
         case "$ITEM" in
-            1) F="$INBOUND_DIR/xhttp.json"; N="XHTTP" ;;
+            1) F="$INBOUND_DIR/xhttp.json"; N="Vless-xhttp-reality-enc" ;;
             2) F="$INBOUND_DIR/snell.json"; N="Snell v6" ;;
             3) F="$INBOUND_DIR/anytls.json"; N="AnyTLS" ;;
             4) F="$INBOUND_DIR/hysteria2.json"; N="Hysteria2" ;;
+            5) F="$INBOUND_DIR/vless-tcp-reality-enc.json"; N="Vless-tcp-reality-enc" ;;
             *) echo "无效选项：$ITEM（已跳过）"; continue ;;
         esac
 
@@ -2626,6 +2833,7 @@ run_selection() {
             2) add_snell "$P" ;;
             3) add_anytls "$P" ;;
             4) add_hysteria2 "$P" ;;
+            5) add_vless_tcp "$P" ;;
         esac
         P=$((P + 1))
     done
@@ -2641,28 +2849,30 @@ add_config_menu() {
 
     ui_title "添加配置"
 
+    apply_protocol_defaults
+
     NODE_COUNT=0
     for _F in "$INBOUND_DIR"/*.json; do
         [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
     done
 
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}  |  当前节点: ${NODE_COUNT}"
-    printf '%b\n' "  协议: ${C_CYAN}XHTTP / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
+    printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
 
     _NEED=0
-    for _T in xhttp snell anytls hysteria2; do
+    for _T in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
         [ -f "$INBOUND_DIR/$_T.json" ] || _NEED=1
     done
     if [ "$_NEED" = "0" ]; then
-        echo "  四个协议均已存在，无需添加。"
+        echo "  五个协议均已存在，无需添加。"
         return 0
     fi
 
-    echo "  将添加全部四个协议（已存在的自动跳过）。"
+    echo "  将添加全部五个协议（已存在的自动跳过）。"
     echo
 
-    run_selection 5 || return 1
+    run_selection 6 || return 1
 
     if rebuild_config; then
         start_service
@@ -2864,7 +3074,8 @@ generate_links() {
         PORT="$(jq -r '.listen_port' "$FILE")"
 
         case "$TAG" in
-            xhttp) NAME="xhttp" ;;
+            xhttp) NAME="Vless-xhttp-reality-enc" ;;
+            vless-tcp-reality-enc) NAME="Vless-tcp-reality-enc" ;;
             snell) NAME="snell" ;;
             anytls) NAME="anytls" ;;
             hysteria2) NAME="hysteria2" ;;
@@ -2893,6 +3104,9 @@ generate_links() {
                 else
                     PBK=""
                 fi
+                VLESS_ENC=""
+                [ -f "$INFOFILE" ] && VLESS_ENC="$(sed -n 's/^VLESS_ENCRYPTION=//p' "$INFOFILE" | head -n 1)"
+                [ -n "$VLESS_ENC" ] || VLESS_ENC="none"
 
                 if [ "$TYPE" = "vless" ] && [ "$(jq -r '.transport.type // empty' "$FILE")" = "xhttp" ]; then
 
@@ -2912,11 +3126,11 @@ generate_links() {
                         }')"
                     EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | jq -sRr @uri)"
 
-                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}"
+                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}"
 
                 else
 
-                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}"
+                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none&alpn=h2#${REMARK}"
                 fi
 
                 echo "$LINK" > "$LINK_DIR/$TAG.txt"
@@ -3813,7 +4027,7 @@ show_links() {
         sed -n 's|^PORT=|订阅端口：|p' "$BASE/subscription.info"
         _P="$(sed -n 's/^PORT=//p' "$BASE/subscription.info" 2>/dev/null)"
         [ -n "$_P" ] && printf '  提示：外部导入需在防火墙/NAT 放行 TCP %s\n' "$_P"
-        printf '  客户端：Clash/Mihomo 内核需 >= 1.19.34（Snell v6）；v2rayN 需支持 XHTTP 与 AnyTLS\n'
+        printf '  客户端：Clash/Mihomo 需 >= 1.19.34（Snell v6 / XHTTP / VLESS Encryption）；v2rayN 需使用 Xray-core 25.9.5+\n'
     fi
 
     if [ "$CERT_INSECURE" = "0" ]; then
@@ -4372,7 +4586,8 @@ for FILE in "$BASE/inbounds"/*.json; do
     PORT="$(jq -r '.listen_port' "$FILE")"
 
     case "$TAG" in
-        xhttp) NAME="xhttp" ;;
+        xhttp) NAME="Vless-xhttp-reality-enc" ;;
+        vless-tcp-reality-enc) NAME="Vless-tcp-reality-enc" ;;
         snell) NAME="snell" ;;
         anytls) NAME="anytls" ;;
         hysteria2) NAME="hysteria2" ;;
@@ -4401,6 +4616,9 @@ for FILE in "$BASE/inbounds"/*.json; do
             if [ -f "$INFOFILE" ]; then
                 PBK="$(sed -n 's/^PUBLIC_KEY=//p' "$INFOFILE")"
             fi
+            VLESS_ENC=""
+            [ -f "$INFOFILE" ] && VLESS_ENC="$(sed -n 's/^VLESS_ENCRYPTION=//p' "$INFOFILE" | head -n 1)"
+            [ -n "$VLESS_ENC" ] || VLESS_ENC="none"
 
             if [ "$(jq -r '.transport.type // empty' "$FILE")" = "xhttp" ]; then
 
@@ -4419,13 +4637,13 @@ for FILE in "$BASE/inbounds"/*.json; do
                 EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | jq -sRr @uri)"
 
                 printf '%s\n' \
-                    "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}" \
+                    "vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
 
             else
 
                 printf '%s\n' \
-                    "vless://${UUID}@${HOST}:${PORT}?encryption=none&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}" \
+                    "vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none&alpn=h2#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
             fi
         fi
@@ -4592,8 +4810,8 @@ initial_setup() {
     clear 2>/dev/null || true
     ui_title "sing-box 一键部署"
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
-    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}（支持 XHTTP / Snell v6）"
-    printf '%b\n' "  协议: XHTTP / Snell v6 / AnyTLS / Hysteria2"
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}（支持 XHTTP / VLESS Encryption / Snell v6）"
+    printf '%b\n' "  协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
     printf '\n'
 
@@ -4611,7 +4829,7 @@ initial_setup() {
     install_manager
 
     ui_title "节点备注设置"
-    echo "备注格式：出口国家简称-协议名，如 DE-xhttp、US-snell、SG-hysteria2"
+    echo "备注格式：出口国家简称-协议名，如 DE-Vless-tcp-reality-enc、US-Vless-xhttp-reality-enc、SG-hysteria2"
     echo
 
     detect_country
@@ -4655,12 +4873,12 @@ initial_setup() {
 
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
     printf '%b\n' "  证书: ${C_CYAN}${CERT_SNI}${C_RESET}  |  回国流量屏蔽: ${BLOCK_UI}"
-    printf '%b\n' "  协议: ${C_CYAN}XHTTP / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
+    printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
-    echo "  正在安装全部四个协议..."
+    echo "  正在安装全部五个协议..."
     echo
 
-    run_selection 5 || exit 1
+    run_selection 6 || exit 1
 
     if ! ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
         echo

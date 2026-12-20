@@ -1,12 +1,12 @@
-# sing-box 四协议部署：XHTTP / Snell v6 / AnyTLS / Hysteria2
+# sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-当前脚本版本：`2026.12.19.8`（`sb.sh` / `acme.sh`）
+当前 `sb.sh` 版本：`2026.12.20.1`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
 | `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书） |
 | `acme.sh` | 可选的真实证书工具 |
-| `server.json` | 手动部署示例：服务端完整配置，四个入站同时启用 |
+| `server.json` | 手动部署示例：服务端完整配置，五个入站同时启用 |
 | `client.json` | 手动部署示例：sing-box 客户端配置（不参与订阅输出） |
 | `README.md` | 本说明 |
 
@@ -24,7 +24,7 @@ wget -qO /tmp/sb.sh https://github.com/MilliePeterso/sb/raw/main/sb.sh && sh /tm
 curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh -o /tmp/sb.sh && sh /tmp/sb.sh
 ```
 
-> 脚本体积约 130 KiB，请先下载到 `/tmp/sb.sh` 再执行；交互输入不会被下载过程占用。
+> 脚本体积约 140 KiB，请先下载到 `/tmp/sb.sh` 再执行；交互输入不会被下载过程占用。
 
 部署完成后管理命令：
 
@@ -32,7 +32,7 @@ curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh -o /tmp/sb.sh && s
 sb
 ```
 
-脚本会创建 `sb` 命令，自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 XHTTP、Snell v6、AnyTLS、Hysteria2。
+脚本会创建 `sb` 命令，自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2。
 
 ## 管理面板
 
@@ -40,24 +40,24 @@ sb
 
 `[3] 服务状态` 全部以中文显示：运行模式、sing-box 主服务与订阅服务的运行状态、开机自启和进程号；不输出英文状态原文。
 
-首次运行安装脚本时也会显示同样风格的部署标题，并依次引导内核、证书来源（脚本自签 / 已有证书目录 / 上游脚本申请真实证书）、回国流量屏蔽，随后直接安装全部四个协议。
+首次运行安装脚本时也会显示同样风格的部署标题，并依次引导内核、证书来源（脚本自签 / 已有证书目录 / 上游脚本申请真实证书）、回国流量屏蔽，随后直接安装全部五个协议。
 
 `[7] 更新脚本` 只更新脚本和配套组件；面板顶部的 `sing-box 内核` 和 `脚本版本` 分别对应内核与脚本，`[7]` 不改变内核版本；内核更新只在 `[6] 更新内核` 中进行。
 
 ## 端口与订阅
 
-安装时自动添加全部四个协议（无需逐个选择）；仍需确认证书来源（可直接选证书申请）、起始端口、Hysteria2 带宽（默认留空不限速）和回国流量屏蔽等选项，端口默认使用 40443、40444、40445、40446。管理面板 `[1] 添加配置` 会自动补齐缺失协议。
+安装时自动添加全部五个协议（无需逐个选择）；仍需确认证书来源（可直接选证书申请）、起始端口、Hysteria2 带宽（默认留空不限速）和回国流量屏蔽等选项，端口默认使用 40443、40444、40445、40446、40447。管理面板 `[1] 添加配置` 会自动补齐缺失协议（包括 Vless-tcp-reality-enc）；升级旧安装时也会为已有 xhttp 节点补上 VLESS Encryption（需要扩展内核 1.14 及以上）。
 
 本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `[2] 分享链接 / 订阅` 会显示完整 URL：
 
-- `Clash/Mihomo本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：包含全部四个协议（含 Snell v6）
-- Clash 代理组为 `🛡️故障切换`，类型 `fallback`；顺序固定为 xhttp → Snell v6 → AnyTLS → Hysteria2，只在当前节点健康检查失败时切换到下一个可用节点，不按延迟切换
-- 新增 `🖥️影音社交` 分组，类型 `fallback`，顺序为 Hysteria2 → xhttp → Snell v6 → AnyTLS；Instagram、Telegram、TikTok、YouTube、Twitter 的 GEOSITE 规则命中该组
+- `Clash/Mihomo本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/clash.yaml`：包含全部五个协议（含 Snell v6）
+- Clash 代理组为 `🛡️故障切换`，类型 `fallback`；顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2，只在当前节点健康检查失败时切换到下一个可用节点，不按延迟切换
+- `🖥️影音社交` 分组，类型 `fallback`，顺序为 Hysteria2 → Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS；Instagram、Telegram、TikTok、YouTube、Twitter 的 GEOSITE 规则命中该组
 - 规则顺序：`GEOSITE,private,DIRECT` → `GEOIP,LAN,DIRECT,no-resolve` → `GEOSITE,category-ads-all,REJECT` → `RULE-SET,anti-AD,REJECT` → 五个影音社交 GEOSITE → `GEOSITE,CN,DIRECT` → `GEOIP,CN,DIRECT,no-resolve` → `MATCH,🛡️故障切换`
 - Clash 订阅内置 fake-ip DNS：`default-nameserver` 为 `223.5.5.5` / `119.29.29.29`；`geosite:cn,private` 走阿里 / 腾讯 DoH，其他域名走 `1.1.1.1` / `8.8.8.8`；代理节点域名使用国内 DoH
 - 内置 Anti-AD 广告规则集（`rule-providers.anti-AD`，Mihomo `.mrs` 格式，域名规则），命中后 `REJECT`；保留 `🛡️故障切换` 和 `🖥️影音社交` 两个分组
 - 使用 GEOSITE / GEOIP 规则和 DNS 策略需要客户端加载 GeoIP / GeoSite 数据库，Mihomo 会自动下载
-- `v2ray本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/v2ray`：Base64 订阅，包含 XHTTP / AnyTLS / Hysteria2
+- `v2ray本地IP订阅地址：http://<服务器IP>:<订阅端口>/<token>/v2ray`：Base64 订阅，包含 Vless-tcp-reality-enc / Vless-xhttp-reality-enc / AnyTLS / Hysteria2
 
 IPv6 地址会自动加上方括号，例如 `http://[2001:db8::1]:40442/<token>/clash.yaml`；v2ray 分享链接中的节点地址也会是 `@[2001:db8::1]:端口`。
 
@@ -69,25 +69,30 @@ IPv6 地址会自动加上方括号，例如 `http://[2001:db8::1]:40442/<token>
 
 | 协议 | 默认端口 | 混淆 / 伪装 |
 | --- | --- | --- |
-| VLESS + XHTTP + REALITY | TCP 40443 | REALITY + 随机路径 + XHTTP 填充混淆 |
+| Vless-xhttp-reality-enc | TCP 40443 | REALITY + VLESS Encryption + 随机路径 + XHTTP 填充混淆 |
 | Snell v6 | TCP 40444 | `mode: default` 流量塑形 |
 | AnyTLS | TCP 40445 | TLS + AnyTLS 填充方案 |
 | Hysteria2 | UDP 40446 | TLS + Salamander 混淆 |
+| Vless-tcp-reality-enc | TCP 40447 | REALITY + VLESS Encryption；TCP 直连，`flow` 留空 |
+
+节点备注格式为 `<出口国家简称>-<协议名>`，例如 `US-Vless-tcp-reality-enc`；Clash 订阅中的分组按完整备注名排序。
 
 ## 内核要求
 
-必须使用支持 XHTTP 的 `sing-box-extended`（推荐 `sing-box-extended-lite`）。官方 sing-box 不支持 XHTTP；Snell v6 还需要 sing-box 1.14.0 及以上。
+必须使用支持 XHTTP 和 VLESS Encryption 的 `sing-box-extended`（推荐 `sing-box-extended-lite`）1.14.0 及以上。官方 sing-box 不支持 XHTTP，也不包含本脚本使用的 VLESS Encryption 字段；Snell v6 同样需要 1.14.0 及以上。
 
 ```bash
 sing-box version
 ```
 
-如果版本输出中没有 `extended`，服务器配置里的 XHTTP 入站会报 `unknown transport type: xhttp`。
+如果版本输出中没有 `extended`，服务器配置里的 XHTTP 入站会报 `unknown transport type: xhttp`，VLESS Encryption 字段也无法解析。
 
 参考：
 
 - Snell 入站：<https://singbox.ai/wiki/zh/configuration/inbound/snell/index.html>
 - sing-box-extended：<https://github.com/shtorm-7/sing-box-extended>
+- Xray VLESS Encryption 字段：<https://xtls.github.io/config/inbounds/vless.html>
+- Mihomo VLESS（`encryption` / `xhttp`）：<https://wiki.metacubex.one/config/proxies/vless/>
 
 ## 手动部署配置（可选）
 
@@ -95,12 +100,17 @@ sing-box version
 
 两个 JSON 里所有以 `CHANGE_ME_`、`YOUR_SERVER_IP` 开头的值，以及示例 UUID、路径、端口、证书路径，都要改成自己的真实值。
 
+这两个示例同样需要 `sing-box-extended` 1.14.0 及以上（支持 XHTTP 与 VLESS Encryption）。
+
 | 位置 | 需要替换 |
 | --- | --- |
-| `server.json` / `client.json` | `CHANGE_ME_REALITY_PRIVATE_KEY`（仅服务端）→ 真实私钥；`CHANGE_ME_REALITY_PUBLIC_KEY`（仅客户端）→ 对应公钥 |
-| 两处 | `00000000-0000-0000-0000-000000000001` → 新 UUID |
-| 两处 | `0123456789abcdef` → 新 ShortID（16 位十六进制） |
-| 两处 | `/7f3a9c2e5b1d` → 新的随机路径（客户端和服务端必须一致） |
+| `server.json` / `client.json` | `CHANGE_ME_REALITY_PRIVATE_KEY_XHTTP`（仅服务端）→ XHTTP 节点 REALITY 私钥；`CHANGE_ME_REALITY_PUBLIC_KEY_XHTTP`（仅客户端）→ 对应公钥 |
+| `server.json` / `client.json` | `CHANGE_ME_REALITY_PRIVATE_KEY_TCP`（仅服务端）→ TCP 节点 REALITY 私钥；`CHANGE_ME_REALITY_PUBLIC_KEY_TCP`（仅客户端）→ 对应公钥 |
+| `server.json` / `client.json` | `CHANGE_ME_VLESS_XHTTP_PRIVATE_KEY`（仅服务端）→ VLESS Encryption 私钥；`CHANGE_ME_VLESS_XHTTP_PUBLIC_KEY`（仅客户端）→ 对应公钥 |
+| `server.json` / `client.json` | `CHANGE_ME_VLESS_TCP_PRIVATE_KEY`（仅服务端）→ VLESS Encryption 私钥；`CHANGE_ME_VLESS_TCP_PUBLIC_KEY`（仅客户端）→ 对应公钥 |
+| 多处 | `00000000-0000-0000-0000-000000000001`（XHTTP）/ `00000000-0000-0000-0000-000000000002`（TCP）→ 各自的新 UUID |
+| 多处 | `0123456789abcdef`（XHTTP）/ `fedcba9876543210`（TCP）→ 新的 ShortID（16 位十六进制） |
+| 两处 | `/7f3a9c2e5b1d` → 新的随机 XHTTP 路径（客户端和服务端必须一致） |
 | 两处 | `CHANGE_ME_SNELL_V6_PSK_0123456789` → 12–255 字节的 PSK |
 | 两处 | `CHANGE_ME_ANYTLS_PASSWORD_0123456789` → AnyTLS 密码 |
 | 两处 | `CHANGE_ME_HYSTERIA2_PASSWORD_0123456789` → Hysteria2 认证密码 |
@@ -117,6 +127,11 @@ sing-box generate uuid
 # REALITY 密钥对：PrivateKey 填服务端，PublicKey 填客户端
 sing-box generate reality-keypair
 
+# VLESS Encryption 的 X25519 认证密钥对：服务端 decryption 用 PrivateKey，客户端 encryption 用 PublicKey
+sing-box generate reality-keypair
+# 服务端 decryption 写成：mlkem768x25519plus.native.600s.<PrivateKey>
+# 客户端 encryption 写成：mlkem768x25519plus.native.0rtt.<PublicKey>
+
 # ShortID：取前 16 个十六进制字符
 openssl rand -hex 8
 
@@ -127,7 +142,7 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo
 printf '/xhttp-%s\n' "$(openssl rand -hex 4)"
 ```
 
-UUID、REALITY 密钥、ShortID、XHTTP 路径、PSK 和各协议密码在服务端与客户端必须一致。
+UUID、REALITY 密钥、VLESS Encryption 密钥对、ShortID、XHTTP 路径、PSK 和各协议密码在服务端与客户端必须一致；脚本会为每个节点分别生成 REALITY 密钥、VLESS Encryption 密钥、UUID 和 ShortID。
 
 ### 证书
 
@@ -153,13 +168,14 @@ sing-box run -c server.json
 
 需要放行的端口：
 
-- TCP 40443（XHTTP）
+- TCP 40443（Vless-xhttp-reality-enc）
 - TCP 40444（Snell v6）
 - TCP 40445（AnyTLS）
 - UDP 40446（Hysteria2）
+- TCP 40447（Vless-tcp-reality-enc）
 - TCP 40442（订阅，默认值为第一个端口的前一位）
 
-NAT 小鸡要在服务商面板分别做 TCP / UDP 端口映射。XHTTP、Snell、AnyTLS 走 TCP，Hysteria2 走 UDP，订阅服务走 TCP（默认 40442）。
+NAT 小鸡要在服务商面板分别做 TCP / UDP 端口映射。Vless-xhttp-reality-enc、Vless-tcp-reality-enc、Snell v6、AnyTLS 走 TCP，Hysteria2 走 UDP，订阅服务走 TCP（默认 40442）。
 
 长期运行可用 systemd，例如：
 
@@ -188,10 +204,11 @@ sing-box run -c client.json
 ```
 
 - 本地混合代理入口：`127.0.0.1:10808`（HTTP 和 SOCKS5）
-- `selector` 默认选择 `xhttp`；可在 sing-box 客户端的出站选择中切换为 `snell`、`anytls` 或 `hysteria2`
+- `selector` 默认选择 `vless-tcp-reality-enc`（与故障切换顺序一致）；可在 sing-box 客户端的出站选择中切换为 `vless-xhttp-reality-enc`、`snell`、`anytls` 或 `hysteria2`
+- `vless-tcp-reality-enc` 和 `vless-xhttp-reality-enc` 都启用了 VLESS Encryption，客户端必须保留 `encryption` 字段并使用支持该字段的内核
 - 如果所用客户端不识别 XHTTP 填充混淆字段，请关闭服务端 `x_padding_obfs_mode`，并在客户端移除对应字段后重试
 - Snell v6 没有通用分享 URI，本配置直接使用 `snell` 出站
-- 客户端支持多出站时，四个协议可同时保留；只用一个时删除其余出站即可
+- 客户端支持多出站时，五个协议可同时保留；只用一个时删除其余出站即可
 
 ## 说明
 
@@ -199,6 +216,8 @@ sing-box run -c client.json
 - 手动 sing-box 客户端会把 `localhost`、`.local` 和私网目标直连，其余流量走 `proxy`；同时启用 `cache_file` 记住切换后的出站选择（默认在当前工作目录生成 `cache.db`）。
 - Debian/Ubuntu 未运行 systemd 时，脚本回退到 crontab 自启并直接启动服务；系统没有 cron 时当前会话仍会启动服务，重启后需要手工拉起。
 - 协议和客户端参数参考 `0xdabiaoge/singbox-lite` 优化：XHTTP 服务端 `mode=auto`、客户端 `stream-one` + `support-x25519mlkem768` 且 `flow` 留空，Snell `reuse=false`，AnyTLS 使用 `stop=2` / `100-200` padding、服务端 `h2` / `http/1.1` ALPN、空闲检查 30 秒并预热 5 条空闲会话，Hysteria2 分享链接包含 `alpn=h3` 与证书指纹、默认不写带宽等。
+- 两个 VLESS 节点都启用了 VLESS Encryption：服务端 `decryption` 为 `mlkem768x25519plus.native.600s.<X25519 私钥>`，客户端 `encryption` 为 `mlkem768x25519plus.native.0rtt.<X25519 公钥>`；它与 REALITY 的 `support-x25519mlkem768` 是不同字段。
+- 更新脚本时，旧的 xhttp 入站会自动写入 `decryption`，并把客户端 `VLESS_ENCRYPTION` 保存到 `/etc/sing-box/info/xhttp`；如果内核低于 1.14 会保留原配置并提示先在面板 `[6]` 更新内核。新的 Vless-tcp-reality-enc 通过面板 `[1] 添加配置` 补齐；客户端需要更新订阅后才会看到新节点和新的加密参数。
 - 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不提供 DNS 修改入口。
 - 更新脚本/组件时，依赖已齐全则跳过包管理器；配置校验前会暂停正在运行的 sing-box，校验后再由启动流程拉起，避免 64MB 机器同时运行两个 sing-box 进程触发 OOM。
 - 脚本更新先下载到临时文件，通过语法和版本校验后再原子替换；下载或校验失败时保留原脚本。
@@ -211,8 +230,8 @@ sing-box run -c client.json
 - Hysteria2 客户端必须同时填写 `obfs: salamander` 和对应 `obfs-password`
 - Hysteria2 默认不写带宽（留空），由 BBR 自动探测吞吐，能跑多少用多少；只有上下行都填写带宽时才会限速并同步到 Clash 配置
 - XHTTP 的 `x_padding_*` 是客户端和服务端必须完全一致的参数
-- 默认伪装域统一为 `www.analog.com`：用于 XHTTP Reality 的 SNI / 握手目标，以及 AnyTLS、Hysteria2 自签证书的 SNI；可在面板 `[5] 证书管理` 修改证书域名 / SNI（Reality 握手域名需支持 TLS 1.3）
-- 修改后，现有节点配置中的证书路径、SNI、XHTTP host 和订阅内容会自动同步；客户端更新订阅即可使用新参数，无需新建或重置节点
+- 默认伪装域统一为 `www.analog.com`：用于 Vless-tcp-reality-enc / Vless-xhttp-reality-enc 的 REALITY SNI / 握手目标，以及 AnyTLS、Hysteria2 自签证书的 SNI；可在面板 `[5] 证书管理` 修改证书域名 / SNI（Reality 握手域名需支持 TLS 1.3）
+- 修改后，现有节点配置中的证书路径、Reality SNI / 握手目标、XHTTP host 和订阅内容会自动同步；客户端更新订阅即可使用新参数，无需新建或重置节点
 
 ## 订阅导入失败排查
 
@@ -233,7 +252,7 @@ curl -I "http://127.0.0.1:40442/<token>/v2ray"
 curl -I "http://127.0.0.1:40442/<token>/clash.yaml"
 ```
 
-4. 导入时区分格式：Clash / Clash Verge Rev 使用 `/clash.yaml`，v2rayN 使用 `/v2ray`。Clash 客户端需使用支持 XHTTP 和 Snell v6 的 Mihomo 版本（XHTTP 至少 1.19.22，Snell v6 至少 1.19.34）；内核版本过低会报 `proxy 1: snell version error: 6` 并导致整个 Clash 订阅导入失败，更新内核即可。v2rayN 需要使用支持 XHTTP（`stream-one`）和 AnyTLS 的较新版本。
+4. 导入时区分格式：Clash / Clash Verge Rev 使用 `/clash.yaml`，v2rayN 使用 `/v2ray`。Clash 客户端需使用 Mihomo 1.19.34 及以上（XHTTP 至少 1.19.22，VLESS Encryption 至少 1.19.13，Snell v6 至少 1.19.34）；内核版本过低会报 `proxy 1: snell version error: 6` 或无法识别 `encryption` 字段，并可能导致整个 Clash 订阅导入失败，更新内核即可。v2rayN 需要使用 Xray-core 25.9.5+，并支持 XHTTP（`stream-one`）和 AnyTLS。
 5. Alpine 上提供订阅 HTTP 服务的程序来自 `busybox-extras` 包，脚本会自动安装。
 6. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败。请先确认服务器能访问外网，再重新生成链接。NAT 机的回程公网 IP 与入站公网 IP 不同时，把实际入站 IP 写入 `/etc/sing-box/server-ip`，再执行 `/etc/sing-box/generate-links.sh` 并重启订阅服务。
 7. 如果服务器只有 IPv6 或 IPv4 被墙：进入 `sb` → `[9] V4/V6订阅切换`，选择 `[2] 使用 IPv6`。脚本会重新生成分享链接、订阅并用 IPv6 绑定订阅 HTTP 服务；之后使用新的 `[IPv6]` 订阅地址。订阅端口仍需要在 IPv6 防火墙中放行。

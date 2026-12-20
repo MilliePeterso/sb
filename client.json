@@ -16,20 +16,22 @@
       "type": "selector",
       "tag": "proxy",
       "outbounds": [
-        "xhttp",
+        "vless-tcp-reality-enc",
+        "vless-xhttp-reality-enc",
         "snell",
         "anytls",
         "hysteria2"
       ],
-      "default": "xhttp",
+      "default": "vless-tcp-reality-enc",
       "interrupt_exist_connections": true
     },
     {
       "type": "vless",
-      "tag": "xhttp",
+      "tag": "vless-tcp-reality-enc",
       "server": "YOUR_SERVER_IP",
-      "server_port": 40443,
-      "uuid": "00000000-0000-0000-0000-000000000001",
+      "server_port": 40447,
+      "uuid": "00000000-0000-0000-0000-000000000002",
+      "encryption": "mlkem768x25519plus.native.0rtt.CHANGE_ME_VLESS_TCP_PUBLIC_KEY",
       "tls": {
         "enabled": true,
         "server_name": "www.analog.com",
@@ -42,7 +44,32 @@
         },
         "reality": {
           "enabled": true,
-          "public_key": "CHANGE_ME_REALITY_PUBLIC_KEY",
+          "public_key": "CHANGE_ME_REALITY_PUBLIC_KEY_TCP",
+          "short_id": "fedcba9876543210",
+          "support_x25519mlkem768": true
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "vless-xhttp-reality-enc",
+      "server": "YOUR_SERVER_IP",
+      "server_port": 40443,
+      "uuid": "00000000-0000-0000-0000-000000000001",
+      "encryption": "mlkem768x25519plus.native.0rtt.CHANGE_ME_VLESS_XHTTP_PUBLIC_KEY",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.analog.com",
+        "alpn": [
+          "h2"
+        ],
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "CHANGE_ME_REALITY_PUBLIC_KEY_XHTTP",
           "short_id": "0123456789abcdef",
           "support_x25519mlkem768": true
         }
