@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1478,7 +1478,7 @@ add_xhttp() {
     generate_vless_encryption || return 1
 
     SNI="$CERT_SNI"
-    PORT="${1:-40443}"
+    PORT="${1:-40444}"
     # 随机路径，避免固定特征；同一节点的客户端必须使用相同路径
     XHTTP_PATH="/$(generate_uuid | tr -d '-' | cut -c1-12)"
 
@@ -1570,7 +1570,7 @@ add_vless_tcp() {
     generate_vless_encryption || return 1
 
     SNI="$CERT_SNI"
-    PORT="${1:-40447}"
+    PORT="${1:-40443}"
 
     echo
     printf "SNI [%s]: " "$CERT_SNI"
@@ -1642,7 +1642,7 @@ add_snell() {
     fi
 
     PSK="$(random_password)"; [ -n "$PSK" ] || { echo "PSK 生成失败。"; return 1; }
-    PORT="${1:-40444}"
+    PORT="${1:-40445}"
 
     cat > "$FILE" <<EOF
 {
@@ -1678,7 +1678,7 @@ add_anytls() {
     ensure_certificate || return 1
 
     PASSWORD="$(random_password)"; [ -n "$PASSWORD" ] || { echo "密码生成失败。"; return 1; }
-    PORT="${1:-40445}"
+    PORT="${1:-40446}"
 
     cat > "$FILE" <<EOF
 {
@@ -1734,7 +1734,7 @@ add_hysteria2() {
 
     PASSWORD="$(random_password)"; [ -n "$PASSWORD" ] || { echo "密码生成失败。"; return 1; }
     OBFS_PASSWORD="$(random_password)"; [ -n "$OBFS_PASSWORD" ] || { echo "混淆密码生成失败。"; return 1; }
-    PORT="${1:-40446}"
+    PORT="${1:-40447}"
 
     echo
     printf "上行 Mbps（留空=不限制；上下行都填才启用限速）："
@@ -2733,11 +2733,11 @@ run_selection() {
         [ -n "$ITEM" ] || continue
 
         case "$ITEM" in
-            1) F="$INBOUND_DIR/xhttp.json"; N="Vless-xhttp-reality-enc" ;;
-            2) F="$INBOUND_DIR/snell.json"; N="Snell v6" ;;
-            3) F="$INBOUND_DIR/anytls.json"; N="AnyTLS" ;;
-            4) F="$INBOUND_DIR/hysteria2.json"; N="Hysteria2" ;;
-            5) F="$INBOUND_DIR/vless-tcp-reality-enc.json"; N="Vless-tcp-reality-enc" ;;
+            1) F="$INBOUND_DIR/vless-tcp-reality-enc.json"; N="Vless-tcp-reality-enc" ;;
+            2) F="$INBOUND_DIR/xhttp.json"; N="Vless-xhttp-reality-enc" ;;
+            3) F="$INBOUND_DIR/snell.json"; N="Snell v6" ;;
+            4) F="$INBOUND_DIR/anytls.json"; N="AnyTLS" ;;
+            5) F="$INBOUND_DIR/hysteria2.json"; N="Hysteria2" ;;
             *) echo "无效选项：$ITEM（已跳过）"; continue ;;
         esac
 
@@ -2829,11 +2829,11 @@ run_selection() {
     P="$BASE_PORT"
     for ITEM in $ITEMS; do
         case "$ITEM" in
-            1) add_xhttp "$P" ;;
-            2) add_snell "$P" ;;
-            3) add_anytls "$P" ;;
-            4) add_hysteria2 "$P" ;;
-            5) add_vless_tcp "$P" ;;
+            1) add_vless_tcp "$P" ;;
+            2) add_xhttp "$P" ;;
+            3) add_snell "$P" ;;
+            4) add_anytls "$P" ;;
+            5) add_hysteria2 "$P" ;;
         esac
         P=$((P + 1))
     done
@@ -3212,6 +3212,21 @@ EOF
     fi
 }
 
+list_link_files_in_protocol_order() {
+    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+        [ -f "$LINK_DIR/$_LINK_TAG.txt" ] && printf '%s\n' "$LINK_DIR/$_LINK_TAG.txt"
+    done
+
+    for _LINK_FILE in "$LINK_DIR"/*.txt; do
+        [ -f "$_LINK_FILE" ] || continue
+        case "$_LINK_FILE" in
+            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/snell.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt") continue ;;
+        esac
+        printf '%s\n' "$_LINK_FILE"
+    done
+    return 0
+}
+
 show_links() {
 
     generate_links
@@ -3221,7 +3236,7 @@ show_links() {
     echo " 分享信息"
     echo "=========================================="
 
-    for FILE in "$LINK_DIR"/*.txt; do
+    list_link_files_in_protocol_order | while IFS= read -r FILE; do
 
         [ -f "$FILE" ] || continue
 
@@ -4004,13 +4019,28 @@ client_address_menu() {
     echo "请回到 [2] 分享链接 / 订阅 查看新的订阅地址。"
 }
 
+list_link_files_in_protocol_order() {
+    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+        [ -f "$BASE/links/$_LINK_TAG.txt" ] && printf '%s\n' "$BASE/links/$_LINK_TAG.txt"
+    done
+
+    for _LINK_FILE in "$BASE/links"/*.txt; do
+        [ -f "$_LINK_FILE" ] || continue
+        case "$_LINK_FILE" in
+            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/snell.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt") continue ;;
+        esac
+        printf '%s\n' "$_LINK_FILE"
+    done
+    return 0
+}
+
 show_links() {
 
     "$BASE/generate-links.sh"
 
     echo
 
-    for FILE in "$BASE/links"/*.txt; do
+    list_link_files_in_protocol_order | while IFS= read -r FILE; do
 
         [ -f "$FILE" ] || continue
 
@@ -4896,7 +4926,7 @@ initial_setup() {
     echo "节点信息（客户端导入）："
     echo
 
-    for FILE in "$LINK_DIR"/*.txt; do
+    list_link_files_in_protocol_order | while IFS= read -r FILE; do
 
         [ -f "$FILE" ] || continue
 

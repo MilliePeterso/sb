@@ -23,7 +23,7 @@
       "type": "vless",
       "tag": "vless-xhttp-reality-enc",
       "listen": "::",
-      "listen_port": 40443,
+      "listen_port": 40444,
       "users": [
         {
           "name": "user1",
@@ -67,7 +67,7 @@
       "type": "snell",
       "tag": "snell",
       "listen": "::",
-      "listen_port": 40444,
+      "listen_port": 40445,
       "version": 6,
       "psk": "CHANGE_ME_SNELL_V6_PSK_0123456789",
       "mode": "default"
@@ -76,7 +76,7 @@
       "type": "anytls",
       "tag": "anytls",
       "listen": "::",
-      "listen_port": 40445,
+      "listen_port": 40446,
       "users": [
         {
           "name": "user1",
@@ -104,7 +104,7 @@
       "type": "hysteria2",
       "tag": "hysteria2",
       "listen": "::",
-      "listen_port": 40446,
+      "listen_port": 40447,
       "ignore_client_bandwidth": false,
       "users": [
         {
@@ -131,7 +131,7 @@
       "type": "vless",
       "tag": "vless-tcp-reality-enc",
       "listen": "::",
-      "listen_port": 40447,
+      "listen_port": 40443,
       "users": [
         {
           "name": "user1",

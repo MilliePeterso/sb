@@ -1,6 +1,6 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-当前 `sb.sh` 版本：`2026.12.20.1`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.20.2`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -46,7 +46,7 @@ sb
 
 ## 端口与订阅
 
-安装时自动添加全部五个协议（无需逐个选择）；仍需确认证书来源（可直接选证书申请）、起始端口、Hysteria2 带宽（默认留空不限速）和回国流量屏蔽等选项，端口默认使用 40443、40444、40445、40446、40447。管理面板 `[1] 添加配置` 会自动补齐缺失协议（包括 Vless-tcp-reality-enc）；升级旧安装时也会为已有 xhttp 节点补上 VLESS Encryption（需要扩展内核 1.14 及以上）。
+安装时自动添加全部五个协议（无需逐个选择）；仍需确认证书来源（可直接选证书申请）、起始端口、Hysteria2 带宽（默认留空不限速）和回国流量屏蔽等选项。端口按协议显示顺序默认分配：Vless-tcp-reality-enc 40443、Vless-xhttp-reality-enc 40444、Snell v6 40445、AnyTLS 40446、Hysteria2 40447（UDP）。管理面板 `[1] 添加配置` 会自动补齐缺失协议（包括 Vless-tcp-reality-enc）；升级旧安装时也会为已有 xhttp 节点补上 VLESS Encryption（需要扩展内核 1.14 及以上）。
 
 本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `[2] 分享链接 / 订阅` 会显示完整 URL：
 
@@ -63,19 +63,21 @@ IPv6 地址会自动加上方括号，例如 `http://[2001:db8::1]:40442/<token>
 
 订阅路径带随机 token，不会直接暴露在根路径。只保留 Clash 和 v2ray 两种订阅；Snell v6 没有通用 URI，因此只出现在 Clash 订阅中。
 
+`sb` 面板 `[2] 分享链接 / 订阅`、安装完成后的节点信息和订阅内的节点顺序都按 `Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2` 输出；`🖥️影音社交` 分组仍以 Hysteria2 为首。
+
 > `sb.sh` 会在 `/etc/sing-box` 动态生成凭据；下面的 `server.json` 和 `client.json` 是适合手动部署的静态配置示例。订阅只输出 Clash 和 v2ray 两种格式。
 
 ## 协议与混淆
 
 | 协议 | 默认端口 | 混淆 / 伪装 |
 | --- | --- | --- |
-| Vless-xhttp-reality-enc | TCP 40443 | REALITY + VLESS Encryption + 随机路径 + XHTTP 填充混淆 |
-| Snell v6 | TCP 40444 | `mode: default` 流量塑形 |
-| AnyTLS | TCP 40445 | TLS + AnyTLS 填充方案 |
-| Hysteria2 | UDP 40446 | TLS + Salamander 混淆 |
-| Vless-tcp-reality-enc | TCP 40447 | REALITY + VLESS Encryption；TCP 直连，`flow` 留空 |
+| Vless-tcp-reality-enc | TCP 40443 | REALITY + VLESS Encryption；TCP 直连，`flow` 留空 |
+| Vless-xhttp-reality-enc | TCP 40444 | REALITY + VLESS Encryption + 随机路径 + XHTTP 填充混淆 |
+| Snell v6 | TCP 40445 | `mode: default` 流量塑形 |
+| AnyTLS | TCP 40446 | TLS + AnyTLS 填充方案 |
+| Hysteria2 | UDP 40447 | TLS + Salamander 混淆 |
 
-节点备注格式为 `<出口国家简称>-<协议名>`，例如 `US-Vless-tcp-reality-enc`；Clash 订阅中的分组按完整备注名排序。
+节点备注格式为 `<出口国家简称>-<协议名>`，例如 `US-Vless-tcp-reality-enc`；Clash 订阅中的分组和分享链接均按上面的协议顺序排列。
 
 ## 内核要求
 
@@ -168,14 +170,14 @@ sing-box run -c server.json
 
 需要放行的端口：
 
-- TCP 40443（Vless-xhttp-reality-enc）
-- TCP 40444（Snell v6）
-- TCP 40445（AnyTLS）
-- UDP 40446（Hysteria2）
-- TCP 40447（Vless-tcp-reality-enc）
+- TCP 40443（Vless-tcp-reality-enc）
+- TCP 40444（Vless-xhttp-reality-enc）
+- TCP 40445（Snell v6）
+- TCP 40446（AnyTLS）
+- UDP 40447（Hysteria2）
 - TCP 40442（订阅，默认值为第一个端口的前一位）
 
-NAT 小鸡要在服务商面板分别做 TCP / UDP 端口映射。Vless-xhttp-reality-enc、Vless-tcp-reality-enc、Snell v6、AnyTLS 走 TCP，Hysteria2 走 UDP，订阅服务走 TCP（默认 40442）。
+NAT 小鸡要在服务商面板分别做 TCP / UDP 端口映射。Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS 走 TCP，Hysteria2 走 UDP，订阅服务走 TCP（默认 40442）。
 
 长期运行可用 systemd，例如：
 
