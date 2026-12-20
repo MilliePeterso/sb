@@ -1,6 +1,6 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-当前 `sb.sh` 版本：`2026.12.20.2`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.21.1`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -46,7 +46,7 @@ sb
 
 ## 端口与订阅
 
-安装时自动添加全部五个协议（无需逐个选择）；仍需确认证书来源（可直接选证书申请）、起始端口、Hysteria2 带宽（默认留空不限速）和回国流量屏蔽等选项。端口按协议显示顺序默认分配：Vless-tcp-reality-enc 40443、Vless-xhttp-reality-enc 40444、Snell v6 40445、AnyTLS 40446、Hysteria2 40447（UDP）。管理面板 `[1] 添加配置` 会自动补齐缺失协议（包括 Vless-tcp-reality-enc）；升级旧安装时也会为已有 xhttp 节点补上 VLESS Encryption（需要扩展内核 1.14 及以上）。
+安装时自动添加全部五个协议（无需逐个选择）；仍需确认证书来源（可直接选证书申请）、起始端口、Hysteria2 带宽（默认留空不限速）和回国流量屏蔽等选项。端口按协议显示顺序默认分配：Vless-tcp-reality-enc 40443、Vless-xhttp-reality-enc 40444、Snell v6 40445、AnyTLS 40446、Hysteria2 40447（UDP）。已有节点的端口在升级脚本时保持不变；新顺序用于全新安装，旧安装补缺失协议时仍从下一个空闲端口开始。管理面板 `[1] 添加配置` 会自动补齐缺失协议（包括 Vless-tcp-reality-enc）；升级旧安装时也会为已有 xhttp 节点补上 VLESS Encryption（需要扩展内核 1.14 及以上）。
 
 本地 IP 订阅端口固定为**第一个端口的前一位**（默认 40442）。安装完成后，管理面板 `sb` → `[2] 分享链接 / 订阅` 会显示完整 URL：
 
@@ -77,7 +77,7 @@ IPv6 地址会自动加上方括号，例如 `http://[2001:db8::1]:40442/<token>
 | AnyTLS | TCP 40446 | TLS + AnyTLS 填充方案 |
 | Hysteria2 | UDP 40447 | TLS + Salamander 混淆 |
 
-节点备注格式为 `<出口国家简称>-<协议名>`，例如 `US-Vless-tcp-reality-enc`；Clash 订阅中的分组和分享链接均按上面的协议顺序排列。
+节点备注格式为 `<出口国家简称>-<协议名>`，例如 `US-Vless-tcp-reality-enc`；分享链接、订阅节点和 `🛡️故障切换` 分组按上面的协议顺序排列，`🖥️影音社交` 分组仍以 Hysteria2 为首。
 
 ## 内核要求
 
@@ -106,12 +106,12 @@ sing-box version
 
 | 位置 | 需要替换 |
 | --- | --- |
-| `server.json` / `client.json` | `CHANGE_ME_REALITY_PRIVATE_KEY_XHTTP`（仅服务端）→ XHTTP 节点 REALITY 私钥；`CHANGE_ME_REALITY_PUBLIC_KEY_XHTTP`（仅客户端）→ 对应公钥 |
 | `server.json` / `client.json` | `CHANGE_ME_REALITY_PRIVATE_KEY_TCP`（仅服务端）→ TCP 节点 REALITY 私钥；`CHANGE_ME_REALITY_PUBLIC_KEY_TCP`（仅客户端）→ 对应公钥 |
-| `server.json` / `client.json` | `CHANGE_ME_VLESS_XHTTP_PRIVATE_KEY`（仅服务端）→ VLESS Encryption 私钥；`CHANGE_ME_VLESS_XHTTP_PUBLIC_KEY`（仅客户端）→ 对应公钥 |
+| `server.json` / `client.json` | `CHANGE_ME_REALITY_PRIVATE_KEY_XHTTP`（仅服务端）→ XHTTP 节点 REALITY 私钥；`CHANGE_ME_REALITY_PUBLIC_KEY_XHTTP`（仅客户端）→ 对应公钥 |
 | `server.json` / `client.json` | `CHANGE_ME_VLESS_TCP_PRIVATE_KEY`（仅服务端）→ VLESS Encryption 私钥；`CHANGE_ME_VLESS_TCP_PUBLIC_KEY`（仅客户端）→ 对应公钥 |
-| 多处 | `00000000-0000-0000-0000-000000000001`（XHTTP）/ `00000000-0000-0000-0000-000000000002`（TCP）→ 各自的新 UUID |
-| 多处 | `0123456789abcdef`（XHTTP）/ `fedcba9876543210`（TCP）→ 新的 ShortID（16 位十六进制） |
+| `server.json` / `client.json` | `CHANGE_ME_VLESS_XHTTP_PRIVATE_KEY`（仅服务端）→ VLESS Encryption 私钥；`CHANGE_ME_VLESS_XHTTP_PUBLIC_KEY`（仅客户端）→ 对应公钥 |
+| 多处 | `00000000-0000-0000-0000-000000000002`（TCP）/ `00000000-0000-0000-0000-000000000001`（XHTTP）→ 各自的新 UUID |
+| 多处 | `fedcba9876543210`（TCP）/ `0123456789abcdef`（XHTTP）→ 新的 ShortID（16 位十六进制） |
 | 两处 | `/7f3a9c2e5b1d` → 新的随机 XHTTP 路径（客户端和服务端必须一致） |
 | 两处 | `CHANGE_ME_SNELL_V6_PSK_0123456789` → 12–255 字节的 PSK |
 | 两处 | `CHANGE_ME_ANYTLS_PASSWORD_0123456789` → AnyTLS 密码 |
@@ -217,7 +217,7 @@ sing-box run -c client.json
 - 服务端路由默认拒绝访问私网和保留地址（`route.rules` 第一条 `ip_is_private` 拒绝规则），避免客户端借服务器探测其内网；需要访问服务器内网的场景可删掉该条规则后重启。
 - 手动 sing-box 客户端会把 `localhost`、`.local` 和私网目标直连，其余流量走 `proxy`；同时启用 `cache_file` 记住切换后的出站选择（默认在当前工作目录生成 `cache.db`）。
 - Debian/Ubuntu 未运行 systemd 时，脚本回退到 crontab 自启并直接启动服务；系统没有 cron 时当前会话仍会启动服务，重启后需要手工拉起。
-- 协议和客户端参数参考 `0xdabiaoge/singbox-lite` 优化：XHTTP 服务端 `mode=auto`、客户端 `stream-one` + `support-x25519mlkem768` 且 `flow` 留空，Snell `reuse=false`，AnyTLS 使用 `stop=2` / `100-200` padding、服务端 `h2` / `http/1.1` ALPN、空闲检查 30 秒并预热 5 条空闲会话，Hysteria2 分享链接包含 `alpn=h3` 与证书指纹、默认不写带宽等。
+- 协议和客户端参数参考 `0xdabiaoge/singbox-lite` 优化：XHTTP 服务端 `mode=auto`、客户端 `stream-one` + `support-x25519mlkem768`，两个 VLESS 协议均 `flow` 留空，Snell `reuse=false`，AnyTLS 使用 `stop=2` / `100-200` padding、服务端 `h2` / `http/1.1` ALPN、空闲检查 30 秒并预热 5 条空闲会话，Hysteria2 分享链接包含 `alpn=h3` 与证书指纹、默认不写带宽等。
 - 两个 VLESS 节点都启用了 VLESS Encryption：服务端 `decryption` 为 `mlkem768x25519plus.native.600s.<X25519 私钥>`，客户端 `encryption` 为 `mlkem768x25519plus.native.0rtt.<X25519 公钥>`；它与 REALITY 的 `support-x25519mlkem768` 是不同字段。
 - 更新脚本时，旧的 xhttp 入站会自动写入 `decryption`，并把客户端 `VLESS_ENCRYPTION` 保存到 `/etc/sing-box/info/xhttp`；如果内核低于 1.14 会保留原配置并提示先在面板 `[6]` 更新内核。新的 Vless-tcp-reality-enc 通过面板 `[1] 添加配置` 补齐；客户端需要更新订阅后才会看到新节点和新的加密参数。
 - 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不提供 DNS 修改入口。

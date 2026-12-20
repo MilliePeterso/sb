@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.21.1"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -631,7 +631,7 @@ install_jq_static() {
 # Latest Stable sing-box
 # ==========================================================
 
-# 所有协议都依赖 extended-lite 内核（官方内核不支持 XHTTP）
+# 所有协议都依赖 extended-lite 内核（官方内核不支持 XHTTP / VLESS Encryption）
 select_kernel_flavor() {
 
     ui_title "内核准备"
@@ -3227,6 +3227,17 @@ list_link_files_in_protocol_order() {
     return 0
 }
 
+link_file_display_name() {
+    case "$(basename "$1")" in
+        vless-tcp-reality-enc.txt) printf '%s\n' "Vless-tcp-reality-enc" ;;
+        xhttp.txt) printf '%s\n' "Vless-xhttp-reality-enc" ;;
+        snell.txt) printf '%s\n' "Snell v6" ;;
+        anytls.txt) printf '%s\n' "AnyTLS" ;;
+        hysteria2.txt) printf '%s\n' "Hysteria2" ;;
+        *) basename "$1" ;;
+    esac
+}
+
 show_links() {
 
     generate_links
@@ -3241,7 +3252,7 @@ show_links() {
         [ -f "$FILE" ] || continue
 
         echo
-        echo "----- $(basename "$FILE") -----"
+        echo "----- $(link_file_display_name "$FILE") -----"
         cat "$FILE"
         echo
     done
@@ -4034,6 +4045,17 @@ list_link_files_in_protocol_order() {
     return 0
 }
 
+link_file_display_name() {
+    case "$(basename "$1")" in
+        vless-tcp-reality-enc.txt) printf '%s\n' "Vless-tcp-reality-enc" ;;
+        xhttp.txt) printf '%s\n' "Vless-xhttp-reality-enc" ;;
+        snell.txt) printf '%s\n' "Snell v6" ;;
+        anytls.txt) printf '%s\n' "AnyTLS" ;;
+        hysteria2.txt) printf '%s\n' "Hysteria2" ;;
+        *) basename "$1" ;;
+    esac
+}
+
 show_links() {
 
     "$BASE/generate-links.sh"
@@ -4045,7 +4067,7 @@ show_links() {
         [ -f "$FILE" ] || continue
 
         echo
-        echo "===== $(basename "$FILE") ====="
+        echo "===== $(link_file_display_name "$FILE") ====="
         cat "$FILE"
     done
 
@@ -4930,7 +4952,7 @@ initial_setup() {
 
         [ -f "$FILE" ] || continue
 
-        echo "----- $(basename "$FILE") -----"
+        echo "----- $(link_file_display_name "$FILE") -----"
         cat "$FILE"
         echo
     done

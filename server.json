@@ -21,6 +21,38 @@
   "inbounds": [
     {
       "type": "vless",
+      "tag": "vless-tcp-reality-enc",
+      "listen": "::",
+      "listen_port": 40443,
+      "users": [
+        {
+          "name": "user1",
+          "uuid": "00000000-0000-0000-0000-000000000002"
+        }
+      ],
+      "decryption": "mlkem768x25519plus.native.600s.CHANGE_ME_VLESS_TCP_PRIVATE_KEY",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.analog.com",
+        "alpn": [
+          "h2"
+        ],
+        "min_version": "1.3",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "www.analog.com",
+            "server_port": 443
+          },
+          "private_key": "CHANGE_ME_REALITY_PRIVATE_KEY_TCP",
+          "short_id": [
+            "fedcba9876543210"
+          ]
+        }
+      }
+    },
+    {
+      "type": "vless",
       "tag": "vless-xhttp-reality-enc",
       "listen": "::",
       "listen_port": 40444,
@@ -125,38 +157,6 @@
         "min_version": "1.2",
         "certificate_path": "/etc/sing-box/acme/fullchain.pem",
         "key_path": "/etc/sing-box/acme/privkey.pem"
-      }
-    },
-    {
-      "type": "vless",
-      "tag": "vless-tcp-reality-enc",
-      "listen": "::",
-      "listen_port": 40443,
-      "users": [
-        {
-          "name": "user1",
-          "uuid": "00000000-0000-0000-0000-000000000002"
-        }
-      ],
-      "decryption": "mlkem768x25519plus.native.600s.CHANGE_ME_VLESS_TCP_PRIVATE_KEY",
-      "tls": {
-        "enabled": true,
-        "server_name": "www.analog.com",
-        "alpn": [
-          "h2"
-        ],
-        "min_version": "1.3",
-        "reality": {
-          "enabled": true,
-          "handshake": {
-            "server": "www.analog.com",
-            "server_port": 443
-          },
-          "private_key": "CHANGE_ME_REALITY_PRIVATE_KEY_TCP",
-          "short_id": [
-            "fedcba9876543210"
-          ]
-        }
       }
     }
   ],
