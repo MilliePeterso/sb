@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.16"
+SCRIPT_VERSION="2026.12.21.17"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1815,10 +1815,10 @@ add_hysteria2() {
     PORT="${1:-40447}"
 
     echo
-    printf "上行 Mbps（留空=不限制；上下行都填才启用限速）："
+    printf "上行 Mbps（留空=不限制）："
     read UP
 
-    printf "下行 Mbps（留空=不限制；上下行都填才启用限速）："
+    printf "下行 Mbps（留空=不限制）："
     read DOWN
 
     # 上下行都留空时不写带宽字段，让客户端使用 BBR 自动探测吞吐
