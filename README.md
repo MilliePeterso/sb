@@ -214,26 +214,12 @@ sing-box run -c client.json
 
 ## 说明
 
-- 服务端路由默认拒绝访问私网和保留地址（`route.rules` 第一条 `ip_is_private` 拒绝规则），避免客户端借服务器探测其内网；需要访问服务器内网的场景可删掉该条规则后重启。
-- 手动 sing-box 客户端会把 `localhost`、`.local` 和私网目标直连，其余流量走 `proxy`；同时启用 `cache_file` 记住切换后的出站选择（默认在当前工作目录生成 `cache.db`）。
-- Debian/Ubuntu 未运行 systemd 时，脚本回退到 crontab 自启并直接启动服务；系统没有 cron 时当前会话仍会启动服务，重启后需要手工拉起。
-- 两个 VLESS 协议参数对齐甬哥 Argosbx：`flow=xtls-rprx-vision`、XHTTP `mode=auto`、路径 `<UUID>-xh`、host 留空、不显式设置 ALPN、不启用自定义 padding 混淆；sing-box 必需的 `x_padding_bytes` 固定为 `100-1000`（与 Xray 默认一致，Clash/v2ray 客户端使用默认 padding）。Snell `reuse=false`，AnyTLS 使用 `stop=2` / `100-200` padding、服务端 `h2` / `http/1.1` ALPN、空闲检查 30 秒并预热 5 条空闲会话，Hysteria2 分享链接包含 `alpn=h3` 与证书指纹、默认不写带宽等。
-- 两个 VLESS 节点都启用了 VLESS Encryption 与 Vision：服务端 `decryption` 为 `mlkem768x25519plus.native.600s.<X25519 私钥>`，客户端 `encryption` 为 `mlkem768x25519plus.native.0rtt.<X25519 公钥>`；它与 REALITY 的 `support-x25519mlkem768` 是不同字段。
-- 更新脚本时，旧的 xhttp 入站会自动写入 `decryption`，并把两个 VLESS 节点同步为甬哥参数（Vision、XHTTP `mode=auto`、path=`<UUID>-xh`、默认 padding，并移除旧的 `alpn` / `host` / 自定义 padding 字段）；客户端 `VLESS_ENCRYPTION` 保存到 `/etc/sing-box/info/xhttp`。如果内核低于 1.14 会保留原配置并提示先在面板 `[6]` 更新内核。新的 Vless-tcp-reality-enc 通过面板 `[1] 添加配置` 补齐；客户端需要更新订阅后才会看到新节点和新的加密/ Vision 参数。
-- 服务端默认使用双 DNS：`1.1.1.1` 和 `8.8.8.8`；面板不提供 DNS 修改入口。
-- 更新脚本/组件时，依赖已齐全则跳过包管理器；配置校验前会暂停正在运行的 sing-box，校验后再由启动流程拉起，避免 64MB 机器同时运行两个 sing-box 进程触发 OOM。
-- 脚本更新先下载到临时文件，通过语法和版本校验后再原子替换；下载或校验失败时保留原脚本。
-- systemd 的 sing-box 服务同样设置 `GOMEMLIMIT=24MiB` 和 `OOMScoreAdjust=800`，与 cron/直连启动模式的内存限制保持一致。
-- 服务运行中且版本记录缺失时，更新检测和面板不会额外拉起 `sing-box version`，避免再启动第二个内核进程占用内存。
-- systemd 与 crontab 自启入口互斥；cron watchdog 在维护锁中的进程仍存活时不会拉起服务，避免更新期间重复启动。
-- v2ray 订阅里的 VLESS-XHTTP 链接不再携带自定义 XHTTP padding/`extra`；客户端使用 Xray/Mihomo 默认的 `100-1000` padding，服务端 `x_padding_bytes` 使用相同的默认值。
-- `server.json` 中 Snell 使用单用户 PSK 模式；多用户需按 Snell 文档增加 `users[].userkey` 并在客户端填写 `userkey`
-- `mode: "default"` 是 Snell v6 的默认流量塑形；`unsafe-raw` 会失去 v6 的混淆效果
-- Hysteria2 客户端必须同时填写 `obfs: salamander` 和对应 `obfs-password`
-- Hysteria2 默认不写带宽（留空），由 BBR 自动探测吞吐，能跑多少用多少；只有上下行都填写带宽时才会限速并同步到 Clash 配置
-- Vless-xhttp-reality-enc 的 `x_padding_bytes` 固定为 `100-1000`（sing-box 必填且与 Xray 默认一致）；其余 padding 混淆参数不再启用
-- 默认伪装域统一为 `www.analog.com`：用于 Vless-tcp-reality-enc / Vless-xhttp-reality-enc 的 REALITY SNI / 握手目标，以及 AnyTLS、Hysteria2 自签证书的 SNI；可在面板 `[5] 证书管理` 修改证书域名 / SNI（Reality 握手域名需支持 TLS 1.3）
-- 修改后，现有节点配置中的证书路径、Reality SNI / 握手目标和订阅内容会自动同步；客户端更新订阅即可使用新参数，无需新建或重置节点
+- 服务端默认拒绝访问私网和保留地址；需要访问服务器内网时删除 `ip_is_private` 规则后重启。
+- VLESS 节点参数对齐甬哥 Argosbx：Vision、XHTTP `mode=auto`、`path=<UUID>-xh`、`x_padding_bytes=100-1000`；VLESS Encryption 与 REALITY 字段独立。
+- 默认伪装域 `www.analog.com`，可在 `[5] 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
+- Hysteria2 带宽默认留空不限速；上下行都填写时才限速。
+- 更新脚本不会改变内核；参数变化后客户端需更新订阅。无 systemd 时回退 crontab 启动。
+- `server.json` / `client.json` 仅是手动部署示例，凭据、证书、端口需自行替换并保持一致。
 
 ## 订阅导入失败排查
 
