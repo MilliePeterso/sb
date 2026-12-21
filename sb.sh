@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.2"
+SCRIPT_VERSION="2026.12.21.4"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -2975,13 +2975,6 @@ is_ipv6_address() {
     esac
 }
 
-host_for_url() {
-    case "$1" in
-        *:*) printf '[%s]' "$1" ;;
-        *) printf '%s' "$1" ;;
-    esac
-}
-
 detect_public_ipv4() {
     for _U in \
         https://api.ipify.org \
@@ -3008,29 +3001,6 @@ detect_public_ipv6() {
         fi
     done
     return 1
-}
-
-detect_public_ip_auto() {
-    if command -v ip >/dev/null 2>&1 && ip -4 addr show scope global 2>/dev/null | grep -q 'inet '; then
-        _A="$(detect_public_ipv4 || true)"
-        [ -n "$_A" ] && {
-            printf '%s' "$_A"
-            return 0
-        }
-    fi
-    if command -v ip >/dev/null 2>&1 && ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
-        _A="$(detect_public_ipv6 || true)"
-        [ -n "$_A" ] && {
-            printf '%s' "$_A"
-            return 0
-        }
-    fi
-    _A="$(detect_public_ipv4 || true)"
-    [ -n "$_A" ] && {
-        printf '%s' "$_A"
-        return 0
-    }
-    detect_public_ipv6 || true
 }
 
 init_client_address() {
@@ -3087,183 +3057,6 @@ init_client_address() {
     fi
 }
 
-get_ip() {
-
-    IP=""
-    if [ -s "$SERVER_IP_FILE" ]; then
-        IP="$(sed -n '1p' "$SERVER_IP_FILE" 2>/dev/null | tr -d ' \r\n')"
-    fi
-
-    if [ -z "$IP" ]; then
-        IP="$(detect_public_ip_auto || true)"
-        [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-        [ -n "$IP" ] || IP="YOUR_SERVER_IP"
-        if [ "$IP" != "YOUR_SERVER_IP" ]; then
-            printf '%s\n' "$IP" > "$SERVER_IP_FILE"
-            chmod 644 "$SERVER_IP_FILE" 2>/dev/null || true
-        fi
-    fi
-
-    HOST="$(host_for_url "$IP")"
-}
-
-generate_links() {
-
-    mkdir -p "$LINK_DIR"
-
-    get_ip
-
-    COUNTRY="US"
-
-    if [ -f "$INFO" ]; then
-        COUNTRY="$(sed -n 's/^COUNTRY=//p' "$INFO")"
-    fi
-
-    rm -f "$LINK_DIR"/*.txt
-
-    if [ "$CERT_INSECURE" = "1" ]; then
-        TLS_INSECURE="insecure=1&"
-        TLS_INSECURE_TAIL="&insecure=1"
-    else
-        TLS_INSECURE=""
-        TLS_INSECURE_TAIL=""
-    fi
-
-    CERT_PIN="$(openssl x509 -in "$CERT_CRT" -noout -fingerprint -sha256 2>/dev/null | awk -F= 'NR==1 { gsub(":", "", $2); print tolower($2) }')"
-
-    for FILE in "$INBOUND_DIR"/*.json; do
-
-        [ -f "$FILE" ] || continue
-
-        TYPE="$(jq -r '.type' "$FILE")"
-        TAG="$(jq -r '.tag' "$FILE")"
-        PORT="$(jq -r '.listen_port' "$FILE")"
-
-        case "$TAG" in
-            xhttp) NAME="Vless-xhttp-reality-enc" ;;
-            vless-tcp-reality-enc) NAME="Vless-tcp-reality-enc" ;;
-            snell) NAME="snell" ;;
-            anytls) NAME="anytls" ;;
-            hysteria2) NAME="hysteria2" ;;
-            *) NAME="$TAG" ;;
-        esac
-
-        REMARK="${COUNTRY}-${NAME}"
-
-        case "$TYPE" in
-
-        vless)
-
-            UUID="$(jq -r '.users[0].uuid' "$FILE")"
-            SNI="$(jq -r '.tls.server_name' "$FILE")"
-            XHTTP_PATH="$(jq -r '.transport.path // empty' "$FILE")"
-            XHTTP_MODE="auto"
-            [ -n "$XHTTP_PATH" ] || XHTTP_PATH="${UUID}-xh"
-
-            if jq -e '.tls.reality.enabled == true' "$FILE" >/dev/null 2>&1; then
-
-                SID="$(jq -r '.tls.reality.short_id[0]' "$FILE")"
-
-                INFOFILE="$BASE/info/$TAG"
-
-                if [ -f "$INFOFILE" ]; then
-                    PBK="$(sed -n 's/^PUBLIC_KEY=//p' "$INFOFILE")"
-                else
-                    PBK=""
-                fi
-                VLESS_ENC=""
-                [ -f "$INFOFILE" ] && VLESS_ENC="$(sed -n 's/^VLESS_ENCRYPTION=//p' "$INFOFILE" | head -n 1)"
-                [ -n "$VLESS_ENC" ] || VLESS_ENC="none"
-
-                if [ "$TYPE" = "vless" ] && [ "$(jq -r '.transport.type // empty' "$FILE")" = "xhttp" ]; then
-
-                    PATH_ENC="$(printf '%s' "$XHTTP_PATH" | sed 's|/|%2F|g; s|?|%3F|g; s|&|%26|g; s|=|%3D|g')"
-                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&path=${PATH_ENC}&mode=${XHTTP_MODE}#${REMARK}"
-
-                else
-
-                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}"
-                fi
-
-                echo "$LINK" > "$LINK_DIR/$TAG.txt"
-            fi
-            ;;
-
-        snell)
-
-            PSK="$(jq -r '.psk' "$FILE")"
-            SNELL_MODE="$(jq -r '.mode // "default"' "$FILE")"
-
-            cat > "$LINK_DIR/$TAG.txt" <<EOF
-# Snell v6 没有通用 URI，请使用下面任一客户端配置
-# sing-box 出站 JSON：
-{
-  "type": "snell",
-  "tag": "snell-out",
-  "server": "$IP",
-  "server_port": $PORT,
-  "version": 6,
-  "psk": "$PSK",
-  "mode": "$SNELL_MODE",
-  "reuse": false
-}
-# Mihomo / Clash.Meta（需支持 Snell v6 的版本）：
-proxies:
-  - name: "$REMARK"
-    type: snell
-    server: "$IP"
-    port: $PORT
-    psk: "$PSK"
-    version: 6
-    mode: "$SNELL_MODE"
-    reuse: false
-EOF
-            ;;
-
-        anytls)
-
-            PASSWORD="$(jq -r '.users[0].password' "$FILE")"
-
-            PASSWORD_ENC="$(printf '%s' "$PASSWORD" | sed 's/+/%2B/g; s|/|%2F|g; s/=/%3D/g')"
-
-            SNI="$(jq -r '.tls.server_name // empty' "$FILE")"
-            [ -n "$SNI" ] || SNI="$CERT_SNI"
-
-            echo "anytls://${PASSWORD_ENC}@${HOST}:${PORT}?${TLS_INSECURE}security=tls&sni=${SNI}&fp=chrome&type=tcp&headerType=none#${REMARK}" \
-                > "$LINK_DIR/$TAG.txt"
-            ;;
-
-        hysteria2)
-
-            PASSWORD="$(jq -r '.users[0].password' "$FILE")"
-            OBFS_PASSWORD="$(jq -r '.obfs.password // empty' "$FILE")"
-
-            PASSWORD_ENC="$(printf '%s' "$PASSWORD" | sed 's/+/%2B/g; s|/|%2F|g; s/=/%3D/g')"
-            OBFS_ENC="$(printf '%s' "$OBFS_PASSWORD" | sed 's/+/%2B/g; s|/|%2F|g; s/=/%3D/g')"
-            SNI="$(jq -r '.tls.server_name // empty' "$FILE")"
-            [ -n "$SNI" ] || SNI="$CERT_SNI"
-
-            if [ -n "$OBFS_PASSWORD" ]; then
-                OBFS_QUERY="&obfs=salamander&obfs-password=${OBFS_ENC}"
-            else
-                OBFS_QUERY=""
-            fi
-
-            PIN_QUERY=""
-            [ -n "$CERT_PIN" ] && PIN_QUERY="&pinSHA256=$CERT_PIN"
-
-            echo "hysteria2://${PASSWORD_ENC}@${HOST}:${PORT}/?alpn=h3&sni=${SNI}${TLS_INSECURE_TAIL}${OBFS_QUERY}${PIN_QUERY}#${REMARK}" \
-                > "$LINK_DIR/$TAG.txt"
-            ;;
-
-        esac
-    done
-
-    if [ -x "$BASE/generate-subscription.sh" ]; then
-        SERVER_IP="$IP" "$BASE/generate-subscription.sh" >/dev/null 2>&1 || true
-    fi
-}
-
 list_link_files_in_protocol_order() {
     for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
         [ -f "$LINK_DIR/$_LINK_TAG.txt" ] && printf '%s\n' "$LINK_DIR/$_LINK_TAG.txt"
@@ -3292,7 +3085,16 @@ link_file_display_name() {
 
 show_links() {
 
-    generate_links
+    if [ ! -x "$BASE/generate-links.sh" ]; then
+        install_link_generator >/dev/null 2>&1 || true
+    fi
+
+    if [ -x "$BASE/generate-links.sh" ]; then
+        "$BASE/generate-links.sh"
+    else
+        echo "[!] 缺少 $BASE/generate-links.sh，无法生成分享链接。"
+        return 1
+    fi
 
     echo
     echo "=========================================="
@@ -3595,6 +3397,45 @@ singbox_running() {
         return 0
     fi
     systemd_running && systemctl is-active --quiet sing-box 2>/dev/null
+}
+
+detect_virtualization() {
+    _PVIRT=""
+
+    if command -v systemd-detect-virt >/dev/null 2>&1; then
+        _PVIRT="$(systemd-detect-virt 2>/dev/null | head -n 1)"
+    elif command -v virt-what >/dev/null 2>&1; then
+        _PVIRT="$(virt-what 2>/dev/null | head -n 1)"
+    fi
+
+    if [ -z "$_PVIRT" ] && [ -s /run/systemd/container ]; then
+        _PVIRT="$(sed -n '1p' /run/systemd/container 2>/dev/null)"
+    fi
+
+    if [ -z "$_PVIRT" ] && [ -r /proc/1/environ ]; then
+        _PVIRT="$(tr '\0' '\n' < /proc/1/environ 2>/dev/null | sed -n 's/^container=//p' | head -n 1)"
+    fi
+
+    if [ -z "$_PVIRT" ] && [ -r /proc/1/cgroup ]; then
+        case "$(cat /proc/1/cgroup 2>/dev/null)" in
+            *lxc*) _PVIRT="lxc" ;;
+            *docker*) _PVIRT="docker" ;;
+            *kubepods*) _PVIRT="kubernetes" ;;
+            *podman*) _PVIRT="podman" ;;
+            *openvz*) _PVIRT="openvz" ;;
+        esac
+    fi
+
+    if [ -z "$_PVIRT" ] && [ -r /sys/class/dmi/id/product_name ]; then
+        case "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" in
+            *KVM*|*QEMU*|*Virtual*) _PVIRT="kvm" ;;
+            *VMware*) _PVIRT="vmware" ;;
+            *VirtualBox*) _PVIRT="oracle" ;;
+        esac
+    fi
+
+    [ -n "$_PVIRT" ] || _PVIRT="unknown"
+    printf '%s' "$_PVIRT"
 }
 
 if [ -t 1 ]; then
@@ -4008,6 +3849,44 @@ client_detect_ipv6() {
     return 1
 }
 
+panel_location() {
+    _PN_FAMILY="$1"
+    _PN_JSON="$(curl -"$_PN_FAMILY" -fsSL --max-time 5 https://ipwho.is/ 2>/dev/null || true)"
+    [ -n "$_PN_JSON" ] || return 0
+    printf '%s' "$_PN_JSON" | jq -r '
+        select(.success == true)
+        | [.country, .region, .city]
+        | map(select(. != null and . != ""))
+        | join(", ")
+    ' 2>/dev/null || true
+}
+
+load_panel_netinfo() {
+    PANEL_IPV4=""
+    PANEL_IPV6=""
+    PANEL_LOCATION=""
+
+    if command -v ip >/dev/null 2>&1; then
+        if ip -4 route show default 2>/dev/null | grep -q '^default'; then
+            PANEL_IPV4="$(client_detect_ipv4 2>/dev/null || true)"
+        fi
+        if ip -6 route show default 2>/dev/null | grep -q '^default'; then
+            PANEL_IPV6="$(client_detect_ipv6 2>/dev/null || true)"
+        fi
+    else
+        PANEL_IPV4="$(client_detect_ipv4 2>/dev/null || true)"
+        PANEL_IPV6="$(client_detect_ipv6 2>/dev/null || true)"
+    fi
+
+    if [ -n "$PANEL_IPV4" ]; then
+        PANEL_LOCATION="$(panel_location 4 2>/dev/null || true)"
+    fi
+    if [ -z "$PANEL_LOCATION" ] && [ -n "$PANEL_IPV6" ]; then
+        PANEL_LOCATION="$(panel_location 6 2>/dev/null || true)"
+    fi
+    [ -n "$PANEL_LOCATION" ] || PANEL_LOCATION="未知"
+}
+
 client_ip_valid() {
     case "$1" in
         ''|*[!0-9A-Fa-f:.]*) return 1 ;;
@@ -4368,6 +4247,8 @@ update_script() {
     exec /usr/local/bin/sing-box-manager
 }
 
+load_panel_netinfo
+
 while :; do
 
     [ -t 1 ] && clear 2>/dev/null || true
@@ -4399,19 +4280,42 @@ while :; do
     [ -n "$OS_LABEL" ] || OS_LABEL="$(uname -s 2>/dev/null)"
     [ -n "$OS_LABEL" ] || OS_LABEL="Linux"
 
-    if systemd_running; then
+    PANEL_KERNEL="$(uname -r 2>/dev/null | cut -d- -f1)"
+    [ -n "$PANEL_KERNEL" ] || PANEL_KERNEL="unknown"
+
+    case "$(uname -m 2>/dev/null)" in
+        x86_64|amd64) PANEL_CPU="amd64" ;;
+        aarch64|arm64) PANEL_CPU="arm64" ;;
+        armv7l|armv7) PANEL_CPU="armv7" ;;
+        *) PANEL_CPU="$(uname -m 2>/dev/null)" ;;
+    esac
+    [ -n "$PANEL_CPU" ] || PANEL_CPU="unknown"
+
+    PANEL_VIRT="$(detect_virtualization 2>/dev/null)"
+    [ -n "$PANEL_VIRT" ] || PANEL_VIRT="unknown"
+
+    PANEL_BBR="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null | tr -d ' \r\n')"
+    if [ -z "$PANEL_BBR" ]; then
+        PANEL_BBR="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null | tr -d ' \r\n')"
+    fi
+    [ -n "$PANEL_BBR" ] || PANEL_BBR="未知"
+
+    if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
+        INIT_MODE="未安装"
+        SVC_STATE="${C_RED}未安装${C_RESET}"
+    elif systemd_running; then
         INIT_MODE="systemd"
         if systemctl is-active --quiet sing-box 2>/dev/null; then
-            SVC_STATE="${C_GREEN}● 运行中${C_RESET}"
+            SVC_STATE="${C_GREEN}运行中${C_RESET}"
         else
-            SVC_STATE="${C_RED}○ 已停止${C_RESET}"
+            SVC_STATE="${C_YELLOW}未启动${C_RESET}"
         fi
     else
         INIT_MODE="direct"
         if pgrep -f "^$BIN" >/dev/null 2>&1; then
-            SVC_STATE="${C_GREEN}● 运行中${C_RESET}"
+            SVC_STATE="${C_GREEN}运行中${C_RESET}"
         else
-            SVC_STATE="${C_RED}○ 已停止${C_RESET}"
+            SVC_STATE="${C_YELLOW}未启动${C_RESET}"
         fi
     fi
 
@@ -4444,9 +4348,12 @@ while :; do
     printf '%b\n' "  ${C_CYAN}             sing-box 管理面板${C_RESET}"
     printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
-    printf '%b\n' "  系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  模式: ${C_CYAN}${INIT_MODE}${C_RESET}"
-    printf '%b\n' "  sing-box 内核 ${C_CYAN}${VER}${C_RESET}: ${SVC_STATE}"
-    printf '%b\n' "  脚本版本: ${C_CYAN}${SCRIPT_VER}${C_RESET}"
+    printf '%b\n' "  系统:${C_CYAN}${OS_LABEL}${C_RESET}  内核:${C_CYAN}${PANEL_KERNEL}${C_RESET}  处理器:${C_CYAN}${PANEL_CPU}${C_RESET}  虚拟化:${C_CYAN}${PANEL_VIRT}${C_RESET}  BBR算法:${C_CYAN}${PANEL_BBR}${C_RESET}"
+    printf '%b\n' "  本地IPV4地址：${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}   本地IPV6地址：${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
+    printf '%b\n' "  服务器地区：${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
+    printf '%b\n' "  Sing-box状态：${SVC_STATE}"
+    echo
+    printf '%b\n' "  sing-box 版本: ${C_CYAN}${VER}${C_RESET}  |  模式: ${C_CYAN}${INIT_MODE}${C_RESET}  |  脚本版本: ${C_CYAN}${SCRIPT_VER}${C_RESET}"
     printf '%b\n' "  客户端地址: ${C_CYAN}${CLIENT_ADDR}${C_RESET}  |  节点: ${NODE_COUNT}"
     printf '%b\n' "  订阅服务: ${SUB_STATE}  |  回国流量屏蔽: ${BLOCK_STATE}"
     echo
