@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.1"
+SCRIPT_VERSION="2026.12.22.2"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -721,14 +721,7 @@ install_singbox() {
 ask_cert_domain() {
 
     echo
-    echo "=========================================="
-    echo " 证书域名"
-    echo "=========================================="
-    echo
-    echo "支持：普通域名（example.com）、IPv4、IPv6"
-    echo "证书由 ssl.641666.xyz 生成：100 年、自签、CN 与 SAN 均为该域名/IP。"
-    echo
-    printf "证书域名/IP [%s]: " "$CERT_SNI"
+    printf "请输入统一伪装域名 (SNI) [默认: %s]: " "$CERT_SNI"
     read CERT_INPUT
 
     CERT_INPUT="$(printf '%s' "$CERT_INPUT" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
@@ -1049,7 +1042,7 @@ set_cert_dir() {
 
     if [ -z "$NEW_SNI" ]; then
         echo "[!] 无法从证书解析域名（证书无 CN/SAN）或未安装 openssl。"
-        printf "请输入证书域名（SNI）: "
+        printf "请输入统一伪装域名 (SNI) [默认: %s]: " "$CERT_DEFAULT_SNI"
         read NEW_SNI
     fi
 
@@ -1570,12 +1563,6 @@ add_xhttp() {
     # 甬哥配置：XHTTP 路径为 <UUID>-xh；同一节点的客户端必须使用相同路径
     XHTTP_PATH="${UUID}-xh"
 
-    echo
-    printf "SNI [%s]: " "$CERT_SNI"
-    read X
-
-    [ -n "$X" ] && SNI="$X"
-
     cat > "$FILE" <<EOF
 {
   "type": "vless",
@@ -1651,12 +1638,6 @@ add_vless_tcp() {
 
     SNI="$CERT_SNI"
     PORT="${1:-40443}"
-
-    echo
-    printf "SNI [%s]: " "$CERT_SNI"
-    read X
-
-    [ -n "$X" ] && SNI="$X"
 
     cat > "$FILE" <<EOF
 {
