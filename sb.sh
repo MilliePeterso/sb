@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.11"
+SCRIPT_VERSION="2026.12.21.12"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -4374,9 +4374,9 @@ while :; do
     printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
     printf '%b\n' "  系统:${C_CYAN}${OS_LABEL}${C_RESET} | 虚拟化:${C_CYAN}${PANEL_VIRT}${C_RESET}"
-    printf '%b\n' "  回国流量屏蔽：${BLOCK_STATE} | 节点: ${NODE_COUNT}"
     printf '%b\n' "  本地IPV4地址：${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}   本地IPV6地址：${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
     printf '%b\n' "  服务器地区：${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
+    printf '%b\n' "  回国流量屏蔽：${BLOCK_STATE} | 节点: ${NODE_COUNT}"
     echo
     printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
