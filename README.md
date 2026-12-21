@@ -1,6 +1,6 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-当前 `sb.sh` 版本：`2026.12.21.4`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.21.5`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -24,7 +24,7 @@ wget -qO /tmp/sb.sh https://github.com/MilliePeterso/sb/raw/main/sb.sh && sh /tm
 curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh -o /tmp/sb.sh && sh /tmp/sb.sh
 ```
 
-> 脚本体积约 138 KiB，请先下载到 `/tmp/sb.sh` 再执行；交互输入不会被下载过程占用。
+> 脚本体积约 139 KiB，请先下载到 `/tmp/sb.sh` 再执行；交互输入不会被下载过程占用。
 
 部署完成后管理命令：
 
@@ -36,7 +36,7 @@ sb
 
 ## 管理面板
 
-安装后输入 `sb` 进入。面板顶部显示系统、内核、处理器、虚拟化、BBR 算法、本地 IPv4/IPv6 地址、服务器地区、Sing-box 状态；下方继续显示 sing-box 版本、运行模式、脚本版本、客户端地址、节点数、订阅服务状态和回国流量屏蔽状态。本地 IPv4/IPv6 与服务器地区在进入面板时通过公网 IP 检测服务获取，无对应地址或检测失败时显示 `无IPV4` / `无IPV6` / `未知`。菜单按「节点管理 / 服务与网络 / 配置与更新 / 系统」分组，并使用 `[编号]` 与终端颜色显示。客户端地址可在 `[9] V4/V6订阅切换` 中切换 IPv4 / IPv6。
+安装后输入 `sb` 进入。面板顶部显示系统、内核、处理器、虚拟化、BBR 算法、本地 IPv4/IPv6 地址、服务器地区，以及合并为一行的 Sing-box / 订阅服务 / 回国流量屏蔽状态；下方继续显示 sing-box 版本、运行模式、脚本版本、客户端地址和节点数。本地 IPv4/IPv6 在进入面板时检测，检测服务失败会回退 `/etc/sing-box/server-ip` 和网卡全局地址；服务器地区依次尝试 ipwho.is、ip-api.com、ip.fm，仍失败时回退 `/etc/sing-box/server-info` 中记录的国家代码，仍为空显示 `未知`。菜单按「节点管理 / 服务与网络 / 配置与更新 / 系统」分组，并使用 `[编号]` 与终端颜色显示。客户端地址可在 `[9] V4/V6订阅切换` 中切换 IPv4 / IPv6。
 
 `[3] 服务状态` 全部以中文显示：运行模式、sing-box 主服务与订阅服务的运行状态、开机自启和进程号；不输出英文状态原文。
 

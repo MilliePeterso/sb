@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.4"
+SCRIPT_VERSION="2026.12.21.5"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -3851,14 +3851,28 @@ client_detect_ipv6() {
 
 panel_location() {
     _PN_FAMILY="$1"
-    _PN_JSON="$(curl -"$_PN_FAMILY" -fsSL --max-time 5 https://ipwho.is/ 2>/dev/null || true)"
-    [ -n "$_PN_JSON" ] || return 0
-    printf '%s' "$_PN_JSON" | jq -r '
-        select(.success == true)
-        | [.country, .region, .city]
-        | map(select(. != null and . != ""))
-        | join(", ")
-    ' 2>/dev/null || true
+
+    for _PN_URL in \
+        "https://ipwho.is/" \
+        "http://ip-api.com/json/?fields=status,country,regionName,city"; do
+        _PN_JSON="$(curl -"$_PN_FAMILY" -fsSL --max-time 5 "$_PN_URL" 2>/dev/null || true)"
+        [ -n "$_PN_JSON" ] || continue
+        _PN_LOC="$(printf '%s' "$_PN_JSON" | jq -r '
+            if (.success == false) or (.status == "fail") or (.error == true) then empty
+            else
+                [(.country_name // .country // empty),
+                 (.region // .regionName // empty),
+                 (.city // empty)]
+                | map(select(. != null and . != ""))
+                | if length > 0 then join(", ") else empty end
+            end
+        ' 2>/dev/null)"
+        [ -n "$_PN_LOC" ] && { printf '%s' "$_PN_LOC"; return 0; }
+    done
+
+    _PN_LOC="$(curl -"$_PN_FAMILY" -fsSL --max-time 5 https://ip.fm 2>/dev/null | sed -n 's/^Location: //p' | head -n 1)"
+    [ -n "$_PN_LOC" ] && { printf '%s' "$_PN_LOC"; return 0; }
+    return 1
 }
 
 load_panel_netinfo() {
@@ -3866,23 +3880,39 @@ load_panel_netinfo() {
     PANEL_IPV6=""
     PANEL_LOCATION=""
 
-    if command -v ip >/dev/null 2>&1; then
-        if ip -4 route show default 2>/dev/null | grep -q '^default'; then
-            PANEL_IPV4="$(client_detect_ipv4 2>/dev/null || true)"
-        fi
-        if ip -6 route show default 2>/dev/null | grep -q '^default'; then
-            PANEL_IPV6="$(client_detect_ipv6 2>/dev/null || true)"
-        fi
-    else
-        PANEL_IPV4="$(client_detect_ipv4 2>/dev/null || true)"
-        PANEL_IPV6="$(client_detect_ipv6 2>/dev/null || true)"
+    PANEL_IPV4="$(client_detect_ipv4 2>/dev/null || true)"
+    PANEL_IPV6="$(client_detect_ipv6 2>/dev/null || true)"
+
+    _PN_SAVED_IP="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_PN_SAVED_IP" ] && client_ip_valid "$_PN_SAVED_IP"; then
+        case "$_PN_SAVED_IP" in
+            *:*) [ -n "$PANEL_IPV6" ] || PANEL_IPV6="$_PN_SAVED_IP" ;;
+            *) [ -n "$PANEL_IPV4" ] || PANEL_IPV4="$_PN_SAVED_IP" ;;
+        esac
     fi
 
-    if [ -n "$PANEL_IPV4" ]; then
-        PANEL_LOCATION="$(panel_location 4 2>/dev/null || true)"
+    if command -v ip >/dev/null 2>&1; then
+        if [ -z "$PANEL_IPV4" ]; then
+            PANEL_IPV4="$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | head -n 1 | cut -d/ -f1)"
+        fi
+        if [ -z "$PANEL_IPV6" ]; then
+            PANEL_IPV6="$(ip -6 -o addr show scope global 2>/dev/null | awk '{print $4}' | head -n 1 | cut -d/ -f1)"
+        fi
     fi
-    if [ -z "$PANEL_LOCATION" ] && [ -n "$PANEL_IPV6" ]; then
+
+    if [ -z "$PANEL_IPV4" ] && [ -n "$PANEL_IPV6" ]; then
         PANEL_LOCATION="$(panel_location 6 2>/dev/null || true)"
+        if [ -z "$PANEL_LOCATION" ]; then
+            PANEL_LOCATION="$(panel_location 4 2>/dev/null || true)"
+        fi
+    else
+        PANEL_LOCATION="$(panel_location 4 2>/dev/null || true)"
+        if [ -z "$PANEL_LOCATION" ]; then
+            PANEL_LOCATION="$(panel_location 6 2>/dev/null || true)"
+        fi
+    fi
+    if [ -z "$PANEL_LOCATION" ]; then
+        PANEL_LOCATION="$(sed -n 's/^COUNTRY=//p' "$BASE/server-info" 2>/dev/null | head -n 1 | tr -d ' \r\n')"
     fi
     [ -n "$PANEL_LOCATION" ] || PANEL_LOCATION="未知"
 }
@@ -3899,15 +3929,10 @@ client_address_menu() {
     _CUR="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
     [ -n "$_CUR" ] || _CUR="未设置"
 
-    _V4=""
-    _V6=""
-    if command -v ip >/dev/null 2>&1; then
-        ip -4 addr show scope global 2>/dev/null | grep -q 'inet ' && _V4="$(client_detect_ipv4 || true)"
-        ip -6 addr show scope global 2>/dev/null | grep -q 'inet6' && _V6="$(client_detect_ipv6 || true)"
-    else
-        _V4="$(client_detect_ipv4 || true)"
-        _V6="$(client_detect_ipv6 || true)"
-    fi
+    _V4="$(client_detect_ipv4 2>/dev/null || true)"
+    _V6="$(client_detect_ipv6 2>/dev/null || true)"
+    [ -n "$_V4" ] || _V4="$PANEL_IPV4"
+    [ -n "$_V6" ] || _V6="$PANEL_IPV6"
 
     ui_title "V4/V6订阅切换"
     printf '%b\n' "  当前地址: ${C_CYAN}${_CUR}${C_RESET}"
@@ -4351,11 +4376,10 @@ while :; do
     printf '%b\n' "  系统:${C_CYAN}${OS_LABEL}${C_RESET}  内核:${C_CYAN}${PANEL_KERNEL}${C_RESET}  处理器:${C_CYAN}${PANEL_CPU}${C_RESET}  虚拟化:${C_CYAN}${PANEL_VIRT}${C_RESET}  BBR算法:${C_CYAN}${PANEL_BBR}${C_RESET}"
     printf '%b\n' "  本地IPV4地址：${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}   本地IPV6地址：${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
     printf '%b\n' "  服务器地区：${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
-    printf '%b\n' "  Sing-box状态：${SVC_STATE}"
+    printf '%b\n' "  Sing-box状态：${SVC_STATE}  |  订阅服务：${SUB_STATE}  |  回国流量屏蔽：${BLOCK_STATE}"
     echo
     printf '%b\n' "  sing-box 版本: ${C_CYAN}${VER}${C_RESET}  |  模式: ${C_CYAN}${INIT_MODE}${C_RESET}  |  脚本版本: ${C_CYAN}${SCRIPT_VER}${C_RESET}"
     printf '%b\n' "  客户端地址: ${C_CYAN}${CLIENT_ADDR}${C_RESET}  |  节点: ${NODE_COUNT}"
-    printf '%b\n' "  订阅服务: ${SUB_STATE}  |  回国流量屏蔽: ${BLOCK_STATE}"
     echo
     printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
     printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 添加配置          ${C_GREEN}[2]${C_RESET} 分享链接 / 订阅"
