@@ -9,8 +9,8 @@
 #   Ubuntu
 #
 # Protocol:
-#   Vless-tcp-reality-enc（VLESS + TCP + REALITY + VLESS Encryption）
-#   Vless-xhttp-reality-enc（VLESS + XHTTP + REALITY + VLESS Encryption）
+#   Vless-tcp-reality-enc（VLESS + TCP + REALITY + Vision + VLESS Encryption）
+#   Vless-xhttp-reality-enc（VLESS + XHTTP + REALITY + Vision + VLESS Encryption）
 #   Snell v6（流量塑形混淆）
 #   AnyTLS（TLS + 填充方案）
 #   Hysteria2（TLS + Salamander QUIC 混淆）
@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.1"
+SCRIPT_VERSION="2026.12.21.2"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -976,7 +976,7 @@ cert_using_external() {
     [ "${CERT_EXTERNAL:-0}" = "1" ]
 }
 
-# 把当前证书路径/SNI 同步到已有节点（REALITY 同步 SNI、握手目标与 XHTTP host）
+# 把当前证书路径/SNI 同步到已有节点（REALITY 同步 SNI 与握手目标）
 apply_cert_paths() {
 
     CHANGED=""
@@ -995,10 +995,6 @@ apply_cert_paths() {
               'if .tls.reality.enabled == true then
                  .tls.server_name = $sni
                  | .tls.reality.handshake.server = $sni
-                 | if (.transport | type) == "object"
-                   then .transport.host = $sni
-                   else .
-                   end
                else
                  .tls.certificate_path = $crt
                  | .tls.key_path = $key
@@ -1328,6 +1324,96 @@ ensure_vless_encryption_for_tag() {
     return 1
 }
 
+apply_vless_reality_profile() {
+    _VP_TAG="$1"
+    _VP_FILE="$BASE/inbounds/$_VP_TAG.json"
+    [ -f "$_VP_FILE" ] || return 0
+    command_exists jq || return 0
+    jq -e '.type == "vless"' "$_VP_FILE" >/dev/null 2>&1 || return 0
+
+    _VP_DEC="$(jq -r '.decryption // empty' "$_VP_FILE" 2>/dev/null)"
+    if [ -z "$_VP_DEC" ] || [ "$_VP_DEC" = "none" ]; then
+        return 0
+    fi
+
+    _VP_NEW="$BASE/.vless-profile.$_VP_TAG.$$.json"
+
+    if [ "$_VP_TAG" = "xhttp" ]; then
+        jq -e '.transport.type == "xhttp"' "$_VP_FILE" >/dev/null 2>&1 || return 0
+
+        _VP_UUID="$(jq -r '.users[0].uuid // empty' "$_VP_FILE" 2>/dev/null)"
+        [ -n "$_VP_UUID" ] || return 0
+        _VP_PATH="${_VP_UUID}-xh"
+
+        if jq --arg path "$_VP_PATH" '
+            .users |= map(. + {flow: "xtls-rprx-vision"})
+            | del(.tls.alpn)
+            | .transport.mode = "auto"
+            | del(.transport.host)
+            | .transport.path = $path
+            | .transport.x_padding_bytes = "100-1000"
+            | del(
+                .transport.x_padding_obfs_mode,
+                .transport.x_padding_key,
+                .transport.x_padding_header,
+                .transport.x_padding_placement,
+                .transport.x_padding_method
+              )
+        ' "$_VP_FILE" > "$_VP_NEW" 2>/dev/null; then
+            if ! cmp -s "$_VP_NEW" "$_VP_FILE"; then
+                mv -f "$_VP_NEW" "$_VP_FILE"
+                chmod 600 "$_VP_FILE" 2>/dev/null || true
+                echo "[+] 已为 $_VP_TAG 应用甬哥参数（Vision / XHTTP auto / 默认 padding）。"
+            else
+                rm -f "$_VP_NEW"
+            fi
+        else
+            rm -f "$_VP_NEW"
+            echo "[!] $_VP_TAG 配置写入甬哥参数失败，已保留原配置。"
+            return 1
+        fi
+
+        _VP_INFO="$BASE/info/$_VP_TAG"
+        if [ -f "$_VP_INFO" ]; then
+            _VP_INFO_TMP="$_VP_INFO.$$.tmp"
+            if awk -v path="$_VP_PATH" '
+                BEGIN { found = 0 }
+                /^PATH=/ { print "PATH=" path; found = 1; next }
+                { print }
+                END { if (!found) print "PATH=" path }
+            ' "$_VP_INFO" > "$_VP_INFO_TMP" 2>/dev/null; then
+                if ! cmp -s "$_VP_INFO_TMP" "$_VP_INFO"; then
+                    mv -f "$_VP_INFO_TMP" "$_VP_INFO"
+                    chmod 600 "$_VP_INFO" 2>/dev/null || true
+                else
+                    rm -f "$_VP_INFO_TMP"
+                fi
+            else
+                rm -f "$_VP_INFO_TMP"
+            fi
+        fi
+    else
+        if jq '
+            .users |= map(. + {flow: "xtls-rprx-vision"})
+            | del(.tls.alpn)
+        ' "$_VP_FILE" > "$_VP_NEW" 2>/dev/null; then
+            if ! cmp -s "$_VP_NEW" "$_VP_FILE"; then
+                mv -f "$_VP_NEW" "$_VP_FILE"
+                chmod 600 "$_VP_FILE" 2>/dev/null || true
+                echo "[+] 已为 $_VP_TAG 应用甬哥参数（Vision）。"
+            else
+                rm -f "$_VP_NEW"
+            fi
+        else
+            rm -f "$_VP_NEW"
+            echo "[!] $_VP_TAG 配置写入甬哥参数失败，已保留原配置。"
+            return 1
+        fi
+    fi
+
+    return 0
+}
+
 apply_protocol_defaults() {
     _F="$BASE/inbounds/anytls.json"
     if [ -f "$_F" ] && command_exists jq; then
@@ -1341,6 +1427,8 @@ apply_protocol_defaults() {
 
     ensure_vless_encryption_for_tag xhttp
     ensure_vless_encryption_for_tag vless-tcp-reality-enc
+    apply_vless_reality_profile xhttp
+    apply_vless_reality_profile vless-tcp-reality-enc
     return 0
 }
 
@@ -1460,7 +1548,7 @@ generate_vless_encryption() {
 }
 
 # ==========================================================
-# Vless-xhttp-reality-enc（VLESS + XHTTP + REALITY + VLESS Encryption）
+# Vless-xhttp-reality-enc（VLESS + XHTTP + REALITY + Vision + VLESS Encryption）
 # ==========================================================
 
 add_xhttp() {
@@ -1479,8 +1567,8 @@ add_xhttp() {
 
     SNI="$CERT_SNI"
     PORT="${1:-40444}"
-    # 随机路径，避免固定特征；同一节点的客户端必须使用相同路径
-    XHTTP_PATH="/$(generate_uuid | tr -d '-' | cut -c1-12)"
+    # 甬哥配置：XHTTP 路径为 <UUID>-xh；同一节点的客户端必须使用相同路径
+    XHTTP_PATH="${UUID}-xh"
 
     echo
     printf "SNI [%s]: " "$CERT_SNI"
@@ -1497,16 +1585,14 @@ add_xhttp() {
   "users": [
     {
       "name": "user1",
-      "uuid": "$UUID"
+      "uuid": "$UUID",
+      "flow": "xtls-rprx-vision"
     }
   ],
   "decryption": "$VLESS_DECRYPTION",
   "tls": {
     "enabled": true,
     "server_name": "$SNI",
-    "alpn": [
-      "h2"
-    ],
     "min_version": "1.3",
     "reality": {
       "enabled": true,
@@ -1523,14 +1609,8 @@ add_xhttp() {
   "transport": {
     "type": "xhttp",
     "mode": "auto",
-    "host": "$SNI",
     "path": "$XHTTP_PATH",
-    "x_padding_bytes": "100-1000",
-    "x_padding_obfs_mode": true,
-    "x_padding_key": "x_padding",
-    "x_padding_header": "X-Cache",
-    "x_padding_placement": "header",
-    "x_padding_method": "tokenish"
+    "x_padding_bytes": "100-1000"
   }
 }
 EOF
@@ -1552,7 +1632,7 @@ EOF
 }
 
 # ==========================================================
-# Vless-tcp-reality-enc（VLESS + TCP + REALITY + VLESS Encryption）
+# Vless-tcp-reality-enc（VLESS + TCP + REALITY + Vision + VLESS Encryption）
 # ==========================================================
 
 add_vless_tcp() {
@@ -1587,16 +1667,14 @@ add_vless_tcp() {
   "users": [
     {
       "name": "user1",
-      "uuid": "$UUID"
+      "uuid": "$UUID",
+      "flow": "xtls-rprx-vision"
     }
   ],
   "decryption": "$VLESS_DECRYPTION",
   "tls": {
     "enabled": true,
     "server_name": "$SNI",
-    "alpn": [
-      "h2"
-    ],
     "min_version": "1.3",
     "reality": {
       "enabled": true,
@@ -2233,14 +2311,9 @@ for F in $INBOUND_FILES; do
             SID="$(jq -r '.tls.reality.short_id[0]' "$F")"
 
             if [ "$(jq -r '.transport.type // empty' "$F")" = "xhttp" ]; then
-                XHTTP_PATH="$(jq -r '.transport.path // "/xhttp"' "$F")"
-                XHTTP_MODE="stream-one"
-                PAD_BYTES="$(jq -r '.transport.x_padding_bytes // "100-1000"' "$F")"
-                PAD_OBFS="$(jq -r '.transport.x_padding_obfs_mode // false' "$F")"
-                PAD_KEY="$(jq -r '.transport.x_padding_key // "x_padding"' "$F")"
-                PAD_HEADER="$(jq -r '.transport.x_padding_header // "X-Padding"' "$F")"
-                PAD_PLACEMENT="$(jq -r '.transport.x_padding_placement // "header"' "$F")"
-                PAD_METHOD="$(jq -r '.transport.x_padding_method // "repeat-x"' "$F")"
+                XHTTP_PATH="$(jq -r '.transport.path // empty' "$F")"
+                [ -n "$XHTTP_PATH" ] || XHTTP_PATH="${UUID}-xh"
+                XHTTP_MODE="auto"
 
                 cat >> "$YAML_TMP" <<EOF
   - name: "$REMARK"
@@ -2252,8 +2325,8 @@ for F in $INBOUND_FILES; do
     tls: true
     network: xhttp
     servername: "$SNI"
-    alpn: [h2]
     client-fingerprint: chrome
+    flow: xtls-rprx-vision
     reality-opts:
       public-key: "$PBK"
       short-id: "$SID"
@@ -2261,14 +2334,7 @@ for F in $INBOUND_FILES; do
     encryption: "$VLESS_ENC"
     xhttp-opts:
       path: "$XHTTP_PATH"
-      host: "$SNI"
       mode: "$XHTTP_MODE"
-      x-padding-bytes: "$PAD_BYTES"
-      x-padding-obfs-mode: $PAD_OBFS
-      x-padding-key: "$PAD_KEY"
-      x-padding-header: "$PAD_HEADER"
-      x-padding-placement: "$PAD_PLACEMENT"
-      x-padding-method: "$PAD_METHOD"
 EOF
             else
                 cat >> "$YAML_TMP" <<EOF
@@ -2281,8 +2347,8 @@ EOF
     tls: true
     network: tcp
     servername: "$SNI"
-    alpn: [h2]
     client-fingerprint: chrome
+    flow: xtls-rprx-vision
     reality-opts:
       public-key: "$PBK"
       short-id: "$SID"
@@ -3090,8 +3156,9 @@ generate_links() {
 
             UUID="$(jq -r '.users[0].uuid' "$FILE")"
             SNI="$(jq -r '.tls.server_name' "$FILE")"
-            XHTTP_PATH="$(jq -r '.transport.path' "$FILE")"
-            XHTTP_MODE="stream-one"
+            XHTTP_PATH="$(jq -r '.transport.path // empty' "$FILE")"
+            XHTTP_MODE="auto"
+            [ -n "$XHTTP_PATH" ] || XHTTP_PATH="${UUID}-xh"
 
             if jq -e '.tls.reality.enabled == true' "$FILE" >/dev/null 2>&1; then
 
@@ -3111,26 +3178,11 @@ generate_links() {
                 if [ "$TYPE" = "vless" ] && [ "$(jq -r '.transport.type // empty' "$FILE")" = "xhttp" ]; then
 
                     PATH_ENC="$(printf '%s' "$XHTTP_PATH" | sed 's|/|%2F|g; s|?|%3F|g; s|&|%26|g; s|=|%3D|g')"
-
-                    # XHTTP 额外混淆参数通过 v2rayN 的 extra（URL 编码 JSON）传递
-                    EXTRA_JSON="$(jq -cn \
-                        --arg mode "$XHTTP_MODE" \
-                        '{
-                          mode: $mode,
-                          xPaddingBytes: "100-1000",
-                          xPaddingObfsMode: true,
-                          xPaddingKey: "x_padding",
-                          xPaddingHeader: "X-Cache",
-                          xPaddingPlacement: "header",
-                          xPaddingMethod: "tokenish"
-                        }')"
-                    EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | jq -sRr @uri)"
-
-                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}"
+                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&path=${PATH_ENC}&mode=${XHTTP_MODE}#${REMARK}"
 
                 else
 
-                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none&alpn=h2#${REMARK}"
+                    LINK="vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}"
                 fi
 
                 echo "$LINK" > "$LINK_DIR/$TAG.txt"
@@ -4658,8 +4710,9 @@ for FILE in "$BASE/inbounds"/*.json; do
 
             SNI="$(jq -r '.tls.server_name' "$FILE")"
             SID="$(jq -r '.tls.reality.short_id[0]' "$FILE")"
-            XHTTP_PATH="$(jq -r '.transport.path' "$FILE")"
-            XHTTP_MODE="stream-one"
+            XHTTP_PATH="$(jq -r '.transport.path // empty' "$FILE")"
+            XHTTP_MODE="auto"
+            [ -n "$XHTTP_PATH" ] || XHTTP_PATH="${UUID}-xh"
 
             INFOFILE="$BASE/info/$TAG"
 
@@ -4675,27 +4728,15 @@ for FILE in "$BASE/inbounds"/*.json; do
             if [ "$(jq -r '.transport.type // empty' "$FILE")" = "xhttp" ]; then
 
                 PATH_ENC="$(printf '%s' "$XHTTP_PATH" | sed 's|/|%2F|g; s|?|%3F|g; s|&|%26|g; s|=|%3D|g')"
-                EXTRA_JSON="$(jq -cn \
-                    --arg mode "$XHTTP_MODE" \
-                    '{
-                      mode: $mode,
-                      xPaddingBytes: "100-1000",
-                      xPaddingObfsMode: true,
-                      xPaddingKey: "x_padding",
-                      xPaddingHeader: "X-Cache",
-                      xPaddingPlacement: "header",
-                      xPaddingMethod: "tokenish"
-                    }')"
-                EXTRA_ENC="$(printf '%s' "$EXTRA_JSON" | jq -sRr @uri)"
 
                 printf '%s\n' \
-                    "vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&host=${SNI}&path=${PATH_ENC}&mode=${XHTTP_MODE}&x_padding_bytes=100-1000&alpn=h2&extra=${EXTRA_ENC}#${REMARK}" \
+                    "vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=xhttp&path=${PATH_ENC}&mode=${XHTTP_MODE}#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
 
             else
 
                 printf '%s\n' \
-                    "vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none&alpn=h2#${REMARK}" \
+                    "vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
             fi
         fi

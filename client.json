@@ -31,13 +31,11 @@
       "server": "YOUR_SERVER_IP",
       "server_port": 40443,
       "uuid": "00000000-0000-0000-0000-000000000002",
+      "flow": "xtls-rprx-vision",
       "encryption": "mlkem768x25519plus.native.0rtt.CHANGE_ME_VLESS_TCP_PUBLIC_KEY",
       "tls": {
         "enabled": true,
         "server_name": "www.analog.com",
-        "alpn": [
-          "h2"
-        ],
         "utls": {
           "enabled": true,
           "fingerprint": "chrome"
@@ -56,13 +54,11 @@
       "server": "YOUR_SERVER_IP",
       "server_port": 40444,
       "uuid": "00000000-0000-0000-0000-000000000001",
+      "flow": "xtls-rprx-vision",
       "encryption": "mlkem768x25519plus.native.0rtt.CHANGE_ME_VLESS_XHTTP_PUBLIC_KEY",
       "tls": {
         "enabled": true,
         "server_name": "www.analog.com",
-        "alpn": [
-          "h2"
-        ],
         "utls": {
           "enabled": true,
           "fingerprint": "chrome"
@@ -76,15 +72,9 @@
       },
       "transport": {
         "type": "xhttp",
-        "mode": "stream-one",
-        "host": "www.analog.com",
-        "path": "/7f3a9c2e5b1d",
-        "x_padding_bytes": "100-1000",
-        "x_padding_obfs_mode": true,
-        "x_padding_key": "x_padding",
-        "x_padding_header": "X-Cache",
-        "x_padding_placement": "header",
-        "x_padding_method": "tokenish"
+        "mode": "auto",
+        "path": "00000000-0000-0000-0000-000000000001-xh",
+        "x_padding_bytes": "100-1000"
       }
     },
     {
