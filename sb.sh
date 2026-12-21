@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.8"
+SCRIPT_VERSION="2026.12.21.9"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -4373,12 +4373,10 @@ while :; do
     printf '%b\n' "  ${C_CYAN}             sing-box 管理面板${C_RESET}"
     printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
-    printf '%b\n' "  系统:${C_CYAN}${OS_LABEL}${C_RESET}  内核:${C_CYAN}${PANEL_KERNEL}${C_RESET}  处理器:${C_CYAN}${PANEL_CPU}${C_RESET}  虚拟化:${C_CYAN}${PANEL_VIRT}${C_RESET}  BBR算法:${C_CYAN}${PANEL_BBR}${C_RESET}"
+    printf '%b\n' "  系统:${C_CYAN}${OS_LABEL}${C_RESET} | 虚拟化:${C_CYAN}${PANEL_VIRT}${C_RESET}"
+    printf '%b\n' "  回国流量屏蔽：${BLOCK_STATE} | 节点: ${NODE_COUNT}"
     printf '%b\n' "  本地IPV4地址：${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}   本地IPV6地址：${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
     printf '%b\n' "  服务器地区：${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
-    printf '%b\n' "  Sing-box状态：${SVC_STATE}  |  订阅服务：${SUB_STATE}  |  回国流量屏蔽：${BLOCK_STATE}"
-    echo
-    printf '%b\n' "  sing-box 版本: ${C_CYAN}${VER}${C_RESET}  |  模式: ${C_CYAN}${INIT_MODE}${C_RESET}  |  节点: ${NODE_COUNT}"
     printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
     printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
