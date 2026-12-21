@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.5"
+SCRIPT_VERSION="2026.12.21.6"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -4377,9 +4377,7 @@ while :; do
     printf '%b\n' "  本地IPV4地址：${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}   本地IPV6地址：${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
     printf '%b\n' "  服务器地区：${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
     printf '%b\n' "  Sing-box状态：${SVC_STATE}  |  订阅服务：${SUB_STATE}  |  回国流量屏蔽：${BLOCK_STATE}"
-    echo
-    printf '%b\n' "  sing-box 版本: ${C_CYAN}${VER}${C_RESET}  |  模式: ${C_CYAN}${INIT_MODE}${C_RESET}  |  脚本版本: ${C_CYAN}${SCRIPT_VER}${C_RESET}"
-    printf '%b\n' "  客户端地址: ${C_CYAN}${CLIENT_ADDR}${C_RESET}  |  节点: ${NODE_COUNT}"
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
     echo
     printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
     printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 添加配置          ${C_GREEN}[2]${C_RESET} 分享链接 / 订阅"
