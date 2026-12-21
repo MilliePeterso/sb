@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.15"
+SCRIPT_VERSION="2026.12.21.16"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -3019,21 +3019,7 @@ init_client_address() {
     fi
 
     _PICK=""
-    if [ -n "$_V4" ] && [ -n "$_V6" ]; then
-        ui_title "V4/V6订阅切换"
-        printf '%b\n' "  检测到 IPv4: ${C_CYAN}${_V4}${C_RESET}"
-        printf '%b\n' "  检测到 IPv6: ${C_CYAN}${_V6}${C_RESET}"
-        echo
-        printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 使用 IPv4"
-        printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用 IPv6"
-        echo
-        printf "  请输入选项 [1]："
-        read _C
-        case "$_C" in
-            2) _PICK="$_V6" ;;
-            *) _PICK="$_V4" ;;
-        esac
-    elif [ -n "$_V4" ]; then
+    if [ -n "$_V4" ]; then
         _PICK="$_V4"
     elif [ -n "$_V6" ]; then
         _PICK="$_V6"
