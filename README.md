@@ -1,6 +1,6 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-当前 `sb.sh` 版本：`2026.12.22.3`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.22.4`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |

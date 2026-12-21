@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.3"
+SCRIPT_VERSION="2026.12.22.4"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -4245,89 +4245,22 @@ while :; do
 
     [ -t 1 ] && clear 2>/dev/null || true
 
-    VER="$(cat "$BASE/sing-box-version" 2>/dev/null)"
-    if [ -z "$VER" ]; then
-        if ! singbox_running; then
-            VER="$( ( "$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}' ) 2>/dev/null )"
-            if [ -n "$VER" ]; then
-                printf '%s\n' "$VER" > "$BASE/sing-box-version"
-            fi
-        fi
+    if [ ! -s "$BASE/sing-box-version" ] && ! singbox_running; then
+        _VER="$( ( "$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}' ) 2>/dev/null )"
+        [ -n "$_VER" ] && printf '%s\n' "$_VER" > "$BASE/sing-box-version"
     fi
-    [ -n "$VER" ] || VER="unknown"
-
-    SCRIPT_VER="$(cat "$BASE/script-version" 2>/dev/null)"
-    [ -n "$SCRIPT_VER" ] || SCRIPT_VER="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
-    [ -n "$SCRIPT_VER" ] || SCRIPT_VER="unknown"
 
     NODE_COUNT=0
     for _F in "$BASE/inbounds"/*.json; do
         [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
     done
 
-    CLIENT_ADDR="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
-    [ -n "$CLIENT_ADDR" ] || CLIENT_ADDR="未设置"
-
     OS_LABEL="$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release 2>/dev/null | head -n 1)"
     [ -n "$OS_LABEL" ] || OS_LABEL="$(uname -s 2>/dev/null)"
     [ -n "$OS_LABEL" ] || OS_LABEL="Linux"
 
-    PANEL_KERNEL="$(uname -r 2>/dev/null | cut -d- -f1)"
-    [ -n "$PANEL_KERNEL" ] || PANEL_KERNEL="unknown"
-
-    case "$(uname -m 2>/dev/null)" in
-        x86_64|amd64) PANEL_CPU="amd64" ;;
-        aarch64|arm64) PANEL_CPU="arm64" ;;
-        armv7l|armv7) PANEL_CPU="armv7" ;;
-        *) PANEL_CPU="$(uname -m 2>/dev/null)" ;;
-    esac
-    [ -n "$PANEL_CPU" ] || PANEL_CPU="unknown"
-
     PANEL_VIRT="$(detect_virtualization 2>/dev/null)"
     [ -n "$PANEL_VIRT" ] || PANEL_VIRT="unknown"
-
-    PANEL_BBR="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null | tr -d ' \r\n')"
-    if [ -z "$PANEL_BBR" ]; then
-        PANEL_BBR="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null | tr -d ' \r\n')"
-    fi
-    [ -n "$PANEL_BBR" ] || PANEL_BBR="未知"
-
-    if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
-        INIT_MODE="未安装"
-        SVC_STATE="${C_RED}未安装${C_RESET}"
-    elif systemd_running; then
-        INIT_MODE="systemd"
-        if systemctl is-active --quiet sing-box 2>/dev/null; then
-            SVC_STATE="${C_GREEN}运行中${C_RESET}"
-        else
-            SVC_STATE="${C_YELLOW}未启动${C_RESET}"
-        fi
-    else
-        INIT_MODE="direct"
-        if pgrep -f "^$BIN" >/dev/null 2>&1; then
-            SVC_STATE="${C_GREEN}运行中${C_RESET}"
-        else
-            SVC_STATE="${C_YELLOW}未启动${C_RESET}"
-        fi
-    fi
-
-    SUB_WRAPPER="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
-    SUB_PORT_SHOW="$(cat "$BASE/sub-port" 2>/dev/null)"
-    SUB_LISTENING=0
-    if [ -n "$SUB_PORT_SHOW" ] && command -v ss >/dev/null 2>&1; then
-        ss -ltn 2>/dev/null | grep -qE "[:.]${SUB_PORT_SHOW}[[:space:]]" && SUB_LISTENING=1
-    fi
-    if [ "$SUB_LISTENING" = "1" ]; then
-        if [ -n "$SUB_PORT_SHOW" ]; then
-            SUB_STATE="${C_GREEN}● 运行中${C_RESET}（端口 $SUB_PORT_SHOW）"
-        else
-            SUB_STATE="${C_GREEN}● 运行中${C_RESET}"
-        fi
-    elif [ -n "$SUB_WRAPPER" ] && kill -0 "$SUB_WRAPPER" 2>/dev/null; then
-        SUB_STATE="${C_YELLOW}● 未监听${C_RESET}"
-    else
-        SUB_STATE="${C_RED}○ 未运行${C_RESET}"
-    fi
 
     if [ -f "$BASE/route.json" ]; then
         BLOCK_STATE="${C_GREEN}已开启${C_RESET}"
@@ -4335,7 +4268,6 @@ while :; do
         BLOCK_STATE="${C_YELLOW}已关闭${C_RESET}"
     fi
 
-    echo
     printf '%b\n' "  ${C_CYAN}╔═══════════════════════════════════════╗${C_RESET}"
     printf '%b\n' "  ${C_CYAN}║           sing-box 管理面板           ║${C_RESET}"
     printf '%b\n' "  ${C_CYAN}╚═══════════════════════════════════════╝${C_RESET}"
@@ -4352,11 +4284,11 @@ while :; do
     printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 服务状态          ${C_GREEN}[4]${C_RESET} 回国流量屏蔽"
     echo
     printf '%b\n' "  ${C_CYAN}【配置与更新】${C_RESET}"
-    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 证书管理         ${C_GREEN}[6]${C_RESET} 更新内核"
+    printf '%b\n' "    ${C_GREEN}[5]${C_RESET} 证书管理          ${C_GREEN}[6]${C_RESET} 更新内核"
     printf '%b\n' "    ${C_GREEN}[7]${C_RESET} 更新脚本"
     echo
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
-    printf '%b\n' "    ${C_RED}[8]${C_RESET} 卸载          ${C_GREEN}[9]${C_RESET} V4/V6订阅切换"
+    printf '%b\n' "    ${C_RED}[8]${C_RESET} 卸载              ${C_GREEN}[9]${C_RESET} V4/V6订阅切换"
     echo
     printf '%b\n' "  ${C_GREEN}────────────────────────────────────────────────${C_RESET}"
     printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出脚本"
