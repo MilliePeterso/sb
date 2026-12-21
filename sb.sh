@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.14"
+SCRIPT_VERSION="2026.12.21.15"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -3053,7 +3053,7 @@ init_client_address() {
     if [ -n "$_PICK" ]; then
         printf '%s\n' "$_PICK" > "$SERVER_IP_FILE"
         chmod 644 "$SERVER_IP_FILE" 2>/dev/null || true
-        printf '%b\n' "  客户端地址: ${C_CYAN}${_PICK}${C_RESET}"
+        printf '%b\n' "  本地IPV4地址：${C_CYAN}${_V4:-无IPV4}${C_RESET}   本地IPV6地址：${C_CYAN}${_V6:-无IPV6}${C_RESET}"
     fi
 }
 
