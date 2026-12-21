@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.2"
+SCRIPT_VERSION="2026.12.22.3"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -4335,14 +4335,7 @@ while :; do
         BLOCK_STATE="${C_YELLOW}已关闭${C_RESET}"
     fi
 
-    printf '%b\n' "${C_CYAN}"
-    printf '%s\n' '  ____  _             ____            '
-    printf '%s\n' ' / ___|(_)_ __   __ _| __ )  _____  __'
-    printf '%s\n' ' \___ \| | '\''_ \ / _` |  _ \ / _ \ \/ /'
-    printf '%s\n' '  ___) | | | | | (_| | |_) | (_) >  < '
-    printf '%s\n' ' |____/|_|_| |_|\__, |____/ \___/_/\_\'
-    printf '%s\n' '                |___/    Lite Manager '
-    printf '%b\n' "${C_RESET}"
+    echo
     printf '%b\n' "  ${C_CYAN}╔═══════════════════════════════════════╗${C_RESET}"
     printf '%b\n' "  ${C_CYAN}║           sing-box 管理面板           ║${C_RESET}"
     printf '%b\n' "  ${C_CYAN}╚═══════════════════════════════════════╝${C_RESET}"
