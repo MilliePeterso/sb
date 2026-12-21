@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.21.17"
+SCRIPT_VERSION="2026.12.22.1"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -4354,15 +4354,23 @@ while :; do
         BLOCK_STATE="${C_YELLOW}已关闭${C_RESET}"
     fi
 
+    printf '%b\n' "${C_CYAN}"
+    printf '%s\n' '  ____  _             ____            '
+    printf '%s\n' ' / ___|(_)_ __   __ _| __ )  _____  __'
+    printf '%s\n' ' \___ \| | '\''_ \ / _` |  _ \ / _ \ \/ /'
+    printf '%s\n' '  ___) | | | | | (_| | |_) | (_) >  < '
+    printf '%s\n' ' |____/|_|_| |_|\__, |____/ \___/_/\_\'
+    printf '%s\n' '                |___/    Lite Manager '
+    printf '%b\n' "${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}╔═══════════════════════════════════════╗${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}║           sing-box 管理面板           ║${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}╚═══════════════════════════════════════╝${C_RESET}"
     echo
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
-    printf '%b\n' "  ${C_CYAN}             sing-box 管理面板${C_RESET}"
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
-    printf '%b\n' "  系统:${C_CYAN}${OS_LABEL}${C_RESET} | 虚拟化:${C_CYAN}${PANEL_VIRT}${C_RESET}"
-    printf '%b\n' "  本地IPV4地址：${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}   本地IPV6地址：${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
-    printf '%b\n' "  服务器地区：${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
-    printf '%b\n' "  回国流量屏蔽：${BLOCK_STATE} | 节点: ${NODE_COUNT}"
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  虚拟化: ${C_CYAN}${PANEL_VIRT}${C_RESET}"
+    printf '%b\n' "  本地IPV4地址： ${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    本地IPV6地址： ${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
+    printf '%b\n' "  服务器地区： ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
+    printf '%b\n' "  回国流量屏蔽： ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
+    echo
     printf '%b\n' "  ${C_CYAN}【节点管理】${C_RESET}"
     printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 添加配置          ${C_GREEN}[2]${C_RESET} 分享链接 / 订阅"
     echo
@@ -4376,8 +4384,8 @@ while :; do
     printf '%b\n' "  ${C_CYAN}【系统】${C_RESET}"
     printf '%b\n' "    ${C_RED}[8]${C_RESET} 卸载          ${C_GREEN}[9]${C_RESET} V4/V6订阅切换"
     echo
-    printf '%b\n' "  ${C_CYAN}────────────────────────────────────────────────${C_RESET}"
-    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出"
+    printf '%b\n' "  ${C_GREEN}────────────────────────────────────────────────${C_RESET}"
+    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 退出脚本"
     echo
     printf '%b' "  请输入选项 [0-9]："
     read MENU
