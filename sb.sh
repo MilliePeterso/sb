@@ -18,7 +18,7 @@
 #
 # Features:
 #   - Auto detect architecture
-#   - 使用支持 XHTTP / VLESS Encryption 的 sing-box-extended-lite 内核（含 Snell v6）
+#   - 使用支持 XHTTP / VLESS Encryption 的完整版 sing-box-extended 内核（含 Snell v6 / gVisor）
 #   - UUID / Reality KeyPair / ShortID
 #   - 100-year self-signed certificate (domain / IP configurable)
 #   - 支持指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）
@@ -35,9 +35,9 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.10"
+SCRIPT_VERSION="2026.12.22.11"
 
-KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
+KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
 
 BIN="/usr/local/bin/sing-box"
@@ -655,12 +655,13 @@ install_jq_static() {
 # Latest Stable sing-box
 # ==========================================================
 
-# 所有协议都依赖 extended-lite 内核（官方内核不支持 XHTTP / VLESS Encryption）
+# 所有协议都依赖 sing-box-extended 内核（官方内核不支持 XHTTP / VLESS Encryption）
 select_kernel_flavor() {
 
     ui_title "内核准备"
-    printf '%b\n' "  将安装: ${C_CYAN}sing-box-extended-lite${C_RESET}"
+    printf '%b\n' "  将安装: ${C_CYAN}sing-box-extended${C_RESET}"
     printf '%b\n' "  支持: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6"
+    printf '%b\n' "  说明: 完整版包含 gVisor，WARP 分流依赖；同时支持 XHTTP / VLESS Encryption"
     printf '%b\n' "  说明: 官方 sing-box 不支持 XHTTP / VLESS Encryption，因此不提供官方内核选项"
     echo
     SB_KERNEL="extended"
@@ -670,7 +671,7 @@ install_singbox() {
 
     echo
     echo "=========================================="
-    echo " 下载最新 stable sing-box-extended-lite"
+    echo " 下载最新 stable sing-box-extended"
     echo "=========================================="
 
     API="https://api.github.com/repos/${KERNEL_REPO}/releases/latest"
@@ -678,13 +679,13 @@ install_singbox() {
     LTAG="$(printf '%s\n' "$JSON" | jq -r '.tag_name // empty' 2>/dev/null)"
 
     if [ -z "$LTAG" ] || [ "$LTAG" = "null" ]; then
-        echo "获取 sing-box-extended-lite 最新版本失败。"
+        echo "获取 sing-box-extended 最新版本失败。"
         echo "请检查网络后重试。"
         exit 1
     fi
 
     VERSION="${LTAG#v}"
-    FILE="sing-box-extended-lite-linux-${SB_ARCH}.tar.gz"
+    FILE="sing-box-${VERSION}-linux-${SB_ARCH}.tar.gz"
     URL="https://github.com/${KERNEL_REPO}/releases/download/${LTAG}/${FILE}"
 
     echo "内核版本：$VERSION"
@@ -2058,7 +2059,13 @@ rebuild_config() {
 
     if [ -f "$WARP_ENDPOINTS_FILE" ]; then
 
-        if jq --slurpfile w "$WARP_ENDPOINTS_FILE" '. + {endpoints: ($w[0].endpoints // [])}' "$TMP" > "$TMP.warp" 2>/dev/null; then
+        if jq --slurpfile w "$WARP_ENDPOINTS_FILE" --arg cache "$BASE/cache.db" '
+            . + {endpoints: ($w[0].endpoints // [])}
+            | .experimental = ((.experimental // {}) |
+                .cache_file = ((.cache_file // {}) |
+                    .enabled = true |
+                    .path = $cache))
+        ' "$TMP" > "$TMP.warp" 2>/dev/null; then
             mv -f "$TMP.warp" "$TMP"
         else
             rm -f "$TMP.warp" "$TMP"
@@ -2986,7 +2993,7 @@ add_config_menu() {
         [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
     done
 
-    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}  |  当前节点: ${NODE_COUNT}"
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended${C_RESET}  |  当前节点: ${NODE_COUNT}"
     printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
 
@@ -4457,7 +4464,13 @@ rebuild() {
 
     if [ -f "$WARP_ENDPOINTS_FILE" ]; then
 
-        if jq --slurpfile w "$WARP_ENDPOINTS_FILE" '. + {endpoints: ($w[0].endpoints // [])}' "$BASE/config.tmp.json" > "$BASE/config.tmp.warp.json" 2>/dev/null; then
+        if jq --slurpfile w "$WARP_ENDPOINTS_FILE" --arg cache "$BASE/cache.db" '
+            . + {endpoints: ($w[0].endpoints // [])}
+            | .experimental = ((.experimental // {}) |
+                .cache_file = ((.cache_file // {}) |
+                    .enabled = true |
+                    .path = $cache))
+        ' "$BASE/config.tmp.json" > "$BASE/config.tmp.warp.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.warp.json" "$BASE/config.tmp.json"
         else
             rm -f "$BASE/config.tmp.warp.json" "$BASE/config.tmp.json"
@@ -4776,28 +4789,13 @@ show_links() {
 }
 
 warp_ensure_files() {
-    if [ ! -s "$WARP_ENDPOINTS_FILE" ]; then
+    if [ ! -s "$WARP_ENDPOINTS_FILE" ] || ! jq -e '.endpoints[]? | select(.type == "warp")' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1; then
         cat > "$WARP_ENDPOINTS_FILE" <<'WARPENDPOINT'
 {
   "endpoints": [
     {
-      "type": "wireguard",
-      "tag": "wireguard-out",
-      "mtu": 1280,
-      "address": [
-        "172.16.0.2/32",
-        "2606:4700:110:8dfe:d141:69bb:6b80:925/128"
-      ],
-      "private_key": "YFYOAdbw1bKTHlNNi+aEjBM3BO7unuFC5rOkMRAz9XY=",
-      "peers": [
-        {
-          "address": "engage.cloudflareclient.com",
-          "port": 2408,
-          "public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
-          "allowed_ips": ["0.0.0.0/0", "::/0"],
-          "reserved": [78, 135, 76]
-        }
-      ]
+      "type": "warp",
+      "tag": "wireguard-out"
     }
   ]
 }
@@ -4845,6 +4843,10 @@ warp_apply() {
     fi
     echo "配置校验失败，已保留原配置。"
     return 1
+}
+
+warp_kernel_supported() {
+    "$BIN" version 2>/dev/null | grep -q 'with_gvisor'
 }
 
 warp_add_service() {
@@ -4989,6 +4991,16 @@ warp_delete_service() {
 }
 
 warp_manage() {
+    if ! warp_kernel_supported; then
+        [ -t 1 ] && clear 2>/dev/null || true
+        printf '%b\n' "${C_PURPLE}=== WARP 分流管理 ===${C_RESET}"
+        echo
+        echo "当前内核不支持 WARP（缺少 gVisor / 内置 WARP endpoint 支持）。"
+        echo "请返回主菜单选择 10. 更新内核，更新完成后重试。"
+        pause
+        return 0
+    fi
+
     while :; do
         [ -t 1 ] && clear 2>/dev/null || true
 
@@ -5053,7 +5065,7 @@ check_updates() {
         CURRENT_K="$("$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}')"
     fi
 
-    LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
+    LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/shtorm-7/sing-box-extended/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
         echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 10 更新内核）" >> "$HINT"
@@ -5098,9 +5110,9 @@ download_install_script() {
 update_kernel() {
 
     echo
-    echo "检查最新 stable sing-box-extended-lite..."
+    echo "检查最新 stable sing-box-extended..."
 
-    LTAG="$(curl -fsSL --max-time 10 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null)"
+    LTAG="$(curl -fsSL --max-time 10 "https://api.github.com/repos/shtorm-7/sing-box-extended/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null)"
     V="${LTAG#v}"
 
     [ -n "$V" ] || {
@@ -5117,8 +5129,8 @@ update_kernel() {
         *) echo "不支持的架构：$ARCH"; return ;;
     esac
 
-    FILE="sing-box-extended-lite-linux-${SB_ARCH}.tar.gz"
-    URL="https://github.com/MANCrimSon/sing-box-extended-lite/releases/download/${LTAG}/${FILE}"
+    FILE="sing-box-${V}-linux-${SB_ARCH}.tar.gz"
+    URL="https://github.com/shtorm-7/sing-box-extended/releases/download/${LTAG}/${FILE}"
 
     echo "[+] $URL"
 
@@ -5173,7 +5185,7 @@ update_kernel() {
     printf '%s\n' extended > "$BASE/kernel-flavor"
 
     echo
-    echo "sing-box 已更新到 $V（extended-lite）"
+    echo "sing-box 已更新到 $V（extended）"
 }
 
 switch_kernel() {
@@ -5295,7 +5307,9 @@ while :; do
             ''|*[!0-9]*) WARP_COUNT=0 ;;
         esac
     fi
-    if [ "$WARP_COUNT" -gt 0 ]; then
+    if [ -x "$BIN" ] && ! warp_kernel_supported; then
+        WARP_STATE="${C_YELLOW}内核不支持${C_RESET}"
+    elif [ "$WARP_COUNT" -gt 0 ]; then
         WARP_STATE="${C_GREEN}${WARP_COUNT} 项${C_RESET}"
     else
         WARP_STATE="${C_YELLOW}未启用${C_RESET}"
@@ -5839,7 +5853,7 @@ initial_setup() {
     clear 2>/dev/null || true
     ui_title "sing-box 一键部署"
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
-    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}（支持 XHTTP / VLESS Encryption / Snell v6）"
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended${C_RESET}（支持 XHTTP / VLESS Encryption / Snell v6 / WARP / gVisor）"
     printf '%b\n' "  协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
     printf '%b\n' "  Argo: ${C_CYAN}VMess-WS（Cloudflare Tunnel）${C_RESET}"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
@@ -5901,7 +5915,7 @@ initial_setup() {
         BLOCK_UI="${C_YELLOW}已关闭${C_RESET}"
     fi
 
-    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
     printf '%b\n' "  证书: ${C_CYAN}${CERT_SNI}${C_RESET}  |  回国流量屏蔽: ${BLOCK_UI}"
     printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
