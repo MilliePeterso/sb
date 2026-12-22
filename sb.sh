@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.14"
+SCRIPT_VERSION="2026.12.22.15"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -4018,13 +4018,20 @@ install_argo_support() {
 # Install management command
 # ==========================================================
 
+cleanup_legacy_panel() {
+    # 批量删除旧面板入口和旧版本遗留文件
+    rm -f \
+        /usr/local/bin/lsb \
+        /usr/local/bin/singbox \
+        /usr/local/bin/install-singbox.sh \
+        /usr/local/bin/sing-box-edit-config \
+        /usr/local/bin/sb.sh.new.* \
+        /tmp/sb-cert.sh
+}
+
 install_manager() {
 
-    # 清理旧命令入口，只保留 sb
-    rm -f /usr/local/bin/lsb
-    rm -f /usr/local/bin/singbox
-    rm -f /usr/local/bin/install-singbox.sh
-    rm -f /usr/local/bin/sing-box-edit-config
+    cleanup_legacy_panel
 
     cat > /usr/local/bin/sb <<'EOF'
 #!/bin/sh
@@ -5177,6 +5184,11 @@ update_script() {
     exec /usr/local/bin/sing-box-manager
 }
 
+if [ "${1:-}" = "--refresh-script" ]; then
+    download_install_script
+    exit $?
+fi
+
 load_panel_netinfo
 
 while :; do
@@ -5381,9 +5393,11 @@ while :; do
                 rm -f /usr/local/bin/singbox
                 rm -f /usr/local/bin/sb
                 rm -f /usr/local/bin/sb.sh
+                rm -f /usr/local/bin/sb.sh.new.*
                 rm -f /usr/local/bin/install-singbox.sh
                 rm -f /usr/local/bin/sing-box-edit-config
                 rm -f /usr/local/bin/sing-box-manager
+                rm -f /tmp/sb-cert.sh
                 rm -rf "$BASE"
 
                 if systemd_running; then
@@ -5987,6 +6001,12 @@ main() {
     # 每次通过一键命令进入时都刷新管理面板，避免旧版面板继续生效
     mkdir -p "$INBOUND_DIR" "$LINK_DIR" "$CERT_DIR" "$BASE/info"
     install_manager
+
+    # 旧安装脚本也必须替换，避免面板继续调用旧版 sb.sh
+    _SB_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
+    if [ "$_SB_SV" != "$SCRIPT_VERSION" ] && [ -x /usr/local/bin/sing-box-manager ]; then
+        /usr/local/bin/sing-box-manager --refresh-script >/dev/null 2>&1 || true
+    fi
 
     if [ -x /usr/local/bin/sb ]; then
         /usr/local/bin/sb

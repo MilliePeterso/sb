@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。
 
-当前 `sb.sh` 版本：`2026.12.22.14`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.22.15`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -17,10 +17,10 @@
 在 Alpine / Debian / Ubuntu 上以 root 运行（需要 bash / curl）：
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/MilliePeterso/sb/main/sb.sh)
+bash <(curl -fsSL -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/MilliePeterso/sb/main/sb.sh?$(date +%s)")
 ```
 
-> 首次运行会直接进入管理面板；在面板选择 `1. 安装sing-box` 后再安装内核、依赖、五个核心协议并准备 Argo 隧道。已安装时重新运行该命令会刷新面板代码并直接进入，不会改动已部署配置。
+> 首次运行会直接进入管理面板；在面板选择 `1. 安装sing-box` 后再安装内核、依赖、五个核心协议并准备 Argo 隧道。已安装时重新运行该命令会清理旧面板入口，并刷新 `sb.sh`、`sb` 和 `sing-box-manager` 后直接进入，不会改动已部署配置。旧入口 `lsb`、`singbox`、`install-singbox.sh`、`sing-box-edit-config` 会被移除，只保留 `sb` 作为面板命令。
 
 之后也可输入 `sb` 进入管理面板：
 

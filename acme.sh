@@ -7,7 +7,7 @@
 # ==========================================================
 set -eu
 
-SCRIPT_VERSION="2026.12.19.8"
+SCRIPT_VERSION="2026.12.19.9"
 BASE="${SB_BASE:-/etc/sing-box}"
 ACME_DIR="${ACME_CERT_DIR:-$BASE/acme}"
 UPSTREAM_OWNER="$(printf '\171\157\156\147\147\145\153\153\153')"
@@ -128,6 +128,6 @@ fi
 if [ -z "$APPLIED" ]; then
     echo
     echo "证书已就绪，但未找到可调用的 /usr/local/bin/sb.sh。"
-    echo "可在管理面板执行 5 → 2，证书目录填：$ACME_DIR"
+    echo "可在管理面板执行 8 → 2，证书目录填：$ACME_DIR"
     echo "或运行：sh sb.sh --set-cert-dir $ACME_DIR"
 fi
