@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.11"
+SCRIPT_VERSION="2026.12.22.12"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -56,14 +56,8 @@ SUB_PID_FILE="$BASE/.subscription-httpd.pid"
 SERVER_IP_FILE="$BASE/server-ip"
 
 ARGO_BIN="$BASE/argo"
-ARGO_LOG="$BASE/argo.log"
 ARGO_CTL="$BASE/argo-ctl.sh"
 ARGO_MODE_FILE="$BASE/argo-mode"
-ARGO_DOMAIN_FILE="$BASE/argo-domain"
-ARGO_TOKEN_FILE="$BASE/argo-token"
-ARGO_TUNNEL_YML="$BASE/argo-tunnel.yml"
-ARGO_TUNNEL_JSON="$BASE/argo-tunnel.json"
-ARGO_PID_FILE="$BASE/argo.pid"
 ARGO_INBOUND_FILE="$INBOUND_DIR/vmess-argo.json"
 ARGO_TAG="vmess-argo"
 ARGO_WS_PATH="/vmess-argo"
@@ -664,7 +658,6 @@ select_kernel_flavor() {
     printf '%b\n' "  说明: 完整版包含 gVisor，WARP 分流依赖；同时支持 XHTTP / VLESS Encryption"
     printf '%b\n' "  说明: 官方 sing-box 不支持 XHTTP / VLESS Encryption，因此不提供官方内核选项"
     echo
-    SB_KERNEL="extended"
 }
 
 install_singbox() {
@@ -3002,11 +2995,11 @@ add_config_menu() {
         [ -f "$INBOUND_DIR/$_T.json" ] || _NEED=1
     done
     if [ "$_NEED" = "0" ]; then
-        echo "  五个协议均已存在，无需补齐。"
+        echo "  五个核心协议均已存在，无需补齐。"
         return 0
     fi
 
-    echo "  将安装/补齐全部五个协议（已存在的自动跳过）。"
+    echo "  将安装/补齐全部五个核心协议（已存在的自动跳过）。"
     echo
 
     run_selection 6 || return 1
@@ -3771,13 +3764,6 @@ restart_argo() {
     start_argo
 }
 
-autostart_argo() {
-    if argo_running; then
-        return 0
-    fi
-    start_argo
-}
-
 valid_domain() {
     case "$1" in
         ''|*[!A-Za-z0-9.-]*|.*|*.) return 1 ;;
@@ -3948,9 +3934,6 @@ case "${1:-}" in
     restart)
         restart_argo
         ;;
-    autostart)
-        autostart_argo
-        ;;
     refresh)
         refresh_argo
         ;;
@@ -3971,7 +3954,7 @@ case "${1:-}" in
         argo_menu
         ;;
     *)
-        echo "用法: $0 run|start|stop|restart|autostart|refresh|set-quick|set-token|set-json|status|menu"
+        echo "用法: $0 run|start|stop|restart|refresh|set-quick|set-token|set-json|status|menu"
         exit 2
         ;;
 esac
@@ -4058,6 +4041,7 @@ EOF
 BASE="/etc/sing-box"
 BIN="/usr/local/bin/sing-box"
 DEPLOY_REPO="__DEPLOY_REPO__"
+KERNEL_REPO="__KERNEL_REPO__"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
 ARGO_CTL="$BASE/argo-ctl.sh"
@@ -5065,7 +5049,7 @@ check_updates() {
         CURRENT_K="$("$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}')"
     fi
 
-    LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/shtorm-7/sing-box-extended/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
+    LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/${KERNEL_REPO}/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
         echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 10 更新内核）" >> "$HINT"
@@ -5112,7 +5096,7 @@ update_kernel() {
     echo
     echo "检查最新 stable sing-box-extended..."
 
-    LTAG="$(curl -fsSL --max-time 10 "https://api.github.com/repos/shtorm-7/sing-box-extended/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null)"
+    LTAG="$(curl -fsSL --max-time 10 "https://api.github.com/repos/${KERNEL_REPO}/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null)"
     V="${LTAG#v}"
 
     [ -n "$V" ] || {
@@ -5130,7 +5114,7 @@ update_kernel() {
     esac
 
     FILE="sing-box-${V}-linux-${SB_ARCH}.tar.gz"
-    URL="https://github.com/shtorm-7/sing-box-extended/releases/download/${LTAG}/${FILE}"
+    URL="https://github.com/${KERNEL_REPO}/releases/download/${LTAG}/${FILE}"
 
     echo "[+] $URL"
 
@@ -5502,6 +5486,7 @@ done
 EOF
 
     sed -i "s|^DEPLOY_REPO=.*|DEPLOY_REPO=\"$DEPLOY_REPO\"|" /usr/local/bin/sing-box-manager
+    sed -i "s|^KERNEL_REPO=.*|KERNEL_REPO=\"$KERNEL_REPO\"|" /usr/local/bin/sing-box-manager
     chmod 755 /usr/local/bin/sing-box-manager
 
     install_block_cn_helper

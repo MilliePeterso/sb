@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。
 
-当前 `sb.sh` 版本：`2026.12.22.11`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.22.12`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -49,7 +49,7 @@ sb
 
 - `8. WARP分流管理`：按服务添加或删除 WARP 分流规则。
 - 需要完整版 `sing-box-extended`（含 gVisor 和内置 WARP endpoint）；旧版 lite 内核请先在面板选 `10. 更新内核`。
-- WARP 配置由内核对 Cloudflare 自动注册，首次启用需访问 Cloudflare API；配置缓存到 `/etc/sing-box/cache.db`。
+- WARP 配置由内核自动向 Cloudflare 注册，首次启用需访问 Cloudflare API；配置缓存到 `/etc/sing-box/cache.db`。
 - 支持 OpenAI、Claude、Gemini、Google、TikTok、Twitter、YouTube、Netflix、Telegram。
 - 命中的流量经 `wireguard-out`（Cloudflare WARP WireGuard）发出，其他流量继续直连。
 - 配置保存在 `/etc/sing-box/warp-endpoints.json` 与 `/etc/sing-box/warp-route.json`。
