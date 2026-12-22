@@ -1,10 +1,12 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-当前 `sb.sh` 版本：`2026.12.22.9`；`acme.sh` 为 `2026.12.19.8`
+附加功能：Argo 隧道（VMess-WS）与 WARP 分流。
+
+当前 `sb.sh` 版本：`2026.12.22.10`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
-| `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书） |
+| `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书，含 Argo 隧道与 WARP 分流） |
 | `acme.sh` | 可选的真实证书工具 |
 | `server.json` | 手动部署示例：服务端完整配置，五个入站同时启用 |
 | `client.json` | 手动部署示例：sing-box 客户端配置（不参与订阅输出） |
@@ -18,7 +20,7 @@
 bash <(curl -Ls https://raw.githubusercontent.com/MilliePeterso/sb/main/sb.sh)
 ```
 
-> 首次运行会直接进入管理面板；在面板选择 `1. 安装sing-box` 后再安装内核、依赖和五个协议。
+> 首次运行会直接进入管理面板；在面板选择 `1. 安装sing-box` 后再安装内核、依赖、五个核心协议并准备 Argo 隧道。
 
 之后也可输入 `sb` 进入管理面板：
 
@@ -26,25 +28,40 @@ bash <(curl -Ls https://raw.githubusercontent.com/MilliePeterso/sb/main/sb.sh)
 sb
 ```
 
-脚本会创建 `sb` 命令；选择安装后自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2。
+脚本会创建 `sb` 命令；选择安装后自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VMess-WS）。
 
 ## 管理面板
 
-运行安装命令会直接进入管理面板；之后输入 `sb` 也可进入。顶部显示系统与虚拟化、本地 IPv4/IPv6、服务器地区、回国流量屏蔽和节点数。菜单：
-`1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. V4/V6订阅切换`、`5. 服务状态`、`6. 回国流量屏蔽`、`7. 证书管理`、`8. 更新内核`、`9. 更新脚本`。
+运行安装命令会直接进入管理面板；之后输入 `sb` 也可进入。顶部显示系统与虚拟化、本地 IPv4/IPv6、服务器地区、回国流量屏蔽、节点数、Argo 状态和 WARP 分流状态。菜单：
+`1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. Argo隧道管理`、`5. V4/V6订阅切换`、`6. 服务状态`、`7. 回国流量屏蔽`、`8. WARP分流管理`、`9. 证书管理`、`10. 更新内核`、`11. 更新脚本`。
 
-选择 `1. 安装sing-box` 后会安装全部五个协议，并确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽；IPv4/IPv6 自动选择（默认 IPv4）。
+选择 `1. 安装sing-box` 后会安装全部五个核心协议，并确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽；IPv4/IPv6 自动选择（默认 IPv4）。安装完成后还会准备 Argo 隧道组件。
+
+## Argo 隧道
+
+- `4. Argo隧道管理`：启动、停止、重启、添加固定隧道、切换回临时隧道、重新获取临时域名。
+- 安装时自动准备 `cloudflared` 和本机 `VMess + WebSocket` 入站（仅监听 `127.0.0.1:8001`，由 Cloudflare Tunnel 回源）。
+- 临时隧道域名每次重启会变化；通过面板启动或重启后会自动刷新 `VMess-Argo` 节点和订阅。
+- 固定隧道支持 token 或 JSON 凭据；需要先在 Cloudflare 把对应域名指向该隧道。
+- 没有可用的 Argo 域名时不会生成 `VMess-Argo` 节点。
+
+## WARP 分流
+
+- `8. WARP分流管理`：按服务添加或删除 WARP 分流规则。
+- 支持 OpenAI、Claude、Gemini、Google、TikTok、Twitter、YouTube、Netflix、Telegram。
+- 命中的流量经 `wireguard-out`（Cloudflare WARP WireGuard）发出，其他流量继续直连。
+- 配置保存在 `/etc/sing-box/warp-endpoints.json` 与 `/etc/sing-box/warp-route.json`。
 
 ## 端口与订阅
 
-协议默认端口见下表；订阅端口固定为第一个节点端口的前一位（默认 TCP 40442），升级时已有节点端口不变。
+核心协议默认端口见下表；订阅端口固定为第一个核心协议节点端口的前一位（默认 TCP 40442），升级时已有节点端口不变。Argo 的本地 8001 端口不参与订阅端口计算。
 
 `3. 节点信息｜订阅` 显示：
 
-- Clash/Mihomo：`http://<服务器IP>:<订阅端口>/<token>/clash.yaml`（全部五个协议）
-- v2ray：`http://<服务器IP>:<订阅端口>/<token>/v2ray`（Base64，不含 Snell v6）
+- Clash/Mihomo：`http://<服务器IP>:<订阅端口>/<token>/clash.yaml`（五个核心协议；Argo 可用时含 `VMess-Argo`）
+- v2ray：`http://<服务器IP>:<订阅端口>/<token>/v2ray`（Base64，不含 Snell v6；Argo 可用时含 `VMess-Argo`）
 
-节点顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2。订阅路径带随机 token，IPv6 地址自动加方括号。Clash 订阅另含 fake-ip DNS、GEOSITE/GEOIP/anti-AD 规则和故障切换组，客户端需加载 GeoIP/GeoSite 数据库。客户端要求：Mihomo 1.19.34+；v2rayN 使用 Xray-core 25.9.5+（均需支持 XHTTP / VLESS Encryption）。
+节点顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VMess-Argo（Argo 域名可用时）。订阅路径带随机 token，IPv6 地址自动加方括号。Clash 订阅另含 fake-ip DNS、GEOSITE/GEOIP/anti-AD 规则和故障切换组，客户端需加载 GeoIP/GeoSite 数据库。客户端要求：Mihomo 1.19.34+；v2rayN 使用 Xray-core 25.9.5+（均需支持 XHTTP / VLESS Encryption）。
 
 ## 协议与混淆
 
@@ -55,6 +72,7 @@ sb
 | Snell v6 | TCP 40445 | `mode: default` 流量塑形 |
 | AnyTLS | TCP 40446 | TLS + AnyTLS 填充方案 |
 | Hysteria2 | UDP 40447 | TLS + Salamander 混淆 |
+| VMess-Argo（附加） | 本机 TCP 8001（Cloudflare Tunnel 回源） | VMess + WebSocket + TLS（Cloudflare 边缘） |
 
 节点备注格式：`<出口国家简称>-<协议名>`。
 
@@ -62,7 +80,7 @@ sb
 
 需要 `sing-box-extended`（推荐 `sing-box-extended-lite`）1.14.0+，支持 XHTTP、VLESS Encryption 和 Snell v6；官方 sing-box 不支持。`sing-box version` 输出需包含 `extended`。
 
-参考：[sing-box-extended](https://github.com/shtorm-7/sing-box-extended) · [Xray VLESS Encryption](https://xtls.github.io/config/inbounds/vless.html) · [Mihomo VLESS](https://wiki.metacubex.one/config/proxies/vless/) · [甬哥 Argosbx](https://github.com/yonggekkk/argosbx)。
+参考：[sing-box-extended](https://github.com/shtorm-7/sing-box-extended) · [Xray VLESS Encryption](https://xtls.github.io/config/inbounds/vless.html) · [Mihomo VLESS](https://wiki.metacubex.one/config/proxies/vless/) · [甬哥 Argosbx](https://github.com/yonggekkk/argosbx) · [老王 Sing-box](https://github.com/eooce/Sing-box)。
 
 ## 手动部署配置（可选）
 
@@ -84,7 +102,7 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 
 - 服务端默认拒绝访问私网和保留地址；需要访问服务器内网时删除 `ip_is_private` 规则后重启。
 - VLESS 节点参数对齐甬哥 Argosbx：Vision、XHTTP `mode=auto`、`path=<UUID>-xh`、`x_padding_bytes=100-1000`；VLESS Encryption 与 REALITY 字段独立。
-- 默认伪装域 `www.analog.com`，可在 `7. 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
+- 默认伪装域 `www.analog.com`，可在 `9. 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
 - Hysteria2 带宽默认留空不限速；上下行都填写时才限速。
 - 更新脚本不会改变内核；参数变化后客户端需更新订阅。无 systemd 时回退 crontab 启动。
 - `server.json` / `client.json` 仅是手动部署示例，凭据、证书、端口需自行替换并保持一致。
@@ -100,4 +118,4 @@ ss -lntp | grep "$(cat /etc/sing-box/sub-port)"
 ```
 
 3. Clash/Mihomo 使用 `/clash.yaml`（Mihomo 1.19.34+）；v2rayN 使用 `/v2ray`（Xray-core 25.9.5+）。版本过低会无法识别 XHTTP / VLESS Encryption 参数。
-4. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败；把实际 IP 写入 `/etc/sing-box/server-ip` 后重新生成链接并重启订阅。仅有 IPv6 或被墙时，用 `4. V4/V6订阅切换` 切换。
+4. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败；把实际 IP 写入 `/etc/sing-box/server-ip` 后重新生成链接并重启订阅。仅有 IPv6 或被墙时，用 `5. V4/V6订阅切换` 切换。

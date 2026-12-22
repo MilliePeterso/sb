@@ -14,6 +14,7 @@
 #   Snell v6（流量塑形混淆）
 #   AnyTLS（TLS + 填充方案）
 #   Hysteria2（TLS + Salamander QUIC 混淆）
+#   VMess-WS（Argo 隧道，经 Cloudflare Tunnel 回源）
 #
 # Features:
 #   - Auto detect architecture
@@ -26,13 +27,15 @@
 #   - Interactive configuration
 #   - Multi-config management
 #   - Vless-tcp-reality-enc / Vless-xhttp-reality-enc / AnyTLS / Hysteria2 links + Snell 客户端配置
+#   - Argo tunnel（VMess-WS）management via cloudflared
+#   - WARP split routing via wireguard endpoint
 #   - systemd / crontab（Alpine）
 #   - sb management panel
 # ==========================================================
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.9"
+SCRIPT_VERSION="2026.12.22.10"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -51,6 +54,23 @@ SUB_PORT_FILE="$BASE/sub-port"
 SUB_LOCK="$BASE/.subscription.lock"
 SUB_PID_FILE="$BASE/.subscription-httpd.pid"
 SERVER_IP_FILE="$BASE/server-ip"
+
+ARGO_BIN="$BASE/argo"
+ARGO_LOG="$BASE/argo.log"
+ARGO_CTL="$BASE/argo-ctl.sh"
+ARGO_MODE_FILE="$BASE/argo-mode"
+ARGO_DOMAIN_FILE="$BASE/argo-domain"
+ARGO_TOKEN_FILE="$BASE/argo-token"
+ARGO_TUNNEL_YML="$BASE/argo-tunnel.yml"
+ARGO_TUNNEL_JSON="$BASE/argo-tunnel.json"
+ARGO_PID_FILE="$BASE/argo.pid"
+ARGO_INBOUND_FILE="$INBOUND_DIR/vmess-argo.json"
+ARGO_TAG="vmess-argo"
+ARGO_WS_PATH="/vmess-argo"
+ARGO_PORT="${ARGO_PORT:-8001}"
+
+WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
+WARP_ROUTE_FILE="$BASE/warp-route.json"
 
 if [ -t 1 ]; then
     C_RESET='\033[0m'
@@ -315,6 +335,8 @@ next_inbound_port() {
     _MAX=0
     for _F in "$INBOUND_DIR"/*.json; do
         [ -f "$_F" ] || continue
+        _TAG="$(jq -r '.tag // empty' "$_F" 2>/dev/null)"
+        [ "$_TAG" = "vmess-argo" ] && continue
         _P="$(jq -r '.listen_port' "$_F" 2>/dev/null)"
         case "$_P" in
             ''|*[!0-9]*) continue ;;
@@ -1286,7 +1308,7 @@ ensure_vless_encryption_for_tag() {
     _VE_KVER="${_VE_KVER#v}"
     if [ -z "$_VE_KVER" ] ||
        ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
-        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [8] 更新内核。"
+        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [10] 更新内核。"
         return 1
     fi
 
@@ -2034,6 +2056,32 @@ rebuild_config() {
         fi
     fi
 
+    if [ -f "$WARP_ENDPOINTS_FILE" ]; then
+
+        if jq --slurpfile w "$WARP_ENDPOINTS_FILE" '. + {endpoints: ($w[0].endpoints // [])}' "$TMP" > "$TMP.warp" 2>/dev/null; then
+            mv -f "$TMP.warp" "$TMP"
+        else
+            rm -f "$TMP.warp" "$TMP"
+            echo "WARP endpoints 解析失败。"
+            return 1
+        fi
+    fi
+
+    if [ -f "$WARP_ROUTE_FILE" ]; then
+
+        if jq --slurpfile w "$WARP_ROUTE_FILE" '
+            .route = ((.route // {}) |
+                .rule_set = ((.rule_set // []) + ($w[0].route.rule_set // [])) |
+                .rules = ((.rules // []) + ($w[0].route.rules // [])))
+        ' "$TMP" > "$TMP.warp-route" 2>/dev/null; then
+            mv -f "$TMP.warp-route" "$TMP"
+        else
+            rm -f "$TMP.warp-route" "$TMP"
+            echo "WARP route 解析失败。"
+            return 1
+        fi
+    fi
+
     if [ -f "$BASE/dns.json" ]; then
         _DNS_FINAL="$(jq -r '.dns.final // .dns.servers[0].tag // empty' "$BASE/dns.json" 2>/dev/null)"
         if [ -n "$_DNS_FINAL" ]; then
@@ -2104,6 +2152,7 @@ LINK_DIR="$BASE/links"
 SUB_DIR="$BASE/subscription"
 TOKEN_FILE="$BASE/sub-token"
 SERVER_IP_FILE="$BASE/server-ip"
+ARGO_DOMAIN_FILE="$BASE/argo-domain"
 
 CERT_INSECURE="1"
 [ -f "$BASE/cert-source.conf" ] && . "$BASE/cert-source.conf"
@@ -2146,6 +2195,8 @@ FOUND=0
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
     FOUND=1
+    _MTAG="$(jq -r '.tag // empty' "$F" 2>/dev/null)"
+    [ "$_MTAG" = "vmess-argo" ] && continue
     P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
     case "$P" in
         ''|*[!0-9]*) continue ;;
@@ -2248,15 +2299,15 @@ dns:
 proxies:
 YAMLEOF
 
-# 故障切换顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2
+# 故障切换顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VMess-Argo
 INBOUND_FILES=""
-for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vmess-argo; do
     [ -f "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
 done
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
     case "$F" in
-        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json") continue ;;
+        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json"|"$BASE/inbounds/vmess-argo.json") continue ;;
     esac
     INBOUND_FILES="$INBOUND_FILES $F"
 done
@@ -2274,6 +2325,7 @@ for F in $INBOUND_FILES; do
         snell) NAME="snell" ;;
         anytls) NAME="anytls" ;;
         hysteria2) NAME="hysteria2" ;;
+        vmess-argo) NAME="VMess-Argo" ;;
         *) NAME="$TAG" ;;
     esac
     REMARK="${COUNTRY}-${NAME}"
@@ -2422,6 +2474,33 @@ EOF
     obfs-password: "$OBFS"
 EOF
             fi
+            printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
+            ;;
+
+        vmess)
+            [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
+            ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
+            [ -n "$ARGO_DOMAIN" ] || continue
+            UUID="$(jq -r '.users[0].uuid' "$F")"
+
+            cat >> "$YAML_TMP" <<EOF
+  - name: "$REMARK"
+    type: vmess
+    server: "$ARGO_DOMAIN"
+    port: 443
+    uuid: "$UUID"
+    alterId: 0
+    cipher: auto
+    udp: true
+    tls: true
+    servername: "$ARGO_DOMAIN"
+    skip-cert-verify: false
+    network: ws
+    ws-opts:
+      path: "/vmess-argo?ed=2560"
+      headers:
+        Host: "$ARGO_DOMAIN"
+EOF
             printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
             ;;
     esac
@@ -2851,6 +2930,8 @@ run_selection() {
         MIN_PORT="$BASE_PORT"
         for F in "$INBOUND_DIR"/*.json; do
             [ -f "$F" ] || continue
+            _MTAG="$(jq -r '.tag // empty' "$F" 2>/dev/null)"
+            [ "$_MTAG" = "vmess-argo" ] && continue
             P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
             case "$P" in
                 ''|*[!0-9]*) continue ;;
@@ -3015,7 +3096,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空；稍后可在管理面板 [4] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
+        echo "  地址格式无效，已留空；稍后可在管理面板 [5] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
         _PICK=""
     fi
 
@@ -3027,14 +3108,14 @@ init_client_address() {
 }
 
 list_link_files_in_protocol_order() {
-    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vmess-argo; do
         [ -f "$LINK_DIR/$_LINK_TAG.txt" ] && printf '%s\n' "$LINK_DIR/$_LINK_TAG.txt"
     done
 
     for _LINK_FILE in "$LINK_DIR"/*.txt; do
         [ -f "$_LINK_FILE" ] || continue
         case "$_LINK_FILE" in
-            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/snell.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt") continue ;;
+            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/snell.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt"|"$LINK_DIR/vmess-argo.txt") continue ;;
         esac
         printf '%s\n' "$_LINK_FILE"
     done
@@ -3048,6 +3129,7 @@ link_file_display_name() {
         snell.txt) printf '%s\n' "Snell v6" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
+        vmess-argo.txt) printf '%s\n' "VMess-Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -3307,6 +3389,642 @@ BLOCKCN
 }
 
 # ==========================================================
+# Argo tunnel (Cloudflare Tunnel) support
+# ==========================================================
+
+install_argo_binary() {
+    if [ -x "$ARGO_BIN" ]; then
+        return 0
+    fi
+
+    _CF_ARCH=""
+    case "${SB_ARCH:-}" in
+        amd64) _CF_ARCH="amd64" ;;
+        arm64) _CF_ARCH="arm64" ;;
+        armv7) _CF_ARCH="arm" ;;
+        *)
+            case "$(uname -m)" in
+                x86_64|amd64) _CF_ARCH="amd64" ;;
+                aarch64|arm64) _CF_ARCH="arm64" ;;
+                armv7l|armv7|armv6l) _CF_ARCH="arm" ;;
+                *) echo "Argo 不支持当前架构：$(uname -m)"; return 1 ;;
+            esac
+            ;;
+    esac
+
+    _ARGO_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${_CF_ARCH}"
+    _ARGO_TMP="$BASE/.argo-download.$$"
+    rm -f "$_ARGO_TMP"
+
+    echo "下载 Argo 隧道组件（cloudflared）..."
+
+    if command_exists curl; then
+        curl -fL --connect-timeout 15 --max-time 180 "$_ARGO_URL" -o "$_ARGO_TMP" || {
+            rm -f "$_ARGO_TMP"
+            echo "Argo 组件下载失败。"
+            return 1
+        }
+    elif command_exists wget; then
+        wget -q -O "$_ARGO_TMP" "$_ARGO_URL" || {
+            rm -f "$_ARGO_TMP"
+            echo "Argo 组件下载失败。"
+            return 1
+        }
+    else
+        echo "缺少 curl/wget，无法下载 Argo 组件。"
+        return 1
+    fi
+
+    if [ ! -s "$_ARGO_TMP" ] || ! chmod 755 "$_ARGO_TMP" 2>/dev/null; then
+        rm -f "$_ARGO_TMP"
+        echo "Argo 组件文件无效。"
+        return 1
+    fi
+
+    if ! "$_ARGO_TMP" --version >/dev/null 2>&1; then
+        rm -f "$_ARGO_TMP"
+        echo "Argo 组件校验失败。"
+        return 1
+    fi
+
+    if ! mv -f "$_ARGO_TMP" "$ARGO_BIN"; then
+        rm -f "$_ARGO_TMP"
+        echo "Argo 组件安装失败。"
+        return 1
+    fi
+    chmod 755 "$ARGO_BIN" 2>/dev/null || true
+    return 0
+}
+
+ensure_argo_inbound() {
+    if [ -s "$ARGO_INBOUND_FILE" ]; then
+        return 0
+    fi
+
+    [ -x "$BIN" ] || return 1
+
+    _UUID=""
+    for _F in "$INBOUND_DIR"/*.json; do
+        [ -f "$_F" ] || continue
+        _UUID="$(jq -r 'select(.type == "vless") | .users[0].uuid // empty' "$_F" 2>/dev/null | head -n 1)"
+        [ -n "$_UUID" ] && break
+    done
+    [ -n "$_UUID" ] || _UUID="$(generate_uuid)"
+
+    _PORT="$ARGO_PORT"
+    case "$_PORT" in
+        ''|*[!0-9]*) _PORT=8001 ;;
+    esac
+    if [ "$_PORT" -lt 1 ] || [ "$_PORT" -gt 65535 ]; then
+        _PORT=8001
+    fi
+
+    _MIN_NODE_PORT=""
+    for _F in "$INBOUND_DIR"/*.json; do
+        [ -f "$_F" ] || continue
+        _T="$(jq -r '.tag // empty' "$_F" 2>/dev/null)"
+        [ "$_T" = "$ARGO_TAG" ] && continue
+        _P="$(jq -r '.listen_port // empty' "$_F" 2>/dev/null)"
+        case "$_P" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        if [ -z "$_MIN_NODE_PORT" ] || [ "$_P" -lt "$_MIN_NODE_PORT" ]; then
+            _MIN_NODE_PORT="$_P"
+        fi
+    done
+    if [ -n "$_MIN_NODE_PORT" ] && [ "$_PORT" -eq $((_MIN_NODE_PORT - 1)) ]; then
+        _PORT=$((_PORT + 1))
+    fi
+    if [ -s "$SUB_PORT_FILE" ]; then
+        _OLD_SUB_PORT="$(sed -n '1p' "$SUB_PORT_FILE" 2>/dev/null | tr -d ' \r\n')"
+        case "$_OLD_SUB_PORT" in
+            ''|*[!0-9]*) : ;;
+            *)
+                [ "$_PORT" -eq "$_OLD_SUB_PORT" ] && _PORT=$((_PORT + 1))
+                ;;
+        esac
+    fi
+
+    while inbound_has_port "$_PORT"; do
+        _PORT=$((_PORT + 1))
+        if [ "$_PORT" -gt 65535 ]; then
+            echo "无法找到 Argo 隧道可用端口。"
+            return 1
+        fi
+    done
+
+    if ! jq -n \
+        --arg tag "$ARGO_TAG" \
+        --argjson port "$_PORT" \
+        --arg uuid "$_UUID" \
+        --arg path "$ARGO_WS_PATH" \
+        '{
+            type: "vmess",
+            tag: $tag,
+            listen: "127.0.0.1",
+            listen_port: $port,
+            users: [
+                {uuid: $uuid}
+            ],
+            transport: {
+                type: "ws",
+                path: $path,
+                early_data_header_name: "Sec-WebSocket-Protocol"
+            }
+        }' > "$ARGO_INBOUND_FILE" 2>/dev/null; then
+        rm -f "$ARGO_INBOUND_FILE"
+        return 1
+    fi
+
+    chmod 600 "$ARGO_INBOUND_FILE" 2>/dev/null || true
+    return 0
+}
+
+install_argo_helper() {
+    cat > "$ARGO_CTL" <<'ARGOCTL'
+#!/bin/sh
+
+BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ARGO="$BASE/argo"
+LOG="$BASE/argo.log"
+MODE_FILE="$BASE/argo-mode"
+DOMAIN_FILE="$BASE/argo-domain"
+TOKEN_FILE="$BASE/argo-token"
+TUNNEL_YML="$BASE/argo-tunnel.yml"
+TUNNEL_JSON="$BASE/argo-tunnel.json"
+PIDFILE="$BASE/argo.pid"
+INBOUND="$BASE/inbounds/vmess-argo.json"
+UNIT="/etc/systemd/system/sing-box-argo.service"
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export PATH
+
+if [ -t 1 ]; then
+    C_RESET='\033[0m'
+    C_CYAN='\033[36m'
+    C_GREEN='\033[32m'
+    C_YELLOW='\033[33m'
+    C_RED='\033[31m'
+    C_PURPLE='\033[35m'
+else
+    C_RESET=""
+    C_CYAN=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_RED=""
+    C_PURPLE=""
+fi
+
+ui_title() {
+    printf '\n'
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}             $1${C_RESET}"
+    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '\n'
+}
+
+pause() {
+    echo
+    printf "按 Enter 继续..."
+    read _X
+}
+
+argo_mode() {
+    _M="$(sed -n '1p' "$MODE_FILE" 2>/dev/null | tr -d ' \r\n')"
+    case "$_M" in
+        token|json|quick) printf '%s' "$_M" ;;
+        *) printf '%s' "quick" ;;
+    esac
+}
+
+argo_mode_label() {
+    case "$(argo_mode)" in
+        token) printf '%s' "固定隧道 (token)" ;;
+        json) printf '%s' "固定隧道 (JSON)" ;;
+        *) printf '%s' "临时隧道" ;;
+    esac
+}
+
+argo_port() {
+    _P="$(jq -r '.listen_port // empty' "$INBOUND" 2>/dev/null | head -n 1)"
+    case "$_P" in
+        ''|*[!0-9]*) _P=8001 ;;
+    esac
+    printf '%s' "$_P"
+}
+
+systemd_ready() {
+    [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && [ -f "$UNIT" ]
+}
+
+argo_running() {
+    if systemd_ready; then
+        systemctl is-active --quiet sing-box-argo
+        return $?
+    fi
+
+    _PID="$(cat "$PIDFILE" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_PID" ] && kill -0 "$_PID" 2>/dev/null; then
+        return 0
+    fi
+
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -f "^$ARGO tunnel" >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+argo_status_text() {
+    if [ ! -x "$ARGO" ]; then
+        printf '%s' "未安装"
+        return 2
+    fi
+    if argo_running; then
+        printf '%s' "运行中"
+        return 0
+    fi
+    printf '%s' "已停止"
+    return 1
+}
+
+argo_domain_text() {
+    _D="$(sed -n '1p' "$DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_D" ]; then
+        printf '%s' "$_D"
+    else
+        printf '%s' "未获取"
+    fi
+}
+
+run_argo() {
+    if [ ! -x "$ARGO" ]; then
+        echo "Argo 未安装：$ARGO" >&2
+        exit 127
+    fi
+
+    case "$(argo_mode)" in
+        token)
+            _TOKEN="$(sed -n '1p' "$TOKEN_FILE" 2>/dev/null | tr -d ' \r\n')"
+            if [ -z "$_TOKEN" ]; then
+                echo "缺少 Argo token" >&2
+                exit 1
+            fi
+            exec "$ARGO" tunnel --edge-ip-version auto --no-autoupdate --protocol http2 run --token "$_TOKEN" > "$LOG" 2>&1
+            ;;
+        json)
+            if [ ! -s "$TUNNEL_YML" ]; then
+                echo "缺少 Argo tunnel.yml" >&2
+                exit 1
+            fi
+            exec "$ARGO" tunnel --edge-ip-version auto --config "$TUNNEL_YML" run > "$LOG" 2>&1
+            ;;
+        *)
+            _PORT="$(argo_port)"
+            exec "$ARGO" tunnel --url "http://127.0.0.1:$_PORT" --no-autoupdate --edge-ip-version auto --protocol http2 > "$LOG" 2>&1
+            ;;
+    esac
+}
+
+refresh_argo() {
+    _MODE="$(argo_mode)"
+    _D=""
+
+    if [ "$_MODE" = "quick" ]; then
+        _i=0
+        while [ "$_i" -lt 8 ]; do
+            _D="$(sed -n 's|.*https://\([^/]*trycloudflare\.com\).*|\1|p' "$LOG" 2>/dev/null | head -n 1 | tr -d '\r\n')"
+            [ -n "$_D" ] && break
+            sleep 2
+            _i=$((_i + 1))
+        done
+        if [ -z "$_D" ]; then
+            echo "未能获取 Argo 临时域名，请查看 $LOG" >&2
+            return 1
+        fi
+        printf '%s\n' "$_D" > "$DOMAIN_FILE"
+        chmod 644 "$DOMAIN_FILE" 2>/dev/null || true
+    else
+        _D="$(sed -n '1p' "$DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
+        if [ -z "$_D" ]; then
+            echo "缺少 Argo 固定隧道域名。" >&2
+            return 1
+        fi
+    fi
+
+    if [ -x "$BASE/generate-links.sh" ]; then
+        "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+    fi
+
+    printf '%s\n' "$_D"
+    return 0
+}
+
+start_argo() {
+    if [ ! -x "$ARGO" ]; then
+        echo "Argo 未安装，请先更新脚本或重新安装。"
+        return 2
+    fi
+
+    if argo_running; then
+        refresh_argo
+        return $?
+    fi
+
+    if [ "$(argo_mode)" = "quick" ]; then
+        rm -f "$DOMAIN_FILE"
+    fi
+
+    if systemd_ready; then
+        systemctl start sing-box-argo || return 1
+    else
+        rm -f "$PIDFILE"
+        nohup sh "$0" run >/dev/null 2>&1 &
+        echo $! > "$PIDFILE"
+    fi
+
+    refresh_argo
+}
+
+stop_argo() {
+    if systemd_ready; then
+        systemctl stop sing-box-argo >/dev/null 2>&1 || true
+    else
+        _PID="$(cat "$PIDFILE" 2>/dev/null | tr -d ' \r\n')"
+        if [ -n "$_PID" ]; then
+            kill "$_PID" 2>/dev/null || true
+        fi
+        if command -v pkill >/dev/null 2>&1; then
+            pkill -f "^$ARGO tunnel" >/dev/null 2>&1 || true
+        fi
+    fi
+    rm -f "$PIDFILE"
+}
+
+restart_argo() {
+    stop_argo
+    start_argo
+}
+
+autostart_argo() {
+    if argo_running; then
+        return 0
+    fi
+    start_argo
+}
+
+valid_domain() {
+    case "$1" in
+        ''|*[!A-Za-z0-9.-]*|.*|*.) return 1 ;;
+        *.*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+valid_token() {
+    case "$1" in
+        ''|*[[:space:]]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+set_quick() {
+    stop_argo
+    printf '%s\n' "quick" > "$MODE_FILE"
+    rm -f "$TOKEN_FILE" "$TUNNEL_YML" "$TUNNEL_JSON" "$DOMAIN_FILE"
+    start_argo
+}
+
+set_token() {
+    _D="$1"
+    _T="$2"
+
+    valid_domain "$_D" || { echo "域名格式不正确。"; return 1; }
+    valid_token "$_T" || { echo "token 格式不正确。"; return 1; }
+
+    stop_argo
+    printf '%s\n' "token" > "$MODE_FILE"
+    printf '%s\n' "$_D" > "$DOMAIN_FILE"
+    printf '%s\n' "$_T" > "$TOKEN_FILE"
+    chmod 600 "$TOKEN_FILE" 2>/dev/null || true
+    rm -f "$TUNNEL_YML" "$TUNNEL_JSON"
+    start_argo
+}
+
+set_json() {
+    _D="$1"
+    _F="$2"
+
+    valid_domain "$_D" || { echo "域名格式不正确。"; return 1; }
+    if [ ! -s "$_F" ] || ! jq -e '.TunnelSecret and (.TunnelID // .TunnelId // .tunnel_id)' "$_F" >/dev/null 2>&1; then
+        echo "Argo JSON 格式不正确，需包含 TunnelSecret 和 TunnelID。"
+        return 1
+    fi
+
+    _TID="$(jq -r '.TunnelID // .TunnelId // .tunnel_id' "$_F" 2>/dev/null | head -n 1)"
+    [ -n "$_TID" ] || { echo "无法读取 TunnelID。"; return 1; }
+
+    stop_argo
+    cp -f "$_F" "$TUNNEL_JSON" || { echo "保存 Argo 凭据失败。"; return 1; }
+    chmod 600 "$TUNNEL_JSON" 2>/dev/null || true
+
+    _PORT="$(argo_port)"
+    cat > "$TUNNEL_YML" <<EOF
+tunnel: $_TID
+credentials-file: $TUNNEL_JSON
+protocol: http2
+
+ingress:
+  - hostname: $_D
+    service: http://127.0.0.1:$_PORT
+    originRequest:
+      noTLSVerify: true
+  - service: http_status:404
+EOF
+
+    printf '%s\n' "json" > "$MODE_FILE"
+    printf '%s\n' "$_D" > "$DOMAIN_FILE"
+    rm -f "$TOKEN_FILE"
+    start_argo
+}
+
+argo_menu() {
+    while :; do
+        [ -t 1 ] && clear 2>/dev/null || true
+
+        _STATUS="$(argo_status_text)"
+        _MODE_LABEL="$(argo_mode_label)"
+        _DOMAIN_NOW="$(argo_domain_text)"
+
+        ui_title "Argo 隧道管理"
+        printf '%b\n' "  Argo 状态: ${C_CYAN}${_STATUS}${C_RESET}"
+        printf '%b\n' "  当前模式: ${C_CYAN}${_MODE_LABEL}${C_RESET}"
+        printf '%b\n' "  当前域名: ${C_CYAN}${_DOMAIN_NOW}${C_RESET}"
+        echo
+        printf '%b\n' "${C_GREEN}1. 启动Argo服务${C_RESET}"
+        printf '%b\n' "${C_GREEN}2. 停止Argo服务${C_RESET}"
+        printf '%b\n' "${C_GREEN}3. 重启Argo服务${C_RESET}"
+        printf '%b\n' "${C_GREEN}4. 添加Argo固定隧道${C_RESET}"
+        printf '%b\n' "${C_GREEN}5. 切换回Argo临时隧道${C_RESET}"
+        printf '%b\n' "${C_GREEN}6. 重新获取Argo临时域名${C_RESET}"
+        printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
+        printf '%b\n' "==============="
+        printf '%b' "${C_PURPLE}请输入选择(0-6): ${C_RESET}"
+        IFS= read -r _CHOICE
+
+        case "$_CHOICE" in
+            1)
+                start_argo
+                pause
+                ;;
+            2)
+                stop_argo
+                echo "Argo 服务已停止。"
+                pause
+                ;;
+            3)
+                restart_argo
+                pause
+                ;;
+            4)
+                echo
+                echo "固定隧道支持 token 或 JSON，端口 $(argo_port)。"
+                printf "请输入你的 Argo 域名: "
+                IFS= read -r _NEW_DOMAIN
+                printf "请输入你的 Argo 密钥 (token 或 JSON): "
+                IFS= read -r _NEW_AUTH
+
+                case "$_NEW_AUTH" in
+                    *TunnelSecret*)
+                        _AUTH_FILE="$BASE/.argo-auth.$$"
+                        printf '%s\n' "$_NEW_AUTH" > "$_AUTH_FILE"
+                        set_json "$_NEW_DOMAIN" "$_AUTH_FILE"
+                        rm -f "$_AUTH_FILE"
+                        ;;
+                    *)
+                        set_token "$_NEW_DOMAIN" "$_NEW_AUTH"
+                        ;;
+                esac
+                pause
+                ;;
+            5)
+                set_quick
+                pause
+                ;;
+            6)
+                if [ "$(argo_mode)" = "quick" ]; then
+                    restart_argo
+                else
+                    echo "当前使用固定隧道，无法获取临时域名。"
+                fi
+                pause
+                ;;
+            0)
+                return 0
+                ;;
+            *)
+                echo "无效选项。"
+                pause
+                ;;
+        esac
+    done
+}
+
+case "${1:-}" in
+    run)
+        run_argo
+        ;;
+    start)
+        start_argo
+        ;;
+    stop)
+        stop_argo
+        ;;
+    restart)
+        restart_argo
+        ;;
+    autostart)
+        autostart_argo
+        ;;
+    refresh)
+        refresh_argo
+        ;;
+    set-quick)
+        set_quick
+        ;;
+    set-token)
+        set_token "${2:-}" "${3:-}"
+        ;;
+    set-json)
+        set_json "${2:-}" "${3:-}"
+        ;;
+    status)
+        argo_status_text
+        exit $?
+        ;;
+    menu)
+        argo_menu
+        ;;
+    *)
+        echo "用法: $0 run|start|stop|restart|autostart|refresh|set-quick|set-token|set-json|status|menu"
+        exit 2
+        ;;
+esac
+ARGOCTL
+    chmod 755 "$ARGO_CTL"
+    [ -s "$ARGO_MODE_FILE" ] || printf '%s\n' quick > "$ARGO_MODE_FILE"
+}
+
+install_argo_autostart() {
+    if systemd_running; then
+        cat > /etc/systemd/system/sing-box-argo.service <<EOF
+[Unit]
+Description=sing-box Argo tunnel
+After=network-online.target sing-box.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$ARGO_CTL run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload
+        systemctl enable sing-box-argo >/dev/null 2>&1 || true
+
+        if command_exists crontab; then
+            crontab -l 2>/dev/null | grep -v "$ARGO_CTL" | crontab - 2>/dev/null || true
+        fi
+    else
+        rm -f /etc/systemd/system/sing-box-argo.service
+        rm -f /etc/systemd/system/multi-user.target.wants/sing-box-argo.service
+
+        if command_exists crontab; then
+            (
+                crontab -l 2>/dev/null | grep -v "$ARGO_CTL" || true
+                printf '%s\n' "@reboot $ARGO_CTL start > /dev/null 2>&1"
+            ) | crontab - 2>/dev/null || true
+        fi
+
+        if [ "${OS_ID:-}" = "alpine" ] && [ -x /etc/local.d/sing-box.start ]; then
+            if ! grep -Fq "$ARGO_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
+                printf '\nif [ -x %s ]; then %s start > /dev/null 2>&1 & fi\n' "$ARGO_CTL" "$ARGO_CTL" >> /etc/local.d/sing-box.start
+            fi
+        fi
+    fi
+}
+
+install_argo_support() {
+    [ -x "$BIN" ] || return 1
+    install_argo_helper || return 1
+    install_argo_binary || return 1
+    ensure_argo_inbound || return 1
+    install_argo_autostart || true
+    return 0
+}
+
+# ==========================================================
 # Install management command
 # ==========================================================
 
@@ -3335,6 +4053,9 @@ BIN="/usr/local/bin/sing-box"
 DEPLOY_REPO="__DEPLOY_REPO__"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
+ARGO_CTL="$BASE/argo-ctl.sh"
+WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
+WARP_ROUTE_FILE="$BASE/warp-route.json"
 
 load_cert_source() {
     CERT_SNI="$CERT_DEFAULT_SNI"
@@ -3734,6 +4455,32 @@ rebuild() {
         fi
     fi
 
+    if [ -f "$WARP_ENDPOINTS_FILE" ]; then
+
+        if jq --slurpfile w "$WARP_ENDPOINTS_FILE" '. + {endpoints: ($w[0].endpoints // [])}' "$BASE/config.tmp.json" > "$BASE/config.tmp.warp.json" 2>/dev/null; then
+            mv -f "$BASE/config.tmp.warp.json" "$BASE/config.tmp.json"
+        else
+            rm -f "$BASE/config.tmp.warp.json" "$BASE/config.tmp.json"
+            echo "WARP endpoints 解析失败。"
+            return 1
+        fi
+    fi
+
+    if [ -f "$WARP_ROUTE_FILE" ]; then
+
+        if jq --slurpfile w "$WARP_ROUTE_FILE" '
+            .route = ((.route // {}) |
+                .rule_set = ((.rule_set // []) + ($w[0].route.rule_set // [])) |
+                .rules = ((.rules // []) + ($w[0].route.rules // [])))
+        ' "$BASE/config.tmp.json" > "$BASE/config.tmp.warp-route.json" 2>/dev/null; then
+            mv -f "$BASE/config.tmp.warp-route.json" "$BASE/config.tmp.json"
+        else
+            rm -f "$BASE/config.tmp.warp-route.json" "$BASE/config.tmp.json"
+            echo "WARP route 解析失败。"
+            return 1
+        fi
+    fi
+
     if [ -f "$BASE/dns.json" ]; then
         _DNS_FINAL="$(jq -r '.dns.final // .dns.servers[0].tag // empty' "$BASE/dns.json" 2>/dev/null)"
         if [ -n "$_DNS_FINAL" ]; then
@@ -3958,14 +4705,14 @@ client_address_menu() {
 }
 
 list_link_files_in_protocol_order() {
-    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vmess-argo; do
         [ -f "$BASE/links/$_LINK_TAG.txt" ] && printf '%s\n' "$BASE/links/$_LINK_TAG.txt"
     done
 
     for _LINK_FILE in "$BASE/links"/*.txt; do
         [ -f "$_LINK_FILE" ] || continue
         case "$_LINK_FILE" in
-            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/snell.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt") continue ;;
+            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/snell.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt"|"$BASE/links/vmess-argo.txt") continue ;;
         esac
         printf '%s\n' "$_LINK_FILE"
     done
@@ -3979,6 +4726,7 @@ link_file_display_name() {
         snell.txt) printf '%s\n' "Snell v6" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
+        vmess-argo.txt) printf '%s\n' "VMess-Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -4027,6 +4775,262 @@ show_links() {
     fi
 }
 
+warp_ensure_files() {
+    if [ ! -s "$WARP_ENDPOINTS_FILE" ]; then
+        cat > "$WARP_ENDPOINTS_FILE" <<'WARPENDPOINT'
+{
+  "endpoints": [
+    {
+      "type": "wireguard",
+      "tag": "wireguard-out",
+      "mtu": 1280,
+      "address": [
+        "172.16.0.2/32",
+        "2606:4700:110:8dfe:d141:69bb:6b80:925/128"
+      ],
+      "private_key": "YFYOAdbw1bKTHlNNi+aEjBM3BO7unuFC5rOkMRAz9XY=",
+      "peers": [
+        {
+          "address": "engage.cloudflareclient.com",
+          "port": 2408,
+          "public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
+          "allowed_ips": ["0.0.0.0/0", "::/0"],
+          "reserved": [78, 135, 76]
+        }
+      ]
+    }
+  ]
+}
+WARPENDPOINT
+        chmod 600 "$WARP_ENDPOINTS_FILE" 2>/dev/null || true
+    fi
+
+    if [ ! -s "$WARP_ROUTE_FILE" ]; then
+        cat > "$WARP_ROUTE_FILE" <<'WARPROUTE'
+{
+  "route": {
+    "rule_set": [
+      {"tag":"gemini","type":"remote","format":"binary","url":"https://main.ssss.nyc.mn/gemini.srs","download_detour":"direct"},
+      {"tag":"claude","type":"remote","format":"binary","url":"https://main.ssss.nyc.mn/claude.srs","download_detour":"direct"},
+      {"tag":"openai","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/openai.srs","download_detour":"direct"},
+      {"tag":"tiktok","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/tiktok.srs","download_detour":"direct"},
+      {"tag":"twitter","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/twitter.srs","download_detour":"direct"},
+      {"tag":"google","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/google.srs","download_detour":"direct"},
+      {"tag":"telegram","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/telegram.srs","download_detour":"direct"},
+      {"tag":"youtube","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/youtube.srs","download_detour":"direct"},
+      {"tag":"netflix","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/netflix.srs","download_detour":"direct"}
+    ],
+    "rules": []
+  }
+}
+WARPROUTE
+        chmod 600 "$WARP_ROUTE_FILE" 2>/dev/null || true
+    fi
+
+    jq -e '.endpoints | type == "array"' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1 || {
+        echo "WARP endpoints 配置无效。"
+        return 1
+    }
+    jq -e '.route.rules | type == "array"' "$WARP_ROUTE_FILE" >/dev/null 2>&1 || {
+        echo "WARP route 配置无效。"
+        return 1
+    }
+    return 0
+}
+
+warp_apply() {
+    if rebuild && service_restart; then
+        echo "WARP 分流已应用。"
+        return 0
+    fi
+    echo "配置校验失败，已保留原配置。"
+    return 1
+}
+
+warp_add_service() {
+    clear 2>/dev/null || true
+    echo ""
+    echo "选择要分流的服务："
+    echo ""
+    echo "1. OpenAI"
+    echo "2. Claude"
+    echo "3. Gemini"
+    echo "4. Google"
+    echo "5. TikTok"
+    echo "6. Twitter"
+    echo "7. YouTube"
+    echo "8. Netflix"
+    echo "9. Telegram"
+    echo "0. 返回"
+    echo ""
+    printf "请输入选择(0-9): "
+    read _WCHOICE
+
+    case "$_WCHOICE" in
+        1) _WTAG="openai" ;;
+        2) _WTAG="claude" ;;
+        3) _WTAG="gemini" ;;
+        4) _WTAG="google" ;;
+        5) _WTAG="tiktok" ;;
+        6) _WTAG="twitter" ;;
+        7) _WTAG="youtube" ;;
+        8) _WTAG="netflix" ;;
+        9) _WTAG="telegram" ;;
+        0) return 0 ;;
+        *)
+            echo "无效选项。"
+            pause
+            return 0
+            ;;
+    esac
+
+    warp_ensure_files || {
+        pause
+        return 0
+    }
+
+    if jq -e --arg tag "$_WTAG" \
+        '.route.rules[]? | select(.rule_set != null) | .rule_set[]? | select(. == $tag)' \
+        "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
+        echo "规则集 '${_WTAG}' 已启用。"
+        pause
+        return 0
+    fi
+
+    if jq --arg tag "$_WTAG" \
+        '.route.rules = ((.route.rules // []) + [{"rule_set": [$tag], "outbound": "wireguard-out"}])' \
+        "$WARP_ROUTE_FILE" > "$WARP_ROUTE_FILE.tmp" 2>/dev/null; then
+        mv -f "$WARP_ROUTE_FILE.tmp" "$WARP_ROUTE_FILE"
+    else
+        rm -f "$WARP_ROUTE_FILE.tmp"
+        echo "写入 WARP 规则失败。"
+        pause
+        return 0
+    fi
+
+    warp_apply
+    pause
+}
+
+warp_delete_service() {
+    clear 2>/dev/null || true
+
+    if [ ! -s "$WARP_ROUTE_FILE" ]; then
+        echo "当前没有启用的 WARP 分流规则。"
+        pause
+        return 0
+    fi
+
+    _WLIST="$(jq -r '[.route.rules[]? | select(.rule_set != null) | .rule_set[]?] | unique | to_entries[] | "\(.key + 1). \(.value)"' "$WARP_ROUTE_FILE" 2>/dev/null)"
+    if [ -z "$_WLIST" ]; then
+        echo "当前没有启用的 WARP 分流规则。"
+        pause
+        return 0
+    fi
+
+    echo ""
+    echo "当前已启用的分流规则集："
+    echo "$_WLIST"
+    echo ""
+    printf "输入要删除的规则名称或序号: "
+    read _WDEL
+    _WDEL="$(printf '%s' "$_WDEL" | tr -d ' \r\n')"
+
+    case "$_WDEL" in
+        '')
+            return 0
+            ;;
+        *[!0-9]*)
+            _WTAG="$_WDEL"
+            ;;
+        *)
+            if [ "$_WDEL" -lt 1 ]; then
+                echo "无效的规则序号。"
+                pause
+                return 0
+            fi
+            _WTAG="$(jq -r --argjson idx "$_WDEL" \
+                '[.route.rules[]? | select(.rule_set != null) | .rule_set[]?] | unique | .[($idx - 1)] // empty' \
+                "$WARP_ROUTE_FILE" 2>/dev/null)"
+            ;;
+    esac
+
+    if [ -z "$_WTAG" ]; then
+        echo "无效的规则名称或序号。"
+        pause
+        return 0
+    fi
+
+    if ! jq -e --arg tag "$_WTAG" \
+        '.route.rules[]? | select(.rule_set != null) | .rule_set[]? | select(. == $tag)' \
+        "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
+        echo "规则集 '${_WTAG}' 不存在。"
+        pause
+        return 0
+    fi
+
+    if jq --arg tag "$_WTAG" '
+        .route.rules = [
+            .route.rules[]? |
+            if .rule_set != null then .rule_set = [.rule_set[]? | select(. != $tag)] else . end
+        ] |
+        .route.rules = [.route.rules[]? | select((.rule_set == null) or ((.rule_set | length) > 0))]
+    ' "$WARP_ROUTE_FILE" > "$WARP_ROUTE_FILE.tmp" 2>/dev/null; then
+        mv -f "$WARP_ROUTE_FILE.tmp" "$WARP_ROUTE_FILE"
+    else
+        rm -f "$WARP_ROUTE_FILE.tmp"
+        echo "写入 WARP 规则失败。"
+        pause
+        return 0
+    fi
+
+    warp_apply
+    pause
+}
+
+warp_manage() {
+    while :; do
+        [ -t 1 ] && clear 2>/dev/null || true
+
+        printf '%b\n' "${C_PURPLE}=== WARP 分流管理 ===${C_RESET}"
+        echo
+        echo "当前已启用的分流规则集："
+        if [ -s "$WARP_ROUTE_FILE" ]; then
+            _WENABLED="$(jq -r '[.route.rules[]? | select(.rule_set != null) | .rule_set[]?] | unique[]' "$WARP_ROUTE_FILE" 2>/dev/null)"
+            if [ -n "$_WENABLED" ]; then
+                printf '%s\n' "$_WENABLED" | sed 's/^/ - /'
+            else
+                echo "  无"
+            fi
+        else
+            echo "  无"
+        fi
+        echo
+        printf '%b\n' "${C_GREEN}1. 设置分流服务 (WARP)${C_RESET}"
+        printf '%b\n' "${C_GREEN}2. 删除分流服务${C_RESET}"
+        printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
+        printf '%b\n' "==============="
+        printf '%b' "${C_PURPLE}请输入选择(0-2): ${C_RESET}"
+        read _WMENU
+
+        case "$_WMENU" in
+            1)
+                warp_add_service
+                ;;
+            2)
+                warp_delete_service
+                ;;
+            0)
+                return 0
+                ;;
+            *)
+                echo "无效选项。"
+                pause
+                ;;
+        esac
+    done
+}
+
 check_updates() {
 
     HINT="$BASE/update-hint"
@@ -4052,7 +5056,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 8 更新内核）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 10 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4060,7 +5064,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 9 更新脚本）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 11 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4272,29 +5276,57 @@ while :; do
         BLOCK_STATE="${C_YELLOW}已关闭${C_RESET}"
     fi
 
+    if [ -x "$ARGO_CTL" ]; then
+        ARGO_STATUS="$("$ARGO_CTL" status 2>/dev/null | tr -d '\r\n')"
+    else
+        ARGO_STATUS="未安装"
+    fi
+    [ -n "$ARGO_STATUS" ] || ARGO_STATUS="未知"
+    case "$ARGO_STATUS" in
+        运行中) ARGO_STATUS="${C_GREEN}${ARGO_STATUS}${C_RESET}" ;;
+        已停止) ARGO_STATUS="${C_YELLOW}${ARGO_STATUS}${C_RESET}" ;;
+        *) ARGO_STATUS="${C_RED}${ARGO_STATUS}${C_RESET}" ;;
+    esac
+
+    WARP_COUNT=0
+    if [ -s "$WARP_ROUTE_FILE" ]; then
+        WARP_COUNT="$(jq -r '[.route.rules[]? | select(.rule_set != null) | .rule_set[]?] | unique | length' "$WARP_ROUTE_FILE" 2>/dev/null)"
+        case "$WARP_COUNT" in
+            ''|*[!0-9]*) WARP_COUNT=0 ;;
+        esac
+    fi
+    if [ "$WARP_COUNT" -gt 0 ]; then
+        WARP_STATE="${C_GREEN}${WARP_COUNT} 项${C_RESET}"
+    else
+        WARP_STATE="${C_YELLOW}未启用${C_RESET}"
+    fi
+
     printf '%b\n' "${C_PURPLE}=== sing-box 管理面板 ===${C_RESET}"
     echo
     printf '%b\n' "系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  虚拟化: ${C_CYAN}${PANEL_VIRT}${C_RESET}"
     printf '%b\n' "本地IPV4地址: ${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    本地IPV6地址: ${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
     printf '%b\n' "服务器地区: ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
     printf '%b\n' "回国流量屏蔽: ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
+    printf '%b\n' "Argo状态: ${ARGO_STATUS}  |  WARP分流: ${WARP_STATE}"
     echo
     printf '%b\n' "${C_GREEN}1. 安装sing-box${C_RESET}"
     printf '%b\n' "${C_RED}2. 卸载sing-box${C_RESET}"
     printf '%b\n' "==============="
     printf '%b\n' "${C_GREEN}3. 节点信息｜订阅${C_RESET}"
-    printf '%b\n' "${C_GREEN}4. V4/V6订阅切换${C_RESET}"
+    printf '%b\n' "${C_GREEN}4. Argo隧道管理${C_RESET}"
     printf '%b\n' "==============="
-    printf '%b\n' "${C_GREEN}5. 服务状态${C_RESET}"
-    printf '%b\n' "${C_GREEN}6. 回国流量屏蔽${C_RESET}"
-    printf '%b\n' "${C_GREEN}7. 证书管理${C_RESET}"
-    printf '%b\n' "${C_GREEN}8. 更新内核${C_RESET}"
+    printf '%b\n' "${C_GREEN}5. V4/V6订阅切换${C_RESET}"
+    printf '%b\n' "${C_GREEN}6. 服务状态${C_RESET}"
+    printf '%b\n' "${C_GREEN}7. 回国流量屏蔽${C_RESET}"
+    printf '%b\n' "${C_GREEN}8. WARP分流管理${C_RESET}"
     printf '%b\n' "==============="
-    printf '%b\n' "${C_GREEN}9. 更新脚本${C_RESET}"
+    printf '%b\n' "${C_GREEN}9. 证书管理${C_RESET}"
+    printf '%b\n' "${C_GREEN}10. 更新内核${C_RESET}"
+    printf '%b\n' "${C_GREEN}11. 更新脚本${C_RESET}"
     printf '%b\n' "==============="
     printf '%b\n' "${C_RED}0. 退出脚本${C_RESET}"
     printf '%b\n' "==========="
-    printf '%b' "${C_PURPLE}请输入选择(0-9): ${C_RESET}"
+    printf '%b' "${C_PURPLE}请输入选择(0-11): ${C_RESET}"
     read MENU
 
     if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
@@ -4344,12 +5376,21 @@ while :; do
             pause
             ;;
 
-        5)
+        4)
+            if [ -x "$ARGO_CTL" ]; then
+                sh "$ARGO_CTL" menu
+            else
+                echo "Argo 隧道管理组件不存在，请先更新脚本。"
+                pause
+            fi
+            ;;
+
+        6)
             service_status
             pause
             ;;
 
-        6)
+        7)
             sh "$BASE/block-cn.sh" menu
             CN_RC=$?
 
@@ -4365,7 +5406,11 @@ while :; do
             pause
             ;;
 
-        7)
+        8)
+            warp_manage
+            ;;
+
+        9)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 if ! download_install_script --cert; then
@@ -4382,12 +5427,12 @@ while :; do
             pause
             ;;
 
-        8)
+        10)
             switch_kernel
             pause
             ;;
 
-        9)
+        11)
             update_script
             pause
             ;;
@@ -4395,6 +5440,9 @@ while :; do
         2)
             echo
             if ask_yes_no "确认卸载？"; then
+                if [ -x "$ARGO_CTL" ]; then
+                    sh "$ARGO_CTL" stop >/dev/null 2>&1 || true
+                fi
                 service_stop 2>/dev/null || true
                 rm -f /usr/local/bin/sing-box
                 rm -f /usr/local/bin/lsb
@@ -4407,24 +5455,26 @@ while :; do
                 rm -rf "$BASE"
 
                 if systemd_running; then
-                    systemctl disable sing-box sing-box-sub 2>/dev/null || true
+                    systemctl disable sing-box sing-box-sub sing-box-argo 2>/dev/null || true
                 fi
                 rm -f /etc/systemd/system/sing-box.service
                 rm -f /etc/systemd/system/sing-box-sub.service
+                rm -f /etc/systemd/system/sing-box-argo.service
                 rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service
                 rm -f /etc/systemd/system/multi-user.target.wants/sing-box-sub.service
+                rm -f /etc/systemd/system/multi-user.target.wants/sing-box-argo.service
                 if systemd_running; then
                     systemctl daemon-reload
                 fi
                 rm -f /etc/init.d/sing-box
                 rm -f /etc/local.d/sing-box.start
-                crontab -l 2>/dev/null | grep -v "GOMEMLIMIT=24MiB $BIN" | grep -v "$SUB_SCRIPT" | crontab - 2>/dev/null || true
+                crontab -l 2>/dev/null | grep -v "GOMEMLIMIT=24MiB $BIN" | grep -v "$SUB_SCRIPT" | grep -v "$ARGO_CTL" | crontab - 2>/dev/null || true
 
                 exit 0
             fi
             ;;
 
-        4)
+        5)
             client_address_menu
             pause
             ;;
@@ -4458,6 +5508,7 @@ BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 LINK_DIR="$BASE/links"
 INFO="$BASE/server-info"
 SERVER_IP_FILE="$BASE/server-ip"
+ARGO_DOMAIN_FILE="$BASE/argo-domain"
 
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
@@ -4550,6 +5601,7 @@ for FILE in "$BASE/inbounds"/*.json; do
         snell) NAME="snell" ;;
         anytls) NAME="anytls" ;;
         hysteria2) NAME="hysteria2" ;;
+        vmess-argo) NAME="VMess-Argo" ;;
         *) NAME="$TAG" ;;
     esac
 
@@ -4595,6 +5647,35 @@ for FILE in "$BASE/inbounds"/*.json; do
                     > "$LINK_DIR/$TAG.txt"
             fi
         fi
+        ;;
+
+    vmess)
+
+        UUID="$(jq -r '.users[0].uuid' "$FILE")"
+        ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
+        [ -n "$ARGO_DOMAIN" ] || continue
+
+        VMESS_JSON="$(jq -cn \
+            --arg v "2" \
+            --arg ps "$REMARK" \
+            --arg add "$ARGO_DOMAIN" \
+            --arg port "443" \
+            --arg id "$UUID" \
+            --arg aid "0" \
+            --arg scy "auto" \
+            --arg net "ws" \
+            --arg type "none" \
+            --arg host "$ARGO_DOMAIN" \
+            --arg path "/vmess-argo?ed=2560" \
+            --arg tls "tls" \
+            --arg sni "$ARGO_DOMAIN" \
+            --arg alpn "" \
+            --arg fp "firefox" \
+            --arg allowInsecure "false" \
+            '{v:$v,ps:$ps,add:$add,port:$port,id:$id,aid:$aid,scy:$scy,net:$net,type:$type,host:$host,path:$path,tls:$tls,sni:$sni,alpn:$alpn,fp:$fp,allowInsecure:$allowInsecure}')" || continue
+
+        VMESS_B64="$(printf '%s' "$VMESS_JSON" | base64 | tr -d '\r\n')"
+        printf 'vmess://%s\n' "$VMESS_B64" > "$LINK_DIR/$TAG.txt"
         ;;
 
     snell)
@@ -4760,6 +5841,7 @@ initial_setup() {
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended-lite${C_RESET}（支持 XHTTP / VLESS Encryption / Snell v6）"
     printf '%b\n' "  协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
+    printf '%b\n' "  Argo: ${C_CYAN}VMess-WS（Cloudflare Tunnel）${C_RESET}"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
     printf '\n'
 
@@ -4823,7 +5905,7 @@ initial_setup() {
     printf '%b\n' "  证书: ${C_CYAN}${CERT_SNI}${C_RESET}  |  回国流量屏蔽: ${BLOCK_UI}"
     printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
-    echo "  正在安装全部五个协议..."
+    echo "  正在安装全部五个核心协议..."
     echo
 
     run_selection 6 || exit 1
@@ -4834,9 +5916,19 @@ initial_setup() {
         exit 1
     fi
 
+    if install_argo_support; then
+        echo "Argo 隧道组件已准备。"
+    else
+        echo "[!] Argo 隧道准备失败，可在更新脚本后重试。"
+    fi
+
     rebuild_config || exit 1
 
     start_service
+
+    if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ]; then
+        "$ARGO_CTL" start >/dev/null 2>&1 || true
+    fi
 
     ui_title "安装完成"
 
@@ -4907,12 +5999,18 @@ main() {
         install_service
         install_link_generator
         install_manager
+        if [ -x "$BIN" ]; then
+            install_argo_support || echo "[!] Argo 隧道准备失败。"
+        fi
         apply_protocol_defaults
         ensure_default_dns
         if ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
             rebuild_config && start_service
         fi
         start_subscription_server
+        if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ]; then
+            "$ARGO_CTL" start >/dev/null 2>&1 || true
+        fi
         printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version"
         rm -f "$BASE/update-hint" "$BASE/.last-update-check"
 
