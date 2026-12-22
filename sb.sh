@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.6"
+SCRIPT_VERSION="2026.12.22.7"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -3950,7 +3950,7 @@ client_address_menu() {
     service_restart
     echo "客户端地址已切换为：$_NEW"
     echo "分享链接和订阅已经按新地址重新生成。"
-    echo "请回到 [3] 分享链接 / 订阅 查看新的订阅地址。"
+    echo "请回到 [3] 节点信息｜订阅 查看新的订阅地址。"
 }
 
 list_link_files_in_protocol_order() {
@@ -4269,16 +4269,14 @@ while :; do
     fi
 
     printf '%b\n' "  ${C_CYAN}=== sing-box 管理面板 ===${C_RESET}"
-    echo
     printf '%b\n' "  系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  虚拟化: ${C_CYAN}${PANEL_VIRT}${C_RESET}"
     printf '%b\n' "  本地IPV4地址： ${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    本地IPV6地址： ${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
     printf '%b\n' "  服务器地区： ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
     printf '%b\n' "  回国流量屏蔽： ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
-    echo
     printf '%b\n' "  ${C_GREEN}1.${C_RESET} 安装sing-box"
     printf '%b\n' "  ${C_RED}2.${C_RESET} 卸载sing-box"
     printf '%b\n' "  ==============="
-    printf '%b\n' "  ${C_GREEN}3.${C_RESET} 分享链接 / 订阅"
+    printf '%b\n' "  ${C_GREEN}3.${C_RESET} 节点信息｜订阅"
     printf '%b\n' "  ${C_GREEN}4.${C_RESET} V4/V6订阅切换"
     printf '%b\n' "  ==============="
     printf '%b\n' "  ${C_GREEN}5.${C_RESET} 服务状态"
@@ -4293,18 +4291,45 @@ while :; do
     printf '%b' "  请输入选项 [0-9]："
     read MENU
 
+    if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
+        case "$MENU" in
+            1|2|0) ;;
+            *)
+                echo
+                echo "  sing-box 尚未安装，请先选择 1. 安装sing-box。"
+                pause
+                continue
+                ;;
+        esac
+    fi
+
     case "$MENU" in
 
         1)
-            if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--add-config' /usr/local/bin/sb.sh; then
-                echo "下载安装脚本..."
-                if ! download_install_script --add-config; then
-                    echo "下载或校验脚本失败，请检查网络。"
-                    pause
-                    continue
+            if [ -f "$BASE/config.json" ] && [ -x "$BIN" ]; then
+                # 已安装时沿用安装/补齐流程
+                if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--add-config' /usr/local/bin/sb.sh; then
+                    echo "下载安装脚本..."
+                    if ! download_install_script --add-config; then
+                        echo "下载或校验脚本失败，请检查网络。"
+                        pause
+                        continue
+                    fi
                 fi
+                sh /usr/local/bin/sb.sh --add-config
+            else
+                # 首次进入面板：选择此项后才开始完整安装
+                if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--install' /usr/local/bin/sb.sh; then
+                    echo "下载安装脚本..."
+                    if ! download_install_script --install; then
+                        echo "下载或校验脚本失败，请检查网络。"
+                        pause
+                        continue
+                    fi
+                fi
+                sh /usr/local/bin/sb.sh --install
+                load_panel_netinfo
             fi
-            sh /usr/local/bin/sb.sh --add-config
             pause
             ;;
 
@@ -4915,20 +4940,29 @@ main() {
         exit $?
     fi
 
+    if [ "${1:-}" = "--install" ]; then
+        initial_setup
+        exit $?
+    fi
+
     clear 2>/dev/null || true
 
-    if [ -x "$BIN" ] && [ -x /usr/local/bin/sb ]; then
-
-        echo "检测到已经安装 sing-box。"
-        echo
-        echo "直接进入管理面板..."
-        sleep 1
-
+    if [ -x /usr/local/bin/sb ] && [ -x /usr/local/bin/sing-box-manager ]; then
         /usr/local/bin/sb
         exit $?
     fi
 
-    initial_setup
+    # 首次运行只准备并进入管理面板，再从面板选择安装 sing-box
+    mkdir -p "$INBOUND_DIR" "$LINK_DIR" "$CERT_DIR" "$BASE/info"
+    install_manager
+
+    if [ -x /usr/local/bin/sb ]; then
+        /usr/local/bin/sb
+        exit $?
+    fi
+
+    echo "管理面板安装失败。"
+    exit 1
 }
 
 main "$@"

@@ -1,6 +1,6 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-当前 `sb.sh` 版本：`2026.12.22.6`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.22.7`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -12,40 +12,34 @@
 
 ## 一键安装
 
-在 Alpine / Debian / Ubuntu 上以 root 运行（脚本会自动安装内核和依赖）：
+在 Alpine / Debian / Ubuntu 上以 root 运行（需要 bash / curl）：
 
 ```bash
-wget -qO /tmp/sb.sh https://github.com/MilliePeterso/sb/raw/main/sb.sh && sh /tmp/sb.sh
+bash <(curl -Ls https://raw.githubusercontent.com/MilliePeterso/sb/main/sb.sh)
 ```
 
-如果系统只有 curl：
+> 首次运行会直接进入管理面板；在面板选择 `1. 安装sing-box` 后再安装内核、依赖和五个协议。
 
-```bash
-curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh -o /tmp/sb.sh && sh /tmp/sb.sh
-```
-
-> 脚本体积约 139 KiB，请先下载到 `/tmp/sb.sh` 再执行；交互输入不会被下载过程占用。
-
-部署完成后管理命令：
+之后也可输入 `sb` 进入管理面板：
 
 ```bash
 sb
 ```
 
-脚本会创建 `sb` 命令，自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2。
+脚本会创建 `sb` 命令；选择安装后自动下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2。
 
 ## 管理面板
 
-输入 `sb` 进入。顶部显示系统与虚拟化、本地 IPv4/IPv6、服务器地区、回国流量屏蔽和节点数。菜单：
-`1. 安装sing-box`、`2. 卸载sing-box`、`3. 分享链接 / 订阅`、`4. V4/V6订阅切换`、`5. 服务状态`、`6. 回国流量屏蔽`、`7. 证书管理`、`8. 更新内核`、`9. 更新脚本`。
+运行安装命令会直接进入管理面板；之后输入 `sb` 也可进入。顶部显示系统与虚拟化、本地 IPv4/IPv6、服务器地区、回国流量屏蔽和节点数。菜单：
+`1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. V4/V6订阅切换`、`5. 服务状态`、`6. 回国流量屏蔽`、`7. 证书管理`、`8. 更新内核`、`9. 更新脚本`。
 
-首次安装会自动添加全部五个协议；安装时确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽，IPv4/IPv6 自动选择（默认 IPv4）。
+选择 `1. 安装sing-box` 后会安装全部五个协议，并确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽；IPv4/IPv6 自动选择（默认 IPv4）。
 
 ## 端口与订阅
 
 协议默认端口见下表；订阅端口固定为第一个节点端口的前一位（默认 TCP 40442），升级时已有节点端口不变。
 
-`3. 分享链接 / 订阅` 显示：
+`3. 节点信息｜订阅` 显示：
 
 - Clash/Mihomo：`http://<服务器IP>:<订阅端口>/<token>/clash.yaml`（全部五个协议）
 - v2ray：`http://<服务器IP>:<订阅端口>/<token>/v2ray`（Base64，不含 Snell v6）
