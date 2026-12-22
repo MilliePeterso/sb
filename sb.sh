@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.15"
+SCRIPT_VERSION="2026.12.22.16"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -4532,12 +4532,15 @@ panel_location() {
 }
 
 load_panel_netinfo() {
+    _PN_FAST="${1:-}"
     PANEL_IPV4=""
     PANEL_IPV6=""
     PANEL_LOCATION=""
 
-    PANEL_IPV4="$(client_detect_ipv4 2>/dev/null || true)"
-    PANEL_IPV6="$(client_detect_ipv6 2>/dev/null || true)"
+    if [ "$_PN_FAST" != "fast" ]; then
+        PANEL_IPV4="$(client_detect_ipv4 2>/dev/null || true)"
+        PANEL_IPV6="$(client_detect_ipv6 2>/dev/null || true)"
+    fi
 
     _PN_SAVED_IP="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
     if [ -n "$_PN_SAVED_IP" ] && client_ip_valid "$_PN_SAVED_IP"; then
@@ -4556,21 +4559,54 @@ load_panel_netinfo() {
         fi
     fi
 
-    if [ -z "$PANEL_IPV4" ] && [ -n "$PANEL_IPV6" ]; then
-        PANEL_LOCATION="$(panel_location 6 2>/dev/null || true)"
-        if [ -z "$PANEL_LOCATION" ]; then
-            PANEL_LOCATION="$(panel_location 4 2>/dev/null || true)"
-        fi
-    else
-        PANEL_LOCATION="$(panel_location 4 2>/dev/null || true)"
-        if [ -z "$PANEL_LOCATION" ]; then
+    if [ "$_PN_FAST" != "fast" ]; then
+        if [ -z "$PANEL_IPV4" ] && [ -n "$PANEL_IPV6" ]; then
             PANEL_LOCATION="$(panel_location 6 2>/dev/null || true)"
+            if [ -z "$PANEL_LOCATION" ]; then
+                PANEL_LOCATION="$(panel_location 4 2>/dev/null || true)"
+            fi
+        else
+            PANEL_LOCATION="$(panel_location 4 2>/dev/null || true)"
+            if [ -z "$PANEL_LOCATION" ]; then
+                PANEL_LOCATION="$(panel_location 6 2>/dev/null || true)"
+            fi
         fi
     fi
     if [ -z "$PANEL_LOCATION" ]; then
         PANEL_LOCATION="$(sed -n 's/^COUNTRY=//p' "$BASE/server-info" 2>/dev/null | head -n 1 | tr -d ' \r\n')"
     fi
     [ -n "$PANEL_LOCATION" ] || PANEL_LOCATION="未知"
+}
+
+load_panel_netinfo_cache() {
+    [ -s "$BASE/.panel-netinfo" ] || return 0
+    PANEL_IPV4=""
+    PANEL_IPV6=""
+    PANEL_LOCATION=""
+    {
+        IFS= read -r PANEL_IPV4 || true
+        IFS= read -r PANEL_IPV6 || true
+        IFS= read -r PANEL_LOCATION || true
+    } < "$BASE/.panel-netinfo"
+}
+
+save_panel_netinfo_cache() {
+    _PNC_TMP="$(mktemp "$BASE/.panel-netinfo.XXXXXX" 2>/dev/null || true)"
+    [ -n "$_PNC_TMP" ] || _PNC_TMP="$BASE/.panel-netinfo.$$"
+    {
+        printf '%s\n' "${PANEL_IPV4:-}"
+        printf '%s\n' "${PANEL_IPV6:-}"
+        printf '%s\n' "${PANEL_LOCATION:-}"
+    } > "$_PNC_TMP" 2>/dev/null &&
+        mv -f "$_PNC_TMP" "$BASE/.panel-netinfo" 2>/dev/null ||
+        rm -f "$_PNC_TMP" 2>/dev/null || true
+}
+
+refresh_panel_netinfo_bg() {
+    (
+        load_panel_netinfo
+        save_panel_netinfo_cache
+    ) </dev/null >/dev/null 2>&1 &
 }
 
 client_ip_valid() {
@@ -5189,10 +5225,17 @@ if [ "${1:-}" = "--refresh-script" ]; then
     exit $?
 fi
 
-load_panel_netinfo
+# 首屏先用本地/缓存信息，网络检测放后台，避免进入菜单前等待
+load_panel_netinfo_cache
+if [ ! -s "$BASE/.panel-netinfo" ]; then
+    load_panel_netinfo fast
+    save_panel_netinfo_cache
+fi
+refresh_panel_netinfo_bg
 
 while :; do
 
+    load_panel_netinfo_cache
     [ -t 1 ] && clear 2>/dev/null || true
 
     if [ ! -s "$BASE/sing-box-version" ] && ! singbox_running; then
@@ -5313,7 +5356,7 @@ while :; do
                     fi
                 fi
                 if sh /usr/local/bin/sb.sh --install; then
-                    load_panel_netinfo
+                    refresh_panel_netinfo_bg
                     continue
                 fi
             fi
@@ -6005,7 +6048,9 @@ main() {
     # 旧安装脚本也必须替换，避免面板继续调用旧版 sb.sh
     _SB_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
     if [ "$_SB_SV" != "$SCRIPT_VERSION" ] && [ -x /usr/local/bin/sing-box-manager ]; then
-        /usr/local/bin/sing-box-manager --refresh-script >/dev/null 2>&1 || true
+        (
+            /usr/local/bin/sing-box-manager --refresh-script
+        ) </dev/null >/dev/null 2>&1 &
     fi
 
     if [ -x /usr/local/bin/sb ]; then
