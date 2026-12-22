@@ -2,11 +2,12 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。
 
-当前 `sb.sh` 版本：`2026.12.22.20`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.21`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
-| `sb.sh` | 一键安装 / 管理脚本（自动生成凭据和证书，含 Argo 隧道与 WARP 分流） |
+| `sb.sh` | 轻量入口，供 `sh -c "$(wget -qO- ...)"` 下载并执行完整脚本 |
+| `sb-core.sh` | 完整安装 / 管理脚本（安装后保存为 `/usr/local/bin/sb.sh`） |
 | `acme.sh` | 可选的真实证书工具 |
 | `server.json` | 手动部署示例：服务端完整配置，五个入站同时启用 |
 | `client.json` | 手动部署示例：sing-box 客户端配置（不参与订阅输出） |
@@ -14,13 +15,21 @@
 
 ## 一键安装
 
-在 Alpine / Debian / Ubuntu 上以 root 运行（需要 bash / curl）：
+在 Alpine / Debian / Ubuntu 上以 root 运行（使用系统自带 `sh` 与 `wget`，不需要 bash）：
 
 ```bash
-bash <(curl -fsSL -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/MilliePeterso/sb/main/sb.sh?$(date +%s)")
+sh -c "$(wget -qO- https://github.com/MilliePeterso/sb/raw/main/sb.sh)"
+```
+
+如果系统只有 curl：
+
+```bash
+sh -c "$(curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh)"
 ```
 
 > 首次运行会直接安装 sing-box（内核、依赖、五个核心协议并准备 Argo 隧道）。已安装时重新运行该命令会自动刷新 `sb.sh`、`sb` 和 `sing-box-manager`，清理旧入口、旧临时文件和未被引用的旧证书残留后直接进入管理面板，不会改动已部署配置。
+>
+> `sb.sh` 是轻量入口：它会先下载完整脚本 `sb-core.sh` 到临时文件后执行，安装完成后完整脚本保存为 `/usr/local/bin/sb.sh`。使用 `sh -c "$(wget ...)"` 可兼容 Alpine 的 busybox ash 并保留终端交互输入；不要改成 `curl | sh`，否则安装过程中的提问会读取脚本内容而不是终端。
 
 之后也可输入 `sb` 进入管理面板：
 
