@@ -1,6 +1,6 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-当前 `sb.sh` 版本：`2026.12.22.5`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.22.6`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -37,7 +37,7 @@ sb
 ## 管理面板
 
 输入 `sb` 进入。顶部显示系统与虚拟化、本地 IPv4/IPv6、服务器地区、回国流量屏蔽和节点数。菜单：
-`[1] 添加配置`、`[2] 分享链接 / 订阅`、`[3] 服务状态`、`[4] 回国流量屏蔽`、`[5] 证书管理`、`[6] 更新内核`、`[7] 更新脚本`、`[8] 卸载`、`[9] V4/V6订阅切换`。
+`1. 安装sing-box`、`2. 卸载sing-box`、`3. 分享链接 / 订阅`、`4. V4/V6订阅切换`、`5. 服务状态`、`6. 回国流量屏蔽`、`7. 证书管理`、`8. 更新内核`、`9. 更新脚本`。
 
 首次安装会自动添加全部五个协议；安装时确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽，IPv4/IPv6 自动选择（默认 IPv4）。
 
@@ -45,7 +45,7 @@ sb
 
 协议默认端口见下表；订阅端口固定为第一个节点端口的前一位（默认 TCP 40442），升级时已有节点端口不变。
 
-`[2] 分享链接 / 订阅` 显示：
+`3. 分享链接 / 订阅` 显示：
 
 - Clash/Mihomo：`http://<服务器IP>:<订阅端口>/<token>/clash.yaml`（全部五个协议）
 - v2ray：`http://<服务器IP>:<订阅端口>/<token>/v2ray`（Base64，不含 Snell v6）
@@ -90,7 +90,7 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 
 - 服务端默认拒绝访问私网和保留地址；需要访问服务器内网时删除 `ip_is_private` 规则后重启。
 - VLESS 节点参数对齐甬哥 Argosbx：Vision、XHTTP `mode=auto`、`path=<UUID>-xh`、`x_padding_bytes=100-1000`；VLESS Encryption 与 REALITY 字段独立。
-- 默认伪装域 `www.analog.com`，可在 `[5] 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
+- 默认伪装域 `www.analog.com`，可在 `7. 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
 - Hysteria2 带宽默认留空不限速；上下行都填写时才限速。
 - 更新脚本不会改变内核；参数变化后客户端需更新订阅。无 systemd 时回退 crontab 启动。
 - `server.json` / `client.json` 仅是手动部署示例，凭据、证书、端口需自行替换并保持一致。
@@ -106,4 +106,4 @@ ss -lntp | grep "$(cat /etc/sing-box/sub-port)"
 ```
 
 3. Clash/Mihomo 使用 `/clash.yaml`（Mihomo 1.19.34+）；v2rayN 使用 `/v2ray`（Xray-core 25.9.5+）。版本过低会无法识别 XHTTP / VLESS Encryption 参数。
-4. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败；把实际 IP 写入 `/etc/sing-box/server-ip` 后重新生成链接并重启订阅。仅有 IPv6 或被墙时，用 `[9] V4/V6订阅切换` 切换。
+4. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败；把实际 IP 写入 `/etc/sing-box/server-ip` 后重新生成链接并重启订阅。仅有 IPv6 或被墙时，用 `4. V4/V6订阅切换` 切换。

@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.5"
+SCRIPT_VERSION="2026.12.22.6"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1284,7 +1284,7 @@ ensure_vless_encryption_for_tag() {
     _VE_KVER="${_VE_KVER#v}"
     if [ -z "$_VE_KVER" ] ||
        ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
-        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [6] 更新内核。"
+        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [8] 更新内核。"
         return 1
     fi
 
@@ -2894,7 +2894,7 @@ run_selection() {
 
 add_config_menu() {
 
-    ui_title "添加配置"
+    ui_title "安装sing-box"
 
     apply_protocol_defaults
 
@@ -2912,11 +2912,11 @@ add_config_menu() {
         [ -f "$INBOUND_DIR/$_T.json" ] || _NEED=1
     done
     if [ "$_NEED" = "0" ]; then
-        echo "  五个协议均已存在，无需添加。"
+        echo "  五个协议均已存在，无需补齐。"
         return 0
     fi
 
-    echo "  将添加全部五个协议（已存在的自动跳过）。"
+    echo "  将安装/补齐全部五个协议（已存在的自动跳过）。"
     echo
 
     run_selection 6 || return 1
@@ -3013,7 +3013,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空；稍后可在管理面板 [9] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
+        echo "  地址格式无效，已留空；稍后可在管理面板 [4] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
         _PICK=""
     fi
 
@@ -3950,7 +3950,7 @@ client_address_menu() {
     service_restart
     echo "客户端地址已切换为：$_NEW"
     echo "分享链接和订阅已经按新地址重新生成。"
-    echo "请回到 [2] 分享链接 / 订阅 查看新的订阅地址。"
+    echo "请回到 [3] 分享链接 / 订阅 查看新的订阅地址。"
 }
 
 list_link_files_in_protocol_order() {
@@ -4048,7 +4048,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/MANCrimSon/sing-box-extended-lite/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 6 更新内核）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 8 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -4056,7 +4056,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 7 更新脚本）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 9 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -4275,18 +4275,18 @@ while :; do
     printf '%b\n' "  服务器地区： ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
     printf '%b\n' "  回国流量屏蔽： ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
     echo
-    printf '%b\n' "  ${C_GREEN}1.${C_RESET} 添加配置"
-    printf '%b\n' "  ${C_GREEN}2.${C_RESET} 分享链接 / 订阅"
+    printf '%b\n' "  ${C_GREEN}1.${C_RESET} 安装sing-box"
+    printf '%b\n' "  ${C_RED}2.${C_RESET} 卸载sing-box"
     printf '%b\n' "  ==============="
-    printf '%b\n' "  ${C_GREEN}3.${C_RESET} 服务状态"
-    printf '%b\n' "  ${C_GREEN}4.${C_RESET} 回国流量屏蔽"
+    printf '%b\n' "  ${C_GREEN}3.${C_RESET} 分享链接 / 订阅"
+    printf '%b\n' "  ${C_GREEN}4.${C_RESET} V4/V6订阅切换"
     printf '%b\n' "  ==============="
-    printf '%b\n' "  ${C_GREEN}5.${C_RESET} 证书管理"
-    printf '%b\n' "  ${C_GREEN}6.${C_RESET} 更新内核"
-    printf '%b\n' "  ${C_GREEN}7.${C_RESET} 更新脚本"
+    printf '%b\n' "  ${C_GREEN}5.${C_RESET} 服务状态"
+    printf '%b\n' "  ${C_GREEN}6.${C_RESET} 回国流量屏蔽"
     printf '%b\n' "  ==============="
-    printf '%b\n' "  ${C_RED}8.${C_RESET} 卸载"
-    printf '%b\n' "  ${C_GREEN}9.${C_RESET} V4/V6订阅切换"
+    printf '%b\n' "  ${C_GREEN}7.${C_RESET} 证书管理"
+    printf '%b\n' "  ${C_GREEN}8.${C_RESET} 更新内核"
+    printf '%b\n' "  ${C_GREEN}9.${C_RESET} 更新脚本"
     printf '%b\n' "  ==============="
     printf '%b\n' "  ${C_YELLOW}0.${C_RESET} 退出脚本"
     printf '%b\n' "  ==========="
@@ -4308,17 +4308,17 @@ while :; do
             pause
             ;;
 
-        2)
+        3)
             show_links
             pause
             ;;
 
-        3)
+        5)
             service_status
             pause
             ;;
 
-        4)
+        6)
             sh "$BASE/block-cn.sh" menu
             CN_RC=$?
 
@@ -4334,7 +4334,7 @@ while :; do
             pause
             ;;
 
-        5)
+        7)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 if ! download_install_script --cert; then
@@ -4351,17 +4351,17 @@ while :; do
             pause
             ;;
 
-        6)
+        8)
             switch_kernel
             pause
             ;;
 
-        7)
+        9)
             update_script
             pause
             ;;
 
-        8)
+        2)
             echo
             if ask_yes_no "确认卸载？"; then
                 service_stop 2>/dev/null || true
@@ -4393,7 +4393,7 @@ while :; do
             fi
             ;;
 
-        9)
+        4)
             client_address_menu
             pause
             ;;
