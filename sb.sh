@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.18"
+SCRIPT_VERSION="2026.12.22.19"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -3685,13 +3685,20 @@ run_quick_supervisor() {
     _QSTOP=0
     _QCHILD=""
     _QFAILS=0
+    _QPROTO_INDEX=1
     trap '_QSTOP=1; [ -n "${_QCHILD:-}" ] && kill "$_QCHILD" 2>/dev/null || true' HUP INT TERM
 
     while [ "$_QSTOP" -eq 0 ]; do
         rm -f "$DOMAIN_FILE"
         : > "$LOG" 2>/dev/null || true
 
-        "$ARGO" tunnel --url "http://127.0.0.1:$_PORT" --no-autoupdate --edge-ip-version auto --protocol http2 >> "$LOG" 2>&1 &
+        case "$_QPROTO_INDEX" in
+            1) _QPROTO=auto ;;
+            2) _QPROTO=http2 ;;
+            *) _QPROTO=quic ;;
+        esac
+
+        "$ARGO" tunnel --url "http://127.0.0.1:$_PORT" --no-autoupdate --edge-ip-version auto --protocol "$_QPROTO" >> "$LOG" 2>&1 &
         _QCHILD=$!
 
         if quick_wait_ready; then
@@ -3709,6 +3716,11 @@ run_quick_supervisor() {
             wait "$_QCHILD" 2>/dev/null || true
             _QCHILD=""
             _QFAILS=$((_QFAILS + 1))
+            case "$_QPROTO_INDEX" in
+                1) _QPROTO_INDEX=2 ;;
+                2) _QPROTO_INDEX=3 ;;
+                *) _QPROTO_INDEX=1 ;;
+            esac
             if [ "$_QSTOP" -eq 0 ]; then
                 if [ "$_QFAILS" -ge 5 ]; then
                     sleep 10
@@ -6198,9 +6210,7 @@ main() {
             _ARGO_MODE="$(sed -n '1p' "$ARGO_MODE_FILE" 2>/dev/null | tr -d ' \r\n')"
             [ -n "$_ARGO_MODE" ] || _ARGO_MODE=quick
             if [ "$_ARGO_MODE" = "quick" ] && sh "$ARGO_CTL" status >/dev/null 2>&1; then
-                (
-                    sh "$ARGO_CTL" restart
-                ) </dev/null >/dev/null 2>&1 &
+                nohup sh "$ARGO_CTL" restart </dev/null >/dev/null 2>&1 &
             fi
         fi
     fi
