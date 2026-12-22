@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。
 
-当前 `sb.sh` 版本：`2026.12.22.19`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.20`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -20,7 +20,7 @@
 bash <(curl -fsSL -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/MilliePeterso/sb/main/sb.sh?$(date +%s)")
 ```
 
-> 首次运行会直接进入管理面板；在面板选择 `1. 安装sing-box` 后再安装内核、依赖、五个核心协议并准备 Argo 隧道。已安装时重新运行该命令会自动刷新 `sb.sh`、`sb` 和 `sing-box-manager`，清理旧入口、旧临时文件和未被引用的旧证书残留后直接进入，不会改动已部署配置。
+> 首次运行会直接安装 sing-box（内核、依赖、五个核心协议并准备 Argo 隧道）。已安装时重新运行该命令会自动刷新 `sb.sh`、`sb` 和 `sing-box-manager`，清理旧入口、旧临时文件和未被引用的旧证书残留后直接进入管理面板，不会改动已部署配置。
 
 之后也可输入 `sb` 进入管理面板：
 
@@ -28,14 +28,14 @@ bash <(curl -fsSL -H "Cache-Control: no-cache" "https://raw.githubusercontent.co
 sb
 ```
 
-脚本会创建 `sb` 命令；选择安装后自动下载 [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VMess-WS）。
+脚本会创建 `sb` 命令；安装时自动下载 [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VMess-WS）。
 
 ## 管理面板
 
-运行安装命令会直接进入管理面板；之后输入 `sb` 也可进入。顶部显示系统与虚拟化、本地 IPv4/IPv6、服务器地区、回国流量屏蔽、节点数、Argo 状态和 WARP 分流状态；本地 IP 与服务器地区在后台刷新，不阻塞菜单显示。菜单：
+首次运行安装命令会直接安装；已安装时再次运行命令会进入管理面板，之后输入 `sb` 也可进入。顶部显示系统与虚拟化、本地 IPv4/IPv6、服务器地区、回国流量屏蔽、节点数、Argo 状态和 WARP 分流状态；本地 IP 与服务器地区在后台刷新，不阻塞菜单显示。菜单：
 `1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. Argo隧道管理`、`5. V4/V6订阅切换`、`6. 回国流量屏蔽`、`7. WARP分流管理`、`8. 证书管理`、`9. 更新内核`、`10. 更新脚本`。
 
-选择 `1. 安装sing-box` 后会安装全部五个核心协议，并确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽；IPv4/IPv6 自动选择（默认 IPv4）。安装完成后还会准备 Argo 隧道组件。
+首次运行会自动安装全部五个核心协议，并确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽；IPv4/IPv6 自动选择（默认 IPv4）。安装完成后还会准备 Argo 隧道组件。
 
 ## Argo 隧道
 

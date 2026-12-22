@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.19"
+SCRIPT_VERSION="2026.12.22.20"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -6185,6 +6185,19 @@ main() {
     if [ "${1:-}" = "--install" ]; then
         initial_setup
         exit $?
+    fi
+
+    # 首次粘贴一键命令时直接安装；已安装时仍刷新并进入管理面板
+    if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
+        initial_setup
+        _INSTALL_RC=$?
+        if [ "$_INSTALL_RC" -eq 0 ] && [ -x /usr/local/bin/sing-box-manager ]; then
+            _SB_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
+            if [ "$_SB_SV" != "$SCRIPT_VERSION" ]; then
+                nohup /usr/local/bin/sing-box-manager --refresh-script </dev/null >/dev/null 2>&1 &
+            fi
+        fi
+        exit "$_INSTALL_RC"
     fi
 
     clear 2>/dev/null || true
