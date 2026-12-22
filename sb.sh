@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.17"
+SCRIPT_VERSION="2026.12.22.18"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -3557,6 +3557,7 @@ INBOUND="$BASE/inbounds/vmess-argo.json"
 UNIT="/etc/systemd/system/sing-box-argo.service"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
+ARGOCTL_VERSION="__ARGOCTL_VERSION__"
 
 if [ -t 1 ]; then
     C_RESET='\033[0m'
@@ -3600,7 +3601,7 @@ argo_mode_label() {
     case "$(argo_mode)" in
         token) printf '%s' "固定隧道 (token)" ;;
         json) printf '%s' "固定隧道 (JSON)" ;;
-        *) printf '%s' "临时隧道" ;;
+        *) printf '%s' "临时隧道（自动扫描）" ;;
     esac
 }
 
@@ -3650,9 +3651,80 @@ argo_domain_text() {
     _D="$(sed -n '1p' "$DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
     if [ -n "$_D" ]; then
         printf '%s' "$_D"
+    elif [ "$(argo_mode)" = "quick" ] && argo_running; then
+        printf '%s' "扫描中"
     else
         printf '%s' "未获取"
     fi
+}
+
+quick_domain_from_log() {
+    sed -n 's|.*https://\([^/]*trycloudflare\.com\).*|\1|p' "$LOG" 2>/dev/null |
+        head -n 1 | tr -d '\r\n'
+}
+
+quick_wait_ready() {
+    _QD=""
+    _QW_END=$(( $(date +%s) + 30 ))
+    while [ "$_QSTOP" -eq 0 ] && [ "$(date +%s)" -lt "$_QW_END" ]; do
+        if [ -n "$_QCHILD" ] && ! kill -0 "$_QCHILD" 2>/dev/null; then
+            return 1
+        fi
+        _QD="$(quick_domain_from_log)"
+        if [ -n "$_QD" ] && grep -qi 'Registered tunnel connection' "$LOG" 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    _QD=""
+    return 1
+}
+
+run_quick_supervisor() {
+    _PORT="$(argo_port)"
+    _QSTOP=0
+    _QCHILD=""
+    _QFAILS=0
+    trap '_QSTOP=1; [ -n "${_QCHILD:-}" ] && kill "$_QCHILD" 2>/dev/null || true' HUP INT TERM
+
+    while [ "$_QSTOP" -eq 0 ]; do
+        rm -f "$DOMAIN_FILE"
+        : > "$LOG" 2>/dev/null || true
+
+        "$ARGO" tunnel --url "http://127.0.0.1:$_PORT" --no-autoupdate --edge-ip-version auto --protocol http2 >> "$LOG" 2>&1 &
+        _QCHILD=$!
+
+        if quick_wait_ready; then
+            printf '%s\n' "$_QD" > "$DOMAIN_FILE"
+            chmod 644 "$DOMAIN_FILE" 2>/dev/null || true
+            if [ -x "$BASE/generate-links.sh" ]; then
+                "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+            fi
+            _QFAILS=0
+            wait "$_QCHILD" 2>/dev/null
+            _QCHILD=""
+            [ "$_QSTOP" -eq 0 ] && sleep 1
+        else
+            kill "$_QCHILD" 2>/dev/null || true
+            wait "$_QCHILD" 2>/dev/null || true
+            _QCHILD=""
+            _QFAILS=$((_QFAILS + 1))
+            if [ "$_QSTOP" -eq 0 ]; then
+                if [ "$_QFAILS" -ge 5 ]; then
+                    sleep 10
+                    _QFAILS=0
+                else
+                    sleep 2
+                fi
+            fi
+        fi
+    done
+
+    if [ -n "$_QCHILD" ]; then
+        kill "$_QCHILD" 2>/dev/null || true
+        wait "$_QCHILD" 2>/dev/null || true
+    fi
+    return 0
 }
 
 run_argo() {
@@ -3678,8 +3750,7 @@ run_argo() {
             exec "$ARGO" tunnel --edge-ip-version auto --config "$TUNNEL_YML" run > "$LOG" 2>&1
             ;;
         *)
-            _PORT="$(argo_port)"
-            exec "$ARGO" tunnel --url "http://127.0.0.1:$_PORT" --no-autoupdate --edge-ip-version auto --protocol http2 > "$LOG" 2>&1
+            run_quick_supervisor
             ;;
     esac
 }
@@ -3689,15 +3760,10 @@ refresh_argo() {
     _D=""
 
     if [ "$_MODE" = "quick" ]; then
-        _i=0
-        while [ "$_i" -lt 8 ]; do
-            _D="$(sed -n 's|.*https://\([^/]*trycloudflare\.com\).*|\1|p' "$LOG" 2>/dev/null | head -n 1 | tr -d '\r\n')"
-            [ -n "$_D" ] && break
-            sleep 2
-            _i=$((_i + 1))
-        done
-        if [ -z "$_D" ]; then
-            echo "未能获取 Argo 临时域名，请查看 $LOG" >&2
+        _D="$(quick_domain_from_log)"
+        if [ -z "$_D" ] || ! grep -qi 'Registered tunnel connection' "$LOG" 2>/dev/null; then
+            echo "Argo 临时隧道正在自动扫描可用域名，请稍候。" >&2
+            _D=""
             return 1
         fi
         printf '%s\n' "$_D" > "$DOMAIN_FILE"
@@ -3718,10 +3784,52 @@ refresh_argo() {
     return 0
 }
 
+argo_start_process() {
+    if systemd_ready; then
+        systemctl start sing-box-argo
+        return $?
+    fi
+
+    rm -f "$PIDFILE"
+    nohup sh "$0" run </dev/null >/dev/null 2>&1 &
+    echo $! > "$PIDFILE"
+    return 0
+}
+
 start_argo() {
     if [ ! -x "$ARGO" ]; then
         echo "Argo 未安装，请先更新脚本或重新安装。"
         return 2
+    fi
+
+    if [ "$(argo_mode)" = "quick" ]; then
+        if argo_running; then
+            if refresh_argo; then
+                return 0
+            fi
+            stop_argo
+        fi
+
+        echo "正在自动扫描可用的 Argo 临时隧道..."
+        rm -f "$DOMAIN_FILE"
+        argo_start_process || return 1
+
+        _i=0
+        while [ "$_i" -lt 20 ]; do
+            if [ -s "$DOMAIN_FILE" ]; then
+                refresh_argo
+                return $?
+            fi
+            if ! argo_running; then
+                echo "Argo 临时隧道自动扫描进程已退出。" >&2
+                return 1
+            fi
+            sleep 2
+            _i=$((_i + 1))
+        done
+
+        echo "Argo 临时隧道仍在自动扫描可用域名，稍后会自动更新。" >&2
+        return 1
     fi
 
     if argo_running; then
@@ -3729,18 +3837,7 @@ start_argo() {
         return $?
     fi
 
-    if [ "$(argo_mode)" = "quick" ]; then
-        rm -f "$DOMAIN_FILE"
-    fi
-
-    if systemd_ready; then
-        systemctl start sing-box-argo || return 1
-    else
-        rm -f "$PIDFILE"
-        nohup sh "$0" run >/dev/null 2>&1 &
-        echo $! > "$PIDFILE"
-    fi
-
+    argo_start_process || return 1
     refresh_argo
 }
 
@@ -3755,6 +3852,11 @@ stop_argo() {
         if command -v pkill >/dev/null 2>&1; then
             pkill -f "^$ARGO tunnel" >/dev/null 2>&1 || true
         fi
+        _i=0
+        while [ -n "$_PID" ] && kill -0 "$_PID" 2>/dev/null && [ "$_i" -lt 5 ]; do
+            sleep 1
+            _i=$((_i + 1))
+        done
     fi
     rm -f "$PIDFILE"
 }
@@ -3857,7 +3959,7 @@ argo_menu() {
         printf '%b\n' "${C_GREEN}3. 重启Argo服务${C_RESET}"
         printf '%b\n' "${C_GREEN}4. 添加Argo固定隧道${C_RESET}"
         printf '%b\n' "${C_GREEN}5. 切换回Argo临时隧道${C_RESET}"
-        printf '%b\n' "${C_GREEN}6. 重新获取Argo临时域名${C_RESET}"
+        printf '%b\n' "${C_GREEN}6. 自动扫描可用的Argo临时域名${C_RESET}"
         printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
         printf '%b\n' "==============="
         printf '%b' "${C_PURPLE}请输入选择(0-6): ${C_RESET}"
@@ -3935,7 +4037,11 @@ case "${1:-}" in
         restart_argo
         ;;
     refresh)
-        refresh_argo
+        if [ "$(argo_mode)" = "quick" ]; then
+            start_argo
+        else
+            refresh_argo
+        fi
         ;;
     set-quick)
         set_quick
@@ -3959,6 +4065,7 @@ case "${1:-}" in
         ;;
 esac
 ARGOCTL
+    sed -i "s|^ARGOCTL_VERSION=.*|ARGOCTL_VERSION=\"$SCRIPT_VERSION\"|" "$ARGO_CTL"
     chmod 755 "$ARGO_CTL"
     [ -s "$ARGO_MODE_FILE" ] || printf '%s\n' quick > "$ARGO_MODE_FILE"
 }
@@ -6028,7 +6135,7 @@ main() {
         fi
         start_subscription_server
         if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ]; then
-            "$ARGO_CTL" start >/dev/null 2>&1 || true
+            "$ARGO_CTL" restart >/dev/null 2>&1 || true
         fi
         printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version"
         rm -f "$BASE/update-hint" "$BASE/.last-update-check"
@@ -6081,6 +6188,21 @@ main() {
         (
             /usr/local/bin/sing-box-manager --refresh-script
         ) </dev/null >/dev/null 2>&1 &
+    fi
+
+    # Argo 自动扫描逻辑在独立 helper 里，版本变化时更新并后台重启运行中的临时隧道
+    if [ -f "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ]; then
+        _ARGO_SV="$(sed -n 's/^ARGOCTL_VERSION="\([^"]*\)".*/\1/p' "$ARGO_CTL" 2>/dev/null | head -n 1)"
+        if [ "$_ARGO_SV" != "$SCRIPT_VERSION" ]; then
+            install_argo_helper >/dev/null 2>&1 || true
+            _ARGO_MODE="$(sed -n '1p' "$ARGO_MODE_FILE" 2>/dev/null | tr -d ' \r\n')"
+            [ -n "$_ARGO_MODE" ] || _ARGO_MODE=quick
+            if [ "$_ARGO_MODE" = "quick" ] && sh "$ARGO_CTL" status >/dev/null 2>&1; then
+                (
+                    sh "$ARGO_CTL" restart
+                ) </dev/null >/dev/null 2>&1 &
+            fi
+        fi
     fi
 
     if [ -x /usr/local/bin/sb ]; then
