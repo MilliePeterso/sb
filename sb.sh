@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.12"
+SCRIPT_VERSION="2026.12.22.13"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1302,7 +1302,7 @@ ensure_vless_encryption_for_tag() {
     _VE_KVER="${_VE_KVER#v}"
     if [ -z "$_VE_KVER" ] ||
        ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
-        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [10] 更新内核。"
+        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [9] 更新内核。"
         return 1
     fi
 
@@ -4143,6 +4143,15 @@ ui_title() {
     printf '\n'
 }
 
+menu_line() {
+    _ML_COLOR="$1"
+    _ML_NUM="$2"
+    _ML_TEXT="$3"
+    _ML_GAP=" "
+    [ "${#_ML_NUM}" -eq 1 ] && _ML_GAP="  "
+    printf '%b\n' "${_ML_COLOR}${_ML_NUM}.${_ML_GAP}${_ML_TEXT}${C_RESET}"
+}
+
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
 CERT_DEFAULT_SNI="www.analog.com"
@@ -4245,81 +4254,6 @@ service_restart() {
         fi
     fi
     rm -f "$BASE/.maintenance"
-}
-
-service_status() {
-
-    if systemd_running; then
-        echo "运行模式：systemd（系统服务）"
-        for _UNIT in sing-box sing-box-sub; do
-            _ST="$(systemctl is-active "$_UNIT" 2>/dev/null || true)"
-            case "$_ST" in
-                active)       _STATE="正在运行" ;;
-                inactive)     _STATE="未运行" ;;
-                failed)       _STATE="启动失败" ;;
-                activating)   _STATE="正在启动" ;;
-                deactivating) _STATE="正在停止" ;;
-                reloading)    _STATE="正在重载" ;;
-                *)            _STATE="状态未知" ;;
-            esac
-
-            _EN="$(systemctl is-enabled "$_UNIT" 2>/dev/null || true)"
-            case "$_EN" in
-                enabled)    _ENABLED="已启用开机自启" ;;
-                disabled)   _ENABLED="未启用开机自启" ;;
-                static)     _ENABLED="静态服务（无独立自启开关）" ;;
-                not-found|'') _ENABLED="未安装或未注册" ;;
-                masked)     _ENABLED="已屏蔽" ;;
-                *)          _ENABLED="状态未知" ;;
-            esac
-
-            case "$_UNIT" in
-                sing-box)      _LABEL="sing-box 主服务" ;;
-                sing-box-sub)  _LABEL="sing-box-sub 订阅服务" ;;
-            esac
-
-            echo
-            echo "$_LABEL"
-            echo "  运行状态：$_STATE"
-            echo "  开机自启：$_ENABLED"
-
-            _PID="$(systemctl show -p MainPID --value "$_UNIT" 2>/dev/null || true)"
-            case "$_PID" in
-                ''|0|*[!0-9]*) ;;
-                *) echo "  进程号：$_PID" ;;
-            esac
-
-            if [ "$_UNIT" = "sing-box-sub" ] && [ "$_ST" = "active" ]; then
-                _SUBPORT="$(cat "$BASE/sub-port" 2>/dev/null || true)"
-                [ -n "$_SUBPORT" ] && echo "  监听端口：$_SUBPORT"
-            fi
-        done
-    else
-        echo "运行模式：非 systemd（crontab 看门狗或直接启动）"
-
-        _PIDS="$(pgrep -f ^$BIN 2>/dev/null || true)"
-        echo
-        echo "sing-box 主服务"
-        if [ -n "$_PIDS" ]; then
-            _PID="$(printf '%s\n' "$_PIDS" | head -n 1)"
-            echo "  运行状态：正在运行"
-            echo "  进程号：$_PID"
-        else
-            echo "  运行状态：未运行"
-        fi
-
-        W="$(cat "$BASE/.subscription.lock" 2>/dev/null)"
-        echo
-        echo "sing-box-sub 订阅服务"
-        if [ -n "$W" ] && kill -0 "$W" 2>/dev/null; then
-            echo "  运行状态：正在运行"
-            echo "  进程号：$W"
-            _SUBPORT="$(cat "$BASE/sub-port" 2>/dev/null || true)"
-            [ -n "$_SUBPORT" ] && echo "  监听端口：$_SUBPORT"
-        else
-            echo "  运行状态：未运行"
-        fi
-    fi
 }
 
 ensure_order() {
@@ -4980,7 +4914,7 @@ warp_manage() {
         printf '%b\n' "${C_PURPLE}=== WARP 分流管理 ===${C_RESET}"
         echo
         echo "当前内核不支持 WARP（缺少 gVisor / 内置 WARP endpoint 支持）。"
-        echo "请返回主菜单选择 10. 更新内核，更新完成后重试。"
+        echo "请返回主菜单选择 9. 更新内核，更新完成后重试。"
         pause
         return 0
     fi
@@ -5052,7 +4986,7 @@ check_updates() {
     LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/${KERNEL_REPO}/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 10 更新内核）" >> "$HINT"
+        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 9 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb.sh?ref=main&_=$(date +%s)" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -5060,7 +4994,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 11 更新脚本）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 10 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -5307,25 +5241,26 @@ while :; do
     printf '%b\n' "回国流量屏蔽: ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
     printf '%b\n' "Argo状态: ${ARGO_STATUS}  |  WARP分流: ${WARP_STATE}"
     echo
-    printf '%b\n' "${C_GREEN}1. 安装sing-box${C_RESET}"
-    printf '%b\n' "${C_RED}2. 卸载sing-box${C_RESET}"
+    menu_line "$C_GREEN" 1 "安装sing-box"
+    menu_line "$C_RED" 2 "卸载sing-box"
     printf '%b\n' "==============="
-    printf '%b\n' "${C_GREEN}3. 节点信息｜订阅${C_RESET}"
-    printf '%b\n' "${C_GREEN}4. Argo隧道管理${C_RESET}"
+    menu_line "$C_GREEN" 3 "节点信息｜订阅"
+    menu_line "$C_GREEN" 4 "Argo隧道管理"
     printf '%b\n' "==============="
-    printf '%b\n' "${C_GREEN}5. V4/V6订阅切换${C_RESET}"
-    printf '%b\n' "${C_GREEN}6. 服务状态${C_RESET}"
-    printf '%b\n' "${C_GREEN}7. 回国流量屏蔽${C_RESET}"
-    printf '%b\n' "${C_GREEN}8. WARP分流管理${C_RESET}"
+    menu_line "$C_GREEN" 5 "V4/V6订阅切换"
+    menu_line "$C_GREEN" 6 "回国流量屏蔽"
+    menu_line "$C_GREEN" 7 "WARP分流管理"
     printf '%b\n' "==============="
-    printf '%b\n' "${C_GREEN}9. 证书管理${C_RESET}"
-    printf '%b\n' "${C_GREEN}10. 更新内核${C_RESET}"
-    printf '%b\n' "${C_GREEN}11. 更新脚本${C_RESET}"
+    menu_line "$C_GREEN" 8 "证书管理"
+    menu_line "$C_GREEN" 9 "更新内核"
+    menu_line "$C_GREEN" 10 "更新脚本"
     printf '%b\n' "==============="
-    printf '%b\n' "${C_RED}0. 退出脚本${C_RESET}"
+    menu_line "$C_RED" 0 "退出脚本"
     printf '%b\n' "==========="
-    printf '%b' "${C_PURPLE}请输入选择(0-11): ${C_RESET}"
+    printf '%b' "${C_PURPLE}请输入选择(0-10): ${C_RESET}"
     read MENU
+    MENU="$(printf '%s' "$MENU" | tr -d '[:space:]')"
+    [ -n "$MENU" ] || continue
 
     if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
         case "$MENU" in
@@ -5384,11 +5319,6 @@ while :; do
             ;;
 
         6)
-            service_status
-            pause
-            ;;
-
-        7)
             sh "$BASE/block-cn.sh" menu
             CN_RC=$?
 
@@ -5404,11 +5334,11 @@ while :; do
             pause
             ;;
 
-        8)
+        7)
             warp_manage
             ;;
 
-        9)
+        8)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 if ! download_install_script --cert; then
@@ -5425,12 +5355,12 @@ while :; do
             pause
             ;;
 
-        10)
+        9)
             switch_kernel
             pause
             ;;
 
-        11)
+        10)
             update_script
             pause
             ;;

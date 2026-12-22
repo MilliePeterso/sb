@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。
 
-当前 `sb.sh` 版本：`2026.12.22.12`；`acme.sh` 为 `2026.12.19.8`
+当前 `sb.sh` 版本：`2026.12.22.13`；`acme.sh` 为 `2026.12.19.8`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -33,7 +33,7 @@ sb
 ## 管理面板
 
 运行安装命令会直接进入管理面板；之后输入 `sb` 也可进入。顶部显示系统与虚拟化、本地 IPv4/IPv6、服务器地区、回国流量屏蔽、节点数、Argo 状态和 WARP 分流状态。菜单：
-`1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. Argo隧道管理`、`5. V4/V6订阅切换`、`6. 服务状态`、`7. 回国流量屏蔽`、`8. WARP分流管理`、`9. 证书管理`、`10. 更新内核`、`11. 更新脚本`。
+`1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. Argo隧道管理`、`5. V4/V6订阅切换`、`6. 回国流量屏蔽`、`7. WARP分流管理`、`8. 证书管理`、`9. 更新内核`、`10. 更新脚本`。
 
 选择 `1. 安装sing-box` 后会安装全部五个核心协议，并确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽；IPv4/IPv6 自动选择（默认 IPv4）。安装完成后还会准备 Argo 隧道组件。
 
@@ -47,8 +47,8 @@ sb
 
 ## WARP 分流
 
-- `8. WARP分流管理`：按服务添加或删除 WARP 分流规则。
-- 需要完整版 `sing-box-extended`（含 gVisor 和内置 WARP endpoint）；旧版 lite 内核请先在面板选 `10. 更新内核`。
+- `7. WARP分流管理`：按服务添加或删除 WARP 分流规则。
+- 需要完整版 `sing-box-extended`（含 gVisor 和内置 WARP endpoint）；旧版 lite 内核请先在面板选 `9. 更新内核`。
 - WARP 配置由内核自动向 Cloudflare 注册，首次启用需访问 Cloudflare API；配置缓存到 `/etc/sing-box/cache.db`。
 - 支持 OpenAI、Claude、Gemini、Google、TikTok、Twitter、YouTube、Netflix、Telegram。
 - 命中的流量经 `wireguard-out`（Cloudflare WARP WireGuard）发出，其他流量继续直连。
@@ -104,7 +104,7 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 
 - 服务端默认拒绝访问私网和保留地址；需要访问服务器内网时删除 `ip_is_private` 规则后重启。
 - VLESS 节点参数对齐甬哥 Argosbx：Vision、XHTTP `mode=auto`、`path=<UUID>-xh`、`x_padding_bytes=100-1000`；VLESS Encryption 与 REALITY 字段独立。
-- 默认伪装域 `www.analog.com`，可在 `9. 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
+- 默认伪装域 `www.analog.com`，可在 `8. 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
 - Hysteria2 带宽默认留空不限速；上下行都填写时才限速。
 - 更新脚本不会改变内核；参数变化后客户端需更新订阅。无 systemd 时回退 crontab 启动。
 - `server.json` / `client.json` 仅是手动部署示例，凭据、证书、端口需自行替换并保持一致。
