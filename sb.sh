@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.16"
+SCRIPT_VERSION="2026.12.22.17"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -1374,13 +1374,13 @@ apply_vless_reality_profile() {
             if ! cmp -s "$_VP_NEW" "$_VP_FILE"; then
                 mv -f "$_VP_NEW" "$_VP_FILE"
                 chmod 600 "$_VP_FILE" 2>/dev/null || true
-                echo "[+] 已为 $_VP_TAG 应用甬哥参数（Vision / XHTTP auto / 默认 padding）。"
+                echo "[+] 已为 $_VP_TAG 应用协议参数（Vision / XHTTP auto / 默认 padding）。"
             else
                 rm -f "$_VP_NEW"
             fi
         else
             rm -f "$_VP_NEW"
-            echo "[!] $_VP_TAG 配置写入甬哥参数失败，已保留原配置。"
+            echo "[!] $_VP_TAG 配置写入协议参数失败，已保留原配置。"
             return 1
         fi
 
@@ -1411,13 +1411,13 @@ apply_vless_reality_profile() {
             if ! cmp -s "$_VP_NEW" "$_VP_FILE"; then
                 mv -f "$_VP_NEW" "$_VP_FILE"
                 chmod 600 "$_VP_FILE" 2>/dev/null || true
-                echo "[+] 已为 $_VP_TAG 应用甬哥参数（Vision）。"
+                echo "[+] 已为 $_VP_TAG 应用协议参数（Vision）。"
             else
                 rm -f "$_VP_NEW"
             fi
         else
             rm -f "$_VP_NEW"
-            echo "[!] $_VP_TAG 配置写入甬哥参数失败，已保留原配置。"
+            echo "[!] $_VP_TAG 配置写入协议参数失败，已保留原配置。"
             return 1
         fi
     fi
@@ -1578,7 +1578,7 @@ add_xhttp() {
 
     SNI="$CERT_SNI"
     PORT="${1:-40444}"
-    # 甬哥配置：XHTTP 路径为 <UUID>-xh；同一节点的客户端必须使用相同路径
+    # XHTTP 配置：路径为 <UUID>-xh；同一节点的客户端必须使用相同路径
     XHTTP_PATH="${UUID}-xh"
 
     cat > "$FILE" <<EOF
@@ -4018,15 +4018,42 @@ install_argo_support() {
 # Install management command
 # ==========================================================
 
+legacy_cert_path_used() {
+    _LC_PATH="$1"
+    for _LC_FILE in "$BASE/cert-source.conf" "$BASE/config.json" "$BASE/inbounds"/*.json; do
+        [ -f "$_LC_FILE" ] || continue
+        grep -Fq "$_LC_PATH" "$_LC_FILE" 2>/dev/null && return 0
+    done
+    for _LC_LINK in "$BASE/cert"/*; do
+        [ -L "$_LC_LINK" ] || continue
+        _LC_TARGET="$(readlink -f "$_LC_LINK" 2>/dev/null || readlink "$_LC_LINK" 2>/dev/null || true)"
+        case "$_LC_TARGET" in
+            "$_LC_PATH"|"$_LC_PATH"/*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 cleanup_legacy_panel() {
-    # 批量删除旧面板入口和旧版本遗留文件
+    # 批量删除旧面板入口、旧证书临时文件和旧版本遗留文件
     rm -f \
         /usr/local/bin/lsb \
         /usr/local/bin/singbox \
         /usr/local/bin/install-singbox.sh \
         /usr/local/bin/sing-box-edit-config \
         /usr/local/bin/sb.sh.new.* \
-        /tmp/sb-cert.sh
+        /tmp/sb-cert.sh \
+        /tmp/get-acme.sh \
+        /tmp/.sb-cert-issue-marker \
+        /tmp/.sb-cert-new.crt \
+        /tmp/.sb-cert-new.key
+
+    if [ -e /root/sb-cert-backup ] && ! legacy_cert_path_used /root/sb-cert-backup; then
+        rm -rf /root/sb-cert-backup
+    fi
+    if [ -e "$BASE/acme-yg" ] && ! legacy_cert_path_used "$BASE/acme-yg"; then
+        rm -rf "$BASE/acme-yg"
+    fi
 }
 
 install_manager() {
@@ -5441,6 +5468,8 @@ while :; do
                 rm -f /usr/local/bin/sing-box-edit-config
                 rm -f /usr/local/bin/sing-box-manager
                 rm -f /tmp/sb-cert.sh
+                rm -f /tmp/get-acme.sh /tmp/.sb-cert-issue-marker /tmp/.sb-cert-new.crt /tmp/.sb-cert-new.key
+                rm -rf /root/sb-cert-backup
                 rm -rf "$BASE"
 
                 if systemd_running; then
@@ -6048,6 +6077,7 @@ main() {
     # 旧安装脚本也必须替换，避免面板继续调用旧版 sb.sh
     _SB_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
     if [ "$_SB_SV" != "$SCRIPT_VERSION" ] && [ -x /usr/local/bin/sing-box-manager ]; then
+        rm -f /usr/local/bin/sb.sh
         (
             /usr/local/bin/sing-box-manager --refresh-script
         ) </dev/null >/dev/null 2>&1 &

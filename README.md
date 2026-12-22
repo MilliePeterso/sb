@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。
 
-当前 `sb.sh` 版本：`2026.12.22.16`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.17`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -20,7 +20,7 @@
 bash <(curl -fsSL -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/MilliePeterso/sb/main/sb.sh?$(date +%s)")
 ```
 
-> 首次运行会直接进入管理面板；在面板选择 `1. 安装sing-box` 后再安装内核、依赖、五个核心协议并准备 Argo 隧道。已安装时重新运行该命令会清理旧面板入口，并刷新 `sb.sh`、`sb` 和 `sing-box-manager` 后直接进入，不会改动已部署配置。旧入口 `lsb`、`singbox`、`install-singbox.sh`、`sing-box-edit-config` 会被移除，只保留 `sb` 作为面板命令。
+> 首次运行会直接进入管理面板；在面板选择 `1. 安装sing-box` 后再安装内核、依赖、五个核心协议并准备 Argo 隧道。已安装时重新运行该命令会自动刷新 `sb.sh`、`sb` 和 `sing-box-manager`，清理旧入口、旧临时文件和未被引用的旧证书残留后直接进入，不会改动已部署配置。
 
 之后也可输入 `sb` 进入管理面板：
 
@@ -82,7 +82,7 @@ sb
 
 需要完整版 `sing-box-extended` 1.14.0+，支持 XHTTP、VLESS Encryption、Snell v6 和 WARP；官方 sing-box 不支持。`sing-box version` 输出需包含 `extended`。
 
-参考：[sing-box-extended](https://github.com/shtorm-7/sing-box-extended) · [Xray VLESS Encryption](https://xtls.github.io/config/inbounds/vless.html) · [Mihomo VLESS](https://wiki.metacubex.one/config/proxies/vless/) · [甬哥 Argosbx](https://github.com/yonggekkk/argosbx) · [老王 Sing-box](https://github.com/eooce/Sing-box)。
+参考：[sing-box-extended](https://github.com/shtorm-7/sing-box-extended) · [Xray VLESS Encryption](https://xtls.github.io/config/inbounds/vless.html) · [Mihomo VLESS](https://wiki.metacubex.one/config/proxies/vless/)。
 
 ## 手动部署配置（可选）
 
@@ -103,7 +103,7 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 ## 说明
 
 - 服务端默认拒绝访问私网和保留地址；需要访问服务器内网时删除 `ip_is_private` 规则后重启。
-- VLESS 节点参数对齐甬哥 Argosbx：Vision、XHTTP `mode=auto`、`path=<UUID>-xh`、`x_padding_bytes=100-1000`；VLESS Encryption 与 REALITY 字段独立。
+- VLESS 节点参数：Vision、XHTTP `mode=auto`、`path=<UUID>-xh`、`x_padding_bytes=100-1000`；VLESS Encryption 与 REALITY 字段独立。
 - 默认伪装域 `www.analog.com`，可在 `8. 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
 - Hysteria2 带宽默认留空不限速；上下行都填写时才限速。
 - 更新脚本不会改变内核；参数变化后客户端需更新订阅。无 systemd 时回退 crontab 启动。
