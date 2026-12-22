@@ -35,7 +35,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.13"
+SCRIPT_VERSION="2026.12.22.14"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -5287,7 +5287,9 @@ while :; do
                         continue
                     fi
                 fi
-                sh /usr/local/bin/sb.sh --add-config
+                if sh /usr/local/bin/sb.sh --add-config; then
+                    continue
+                fi
             else
                 # 首次进入面板：选择此项后才开始完整安装
                 if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--install' /usr/local/bin/sb.sh; then
@@ -5298,8 +5300,10 @@ while :; do
                         continue
                     fi
                 fi
-                sh /usr/local/bin/sb.sh --install
-                load_panel_netinfo
+                if sh /usr/local/bin/sb.sh --install; then
+                    load_panel_netinfo
+                    continue
+                fi
             fi
             pause
             ;;
@@ -5980,12 +5984,7 @@ main() {
 
     clear 2>/dev/null || true
 
-    if [ -x /usr/local/bin/sb ] && [ -x /usr/local/bin/sing-box-manager ]; then
-        /usr/local/bin/sb
-        exit $?
-    fi
-
-    # 首次运行只准备并进入管理面板，再从面板选择安装 sing-box
+    # 每次通过一键命令进入时都刷新管理面板，避免旧版面板继续生效
     mkdir -p "$INBOUND_DIR" "$LINK_DIR" "$CERT_DIR" "$BASE/info"
     install_manager
 
