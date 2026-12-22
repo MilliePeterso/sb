@@ -32,7 +32,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.22.7"
+SCRIPT_VERSION="2026.12.22.8"
 
 KERNEL_REPO="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
@@ -55,12 +55,14 @@ SERVER_IP_FILE="$BASE/server-ip"
 if [ -t 1 ]; then
     C_RESET='\033[0m'
     C_CYAN='\033[36m'
+    C_PURPLE='\033[35m'
     C_GREEN='\033[32m'
     C_YELLOW='\033[33m'
     C_RED='\033[31m'
 else
     C_RESET=""
     C_CYAN=""
+    C_PURPLE=""
     C_GREEN=""
     C_YELLOW=""
     C_RED=""
@@ -3408,12 +3410,14 @@ detect_virtualization() {
 if [ -t 1 ]; then
     C_RESET='\033[0m'
     C_CYAN='\033[36m'
+    C_PURPLE='\033[35m'
     C_GREEN='\033[32m'
     C_YELLOW='\033[33m'
     C_RED='\033[31m'
 else
     C_RESET=""
     C_CYAN=""
+    C_PURPLE=""
     C_GREEN=""
     C_YELLOW=""
     C_RED=""
@@ -4268,35 +4272,34 @@ while :; do
         BLOCK_STATE="${C_YELLOW}已关闭${C_RESET}"
     fi
 
-    printf '%b\n' "  ${C_CYAN}=== sing-box 管理面板 ===${C_RESET}"
-    printf '%b\n' "  系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  虚拟化: ${C_CYAN}${PANEL_VIRT}${C_RESET}"
-    printf '%b\n' "  本地IPV4地址： ${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    本地IPV6地址： ${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
-    printf '%b\n' "  服务器地区： ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
-    printf '%b\n' "  回国流量屏蔽： ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
-    printf '%b\n' "  ${C_GREEN}1.${C_RESET} 安装sing-box"
-    printf '%b\n' "  ${C_RED}2.${C_RESET} 卸载sing-box"
-    printf '%b\n' "  ==============="
-    printf '%b\n' "  ${C_GREEN}3.${C_RESET} 节点信息｜订阅"
-    printf '%b\n' "  ${C_GREEN}4.${C_RESET} V4/V6订阅切换"
-    printf '%b\n' "  ==============="
-    printf '%b\n' "  ${C_GREEN}5.${C_RESET} 服务状态"
-    printf '%b\n' "  ${C_GREEN}6.${C_RESET} 回国流量屏蔽"
-    printf '%b\n' "  ==============="
-    printf '%b\n' "  ${C_GREEN}7.${C_RESET} 证书管理"
-    printf '%b\n' "  ${C_GREEN}8.${C_RESET} 更新内核"
-    printf '%b\n' "  ${C_GREEN}9.${C_RESET} 更新脚本"
-    printf '%b\n' "  ==============="
-    printf '%b\n' "  ${C_YELLOW}0.${C_RESET} 退出脚本"
-    printf '%b\n' "  ==========="
-    printf '%b' "  请输入选项 [0-9]："
+    printf '%b\n' "${C_PURPLE}=== sing-box 管理面板 ===${C_RESET}"
+    printf '%b\n' "系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  虚拟化: ${C_CYAN}${PANEL_VIRT}${C_RESET}"
+    printf '%b\n' "本地IPV4地址: ${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    本地IPV6地址: ${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
+    printf '%b\n' "服务器地区: ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
+    printf '%b\n' "回国流量屏蔽: ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
+    printf '%b\n' "${C_GREEN}1. 安装sing-box${C_RESET}"
+    printf '%b\n' "${C_RED}2. 卸载sing-box${C_RESET}"
+    printf '%b\n' "==============="
+    printf '%b\n' "${C_GREEN}3. 节点信息｜订阅${C_RESET}"
+    printf '%b\n' "${C_GREEN}4. V4/V6订阅切换${C_RESET}"
+    printf '%b\n' "==============="
+    printf '%b\n' "${C_GREEN}5. 服务状态${C_RESET}"
+    printf '%b\n' "${C_GREEN}6. 回国流量屏蔽${C_RESET}"
+    printf '%b\n' "${C_GREEN}7. 证书管理${C_RESET}"
+    printf '%b\n' "${C_GREEN}8. 更新内核${C_RESET}"
+    printf '%b\n' "==============="
+    printf '%b\n' "${C_GREEN}9. 更新脚本${C_RESET}"
+    printf '%b\n' "==============="
+    printf '%b\n' "${C_RED}0. 退出脚本${C_RESET}"
+    printf '%b\n' "==========="
+    printf '%b' "${C_PURPLE}请输入选择(0-9): ${C_RESET}"
     read MENU
 
     if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
         case "$MENU" in
             1|2|0) ;;
             *)
-                echo
-                echo "  sing-box 尚未安装，请先选择 1. 安装sing-box。"
+                printf '%b\n' "${C_RED}sing-box 尚未安装，请先选择 1. 安装sing-box。${C_RESET}"
                 pause
                 continue
                 ;;
