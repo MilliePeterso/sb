@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.22"
+SCRIPT_VERSION="2026.12.22.23"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -362,16 +362,54 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
+kernel_binary_has_gvisor() {
+    [ -x "$BIN" ] && [ -r "$BIN" ] || return 2
+    LC_ALL=C grep -q -- 'with_gvisor,' "$BIN" 2>/dev/null
+    return $?
+}
+
 kernel_flavor_current() {
     _KF=""
     if [ -r "$BASE/kernel-flavor" ]; then
         IFS= read -r _KF < "$BASE/kernel-flavor" || _KF=""
     fi
     case "$_KF" in
-        extended-lite|lite) printf '%s' "extended-lite" ;;
-        extended|full) printf '%s' "extended" ;;
-        *) printf '%s' "extended" ;;
+        extended-lite|lite)
+            printf '%s' "extended-lite"
+            return 0
+            ;;
     esac
+
+    # 旧版 lite 内核也把 kernel-flavor 写成 extended；用缓存/构建信息一次性识别，
+    # 避免面板反复启动 sing-box version（完整内核会带来 40-60MB 的额外峰值）。
+    _KG=""
+    if [ -r "$BASE/kernel-gvisor" ]; then
+        IFS= read -r _KG < "$BASE/kernel-gvisor" || _KG=""
+    fi
+    case "$_KG" in
+        0|1) ;;
+        *)
+            kernel_binary_has_gvisor
+            _KGRC=$?
+            case "$_KGRC" in
+                0) _KG=1 ;;
+                1) _KG=0 ;;
+                *) _KG=1 ;;
+            esac
+            if [ "$_KGRC" -le 1 ]; then
+                printf '%s\n' "$_KG" > "$BASE/kernel-gvisor" 2>/dev/null || true
+            fi
+            ;;
+    esac
+
+    if [ "$_KG" = "0" ]; then
+        if [ "$_KF" != "extended-lite" ]; then
+            printf '%s\n' "extended-lite" > "$BASE/kernel-flavor" 2>/dev/null || true
+        fi
+        printf '%s' "extended-lite"
+    else
+        printf '%s' "extended"
+    fi
 }
 
 kernel_display_name() {
@@ -821,6 +859,11 @@ install_singbox() {
     printf '%s\n' "$VERSION" > "$BASE/sing-box-version"
 
     printf '%s\n' "$FLAVOR" > "$BASE/kernel-flavor"
+    if [ "$FLAVOR" = "extended" ]; then
+        printf '%s\n' 1 > "$BASE/kernel-gvisor" 2>/dev/null || true
+    else
+        printf '%s\n' 0 > "$BASE/kernel-gvisor" 2>/dev/null || true
+    fi
     KERNEL_FLAVOR="$FLAVOR"
 
     echo
@@ -4319,16 +4362,54 @@ ARGO_CTL="$BASE/argo-ctl.sh"
 WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
 WARP_ROUTE_FILE="$BASE/warp-route.json"
 
+kernel_binary_has_gvisor() {
+    [ -x "$BIN" ] && [ -r "$BIN" ] || return 2
+    LC_ALL=C grep -q -- 'with_gvisor,' "$BIN" 2>/dev/null
+    return $?
+}
+
 kernel_flavor() {
     _KF=""
     if [ -r "$BASE/kernel-flavor" ]; then
         IFS= read -r _KF < "$BASE/kernel-flavor" || _KF=""
     fi
     case "$_KF" in
-        extended-lite|lite) printf '%s' "extended-lite" ;;
-        extended|full) printf '%s' "extended" ;;
-        *) printf '%s' "extended" ;;
+        extended-lite|lite)
+            printf '%s' "extended-lite"
+            return 0
+            ;;
     esac
+
+    # 旧版 lite 内核也写 extended；一次性扫描构建标签并缓存，避免反复启动
+    # sing-box version 造成 64MB 机器 OOM。
+    _KG=""
+    if [ -r "$BASE/kernel-gvisor" ]; then
+        IFS= read -r _KG < "$BASE/kernel-gvisor" || _KG=""
+    fi
+    case "$_KG" in
+        0|1) ;;
+        *)
+            kernel_binary_has_gvisor
+            _KGRC=$?
+            case "$_KGRC" in
+                0) _KG=1 ;;
+                1) _KG=0 ;;
+                *) _KG=1 ;;
+            esac
+            if [ "$_KGRC" -le 1 ]; then
+                printf '%s\n' "$_KG" > "$BASE/kernel-gvisor" 2>/dev/null || true
+            fi
+            ;;
+    esac
+
+    if [ "$_KG" = "0" ]; then
+        if [ "$_KF" != "extended-lite" ]; then
+            printf '%s\n' "extended-lite" > "$BASE/kernel-flavor" 2>/dev/null || true
+        fi
+        printf '%s' "extended-lite"
+    else
+        printf '%s' "extended"
+    fi
 }
 
 kernel_repo_for_flavor() {
@@ -5120,7 +5201,8 @@ warp_apply() {
 
 warp_kernel_supported() {
     # 不在面板刷新时启动 sing-box version（完整内核进程峰值约 60MB，64MB 机器会 OOM）。
-    # 内核类型已缓存到 kernel-flavor：只有完整扩展内核包含 gVisor/WARP。
+    # 内核类型已缓存到 kernel-flavor（旧版 lite 会在 kernel_flavor 中自动迁移）：
+    # 只有完整扩展内核包含 gVisor/WARP。
     [ "$(kernel_flavor)" = "extended" ]
 }
 
@@ -5475,6 +5557,11 @@ update_kernel() {
 
     printf '%s\n' "$V" > "$BASE/sing-box-version"
     printf '%s\n' "$_TARGET_FLAVOR" > "$BASE/kernel-flavor"
+    if [ "$_TARGET_FLAVOR" = "extended" ]; then
+        printf '%s\n' 1 > "$BASE/kernel-gvisor" 2>/dev/null || true
+    else
+        printf '%s\n' 0 > "$BASE/kernel-gvisor" 2>/dev/null || true
+    fi
 
     echo
     echo "$_KLABEL 已更新到 $V（$_TARGET_FLAVOR）"

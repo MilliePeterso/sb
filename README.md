@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。默认使用低内存裁剪内核，保留当前五协议；完整版内核可选。
 
-当前 `sb.sh` 版本：`2026.12.22.22`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.23`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -51,6 +51,7 @@ sb
 ## 低内存模式（64MB）
 
 - 首次安装时选 `1`（默认）使用 `sing-box-extended-lite`，当前五个核心协议全部保留；它不含 gVisor，因此 WARP 不可用。需要自动 Argo/WARP 的机器选 `2` 完整模式，或之后在菜单 `9` 切换。
+- 旧版 lite 内核也曾把类型写成 `extended`；升级后脚本会根据内核二进制中的 gVisor 构建标签自动迁移为 `extended-lite`，不会误启用 WARP。
 - 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `4` 手动启动（cloudflared 额外占用约 34MB，64MB 机器不建议启动）。
 - 继承 loser641 方案的内存策略：Go 进程 `GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800、工作目录避开 tmpfs 大文件、watchdog 拉起；面板低内存模式不后台联网探测，也不为判断 WARP 支持而启动 `sing-box version`，避免额外的进程峰值。
 - 实测（arm64，空闲入站、`GOMEMLIMIT=24MiB` 启动峰值）：`sing-box-extended-lite` 约 40MB，完整 `sing-box-extended` 约 63MB；单独 `cloudflared` 启动峰值约 34MB。因此 64MB 机器应保持默认低内存模式，并且不要启动 Argo。
