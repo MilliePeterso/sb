@@ -21,7 +21,7 @@
 #
 # Features:
 #   - Auto detect architecture
-#   - 使用支持 XHTTP / VLESS Encryption 的完整版 sing-box-extended 内核（含 Snell v6 / gVisor）
+#   - 双内核：默认 sing-box-extended-lite（低内存，保留五协议）；完整版 sing-box-extended 支持 WARP
 #   - UUID / Reality KeyPair / ShortID
 #   - 100-year self-signed certificate (domain / IP configurable)
 #   - 支持指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）
@@ -39,10 +39,12 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.21"
+SCRIPT_VERSION="2026.12.22.22"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
+KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
+KERNEL_FLAVOR=""
 
 BIN="/usr/local/bin/sing-box"
 BASE="/etc/sing-box"
@@ -360,6 +362,29 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
+kernel_flavor_current() {
+    _KF=""
+    if [ -r "$BASE/kernel-flavor" ]; then
+        IFS= read -r _KF < "$BASE/kernel-flavor" || _KF=""
+    fi
+    case "$_KF" in
+        extended-lite|lite) printf '%s' "extended-lite" ;;
+        extended|full) printf '%s' "extended" ;;
+        *) printf '%s' "extended" ;;
+    esac
+}
+
+kernel_display_name() {
+    case "${1:-$(kernel_flavor_current)}" in
+        extended-lite|lite) printf '%s' "sing-box-extended-lite" ;;
+        *) printf '%s' "sing-box-extended" ;;
+    esac
+}
+
+kernel_lite_mode() {
+    [ "$(kernel_flavor_current)" = "extended-lite" ]
+}
+
 systemd_running() {
     [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1
 }
@@ -653,39 +678,105 @@ install_jq_static() {
 # Latest Stable sing-box
 # ==========================================================
 
-# 所有协议都依赖 sing-box-extended 内核（官方内核不支持 XHTTP / VLESS Encryption）
+# 所有协议都依赖扩展内核（官方内核不支持 XHTTP / VLESS Encryption）。
+# 默认使用 MANCrimSon/sing-box-extended-lite 承载当前五协议；完整版保留 gVisor/WARP。
 select_kernel_flavor() {
 
-    ui_title "内核准备"
-    printf '%b\n' "  将安装: ${C_CYAN}sing-box-extended${C_RESET}"
-    printf '%b\n' "  支持: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6"
-    printf '%b\n' "  说明: 完整版包含 gVisor，WARP 分流依赖；同时支持 XHTTP / VLESS Encryption"
-    printf '%b\n' "  说明: 官方 sing-box 不支持 XHTTP / VLESS Encryption，因此不提供官方内核选项"
+    _ENV_FLAVOR=""
+    case "${SB_KERNEL:-}" in
+        lite|extended-lite|low|1) _ENV_FLAVOR="extended-lite" ;;
+        full|extended|official|complete|2) _ENV_FLAVOR="extended" ;;
+        "") ;;
+        *) echo "[!] 未识别的 SB_KERNEL=${SB_KERNEL}，将忽略并使用交互选择。" ;;
+    esac
+
+    if [ -n "$_ENV_FLAVOR" ]; then
+        KERNEL_FLAVOR="$_ENV_FLAVOR"
+        ui_title "内核准备"
+        printf '%b\n' "  已通过 SB_KERNEL 选择: ${C_CYAN}$(kernel_display_name "$KERNEL_FLAVOR")${C_RESET}"
+        if [ "$KERNEL_FLAVOR" = "extended-lite" ]; then
+            echo "  低内存模式：保留当前五协议；Argo 组件安装但不自动启动；不含 WARP"
+        else
+            echo "  完整模式：含 gVisor / WARP，自动启动 Argo（建议 128MB 以上内存）"
+        fi
+        return 0
+    fi
+
+    _DEFAULT=1
+    if [ -f "$BASE/kernel-flavor" ] && [ "$(kernel_flavor_current)" = "extended" ]; then
+        _DEFAULT=2
+    fi
+
+    ui_title "内核选择"
+    echo "  64MB 内存机器请选择 1（低内存模式）。"
     echo
+    printf '%b\n' "  ${C_CYAN}1. 低内存模式（64MB 推荐）${C_RESET}"
+    echo "     内核: sing-box-extended-lite"
+    echo "     协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
+    echo "     Argo: 组件会安装，但不自动启动（cloudflared 额外占用约 35MB，可在菜单 4 手动启动）"
+    echo "     WARP: 不支持（需要完整版 gVisor）"
+    echo
+    printf '%b\n' "  ${C_CYAN}2. 完整模式${C_RESET}"
+    echo "     内核: sing-box-extended（含 gVisor）"
+    echo "     支持 WARP 分流，自动启动 Argo（建议 128MB 以上内存）"
+    echo
+    printf '请输入选择 [1/2]（回车默认 %s）: ' "$_DEFAULT"
+
+    while :; do
+        if ! IFS= read -r _KCHOICE; then
+            _KCHOICE="$_DEFAULT"
+        fi
+        _KCHOICE="$(printf '%s' "$_KCHOICE" | tr -d '[:space:]')"
+        [ -n "$_KCHOICE" ] || _KCHOICE="$_DEFAULT"
+        case "$_KCHOICE" in
+            1) KERNEL_FLAVOR="extended-lite"; break ;;
+            2) KERNEL_FLAVOR="extended"; break ;;
+            *) printf '无效选择，请输入 1 或 2: ' ;;
+        esac
+    done
+    echo
+    printf '%b\n' "  已选择: ${C_CYAN}$(kernel_display_name "$KERNEL_FLAVOR")${C_RESET}"
 }
 
 install_singbox() {
 
+    FLAVOR="${KERNEL_FLAVOR:-$(kernel_flavor_current)}"
+    case "$FLAVOR" in
+        extended-lite|lite)
+            FLAVOR="extended-lite"
+            _KREPO="$KERNEL_REPO_LITE"
+            _KLABEL="sing-box-extended-lite"
+            _KFILEPREFIX="sing-box-extended-lite"
+            ;;
+        *)
+            FLAVOR="extended"
+            _KREPO="$KERNEL_REPO"
+            _KLABEL="sing-box-extended"
+            _KFILEPREFIX="sing-box"
+            ;;
+    esac
+
     echo
     echo "=========================================="
-    echo " 下载最新 stable sing-box-extended"
+    echo " 下载最新 stable ${_KLABEL}"
     echo "=========================================="
 
-    API="https://api.github.com/repos/${KERNEL_REPO}/releases/latest"
+    API="https://api.github.com/repos/${_KREPO}/releases/latest"
     JSON="$(curl -fsSL "$API" 2>/dev/null || true)"
     LTAG="$(printf '%s\n' "$JSON" | jq -r '.tag_name // empty' 2>/dev/null)"
 
     if [ -z "$LTAG" ] || [ "$LTAG" = "null" ]; then
-        echo "获取 sing-box-extended 最新版本失败。"
+        echo "获取 ${_KLABEL} 最新版本失败。"
         echo "请检查网络后重试。"
         exit 1
     fi
 
     VERSION="${LTAG#v}"
-    FILE="sing-box-${VERSION}-linux-${SB_ARCH}.tar.gz"
-    URL="https://github.com/${KERNEL_REPO}/releases/download/${LTAG}/${FILE}"
+    FILE="${_KFILEPREFIX}-${VERSION}-linux-${SB_ARCH}.tar.gz"
+    URL="https://github.com/${_KREPO}/releases/download/${LTAG}/${FILE}"
 
     echo "内核版本：$VERSION"
+    echo "内核类型：$FLAVOR"
 
     TMP="$(work_dir singbox-install)"
 
@@ -729,7 +820,8 @@ install_singbox() {
 
     printf '%s\n' "$VERSION" > "$BASE/sing-box-version"
 
-    printf '%s\n' extended > "$BASE/kernel-flavor"
+    printf '%s\n' "$FLAVOR" > "$BASE/kernel-flavor"
+    KERNEL_FLAVOR="$FLAVOR"
 
     echo
     "$BIN" version
@@ -1306,7 +1398,7 @@ ensure_vless_encryption_for_tag() {
     _VE_KVER="${_VE_KVER#v}"
     if [ -z "$_VE_KVER" ] ||
        ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
-        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [9] 更新内核。"
+        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [9] 更新/切换内核。"
         return 1
     fi
 
@@ -2990,7 +3082,7 @@ add_config_menu() {
         [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
     done
 
-    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended${C_RESET}  |  当前节点: ${NODE_COUNT}"
+    printf '%b\n' "  内核: ${C_CYAN}$(kernel_display_name)${C_RESET}  |  当前节点: ${NODE_COUNT}"
     printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
 
@@ -4087,6 +4179,9 @@ ARGOCTL
 }
 
 install_argo_autostart() {
+    _ARGO_AUTOSTART=1
+    kernel_lite_mode && _ARGO_AUTOSTART=0
+
     if systemd_running; then
         cat > /etc/systemd/system/sing-box-argo.service <<EOF
 [Unit]
@@ -4104,7 +4199,11 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
         systemctl daemon-reload
-        systemctl enable sing-box-argo >/dev/null 2>&1 || true
+        if [ "$_ARGO_AUTOSTART" = "1" ]; then
+            systemctl enable sing-box-argo >/dev/null 2>&1 || true
+        else
+            systemctl disable sing-box-argo >/dev/null 2>&1 || true
+        fi
 
         if command_exists crontab; then
             crontab -l 2>/dev/null | grep -v "$ARGO_CTL" | crontab - 2>/dev/null || true
@@ -4113,16 +4212,30 @@ EOF
         rm -f /etc/systemd/system/sing-box-argo.service
         rm -f /etc/systemd/system/multi-user.target.wants/sing-box-argo.service
 
-        if command_exists crontab; then
-            (
-                crontab -l 2>/dev/null | grep -v "$ARGO_CTL" || true
-                printf '%s\n' "@reboot $ARGO_CTL start > /dev/null 2>&1"
-            ) | crontab - 2>/dev/null || true
-        fi
+        if [ "$_ARGO_AUTOSTART" = "1" ]; then
+            if command_exists crontab; then
+                (
+                    crontab -l 2>/dev/null | grep -v "$ARGO_CTL" || true
+                    printf '%s\n' "@reboot $ARGO_CTL start > /dev/null 2>&1"
+                ) | crontab - 2>/dev/null || true
+            fi
 
-        if [ "${OS_ID:-}" = "alpine" ] && [ -x /etc/local.d/sing-box.start ]; then
-            if ! grep -Fq "$ARGO_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
-                printf '\nif [ -x %s ]; then %s start > /dev/null 2>&1 & fi\n' "$ARGO_CTL" "$ARGO_CTL" >> /etc/local.d/sing-box.start
+            if [ "${OS_ID:-}" = "alpine" ] && [ -x /etc/local.d/sing-box.start ]; then
+                if ! grep -Fq "$ARGO_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
+                    printf '\nif [ -x %s ]; then %s start > /dev/null 2>&1 & fi\n' "$ARGO_CTL" "$ARGO_CTL" >> /etc/local.d/sing-box.start
+                fi
+            fi
+        else
+            if command_exists crontab; then
+                crontab -l 2>/dev/null | grep -v "$ARGO_CTL" | crontab - 2>/dev/null || true
+            fi
+            if [ -f /etc/local.d/sing-box.start ] && grep -Fq "$ARGO_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
+                _ARGO_AL_TMP="/etc/local.d/sing-box.start.sb.$$"
+                grep -vF "$ARGO_CTL start" /etc/local.d/sing-box.start > "$_ARGO_AL_TMP" 2>/dev/null || true
+                if [ -f "$_ARGO_AL_TMP" ]; then
+                    cat "$_ARGO_AL_TMP" > /etc/local.d/sing-box.start
+                fi
+                rm -f "$_ARGO_AL_TMP"
             fi
         fi
     fi
@@ -4199,11 +4312,58 @@ BASE="/etc/sing-box"
 BIN="/usr/local/bin/sing-box"
 DEPLOY_REPO="__DEPLOY_REPO__"
 KERNEL_REPO="__KERNEL_REPO__"
+KERNEL_REPO_LITE="__KERNEL_REPO_LITE__"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
 ARGO_CTL="$BASE/argo-ctl.sh"
 WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
 WARP_ROUTE_FILE="$BASE/warp-route.json"
+
+kernel_flavor() {
+    _KF=""
+    if [ -r "$BASE/kernel-flavor" ]; then
+        IFS= read -r _KF < "$BASE/kernel-flavor" || _KF=""
+    fi
+    case "$_KF" in
+        extended-lite|lite) printf '%s' "extended-lite" ;;
+        extended|full) printf '%s' "extended" ;;
+        *) printf '%s' "extended" ;;
+    esac
+}
+
+kernel_repo_for_flavor() {
+    case "${1:-$(kernel_flavor)}" in
+        extended-lite|lite) printf '%s' "$KERNEL_REPO_LITE" ;;
+        *) printf '%s' "$KERNEL_REPO" ;;
+    esac
+}
+
+kernel_display_name() {
+    case "${1:-$(kernel_flavor)}" in
+        extended-lite|lite) printf '%s' "sing-box-extended-lite" ;;
+        *) printf '%s' "sing-box-extended" ;;
+    esac
+}
+
+disable_argo_autostart() {
+    if [ -x "$ARGO_CTL" ]; then
+        sh "$ARGO_CTL" stop >/dev/null 2>&1 || true
+    fi
+    if systemd_running; then
+        systemctl disable sing-box-argo >/dev/null 2>&1 || true
+    fi
+    if command -v crontab >/dev/null 2>&1; then
+        crontab -l 2>/dev/null | grep -v "$ARGO_CTL" | crontab - 2>/dev/null || true
+    fi
+    if [ -f /etc/local.d/sing-box.start ] && grep -Fq "$ARGO_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
+        _ARGO_AL_TMP="/etc/local.d/sing-box.start.sb.$$"
+        grep -vF "$ARGO_CTL start" /etc/local.d/sing-box.start > "$_ARGO_AL_TMP" 2>/dev/null || true
+        if [ -f "$_ARGO_AL_TMP" ]; then
+            cat "$_ARGO_AL_TMP" > /etc/local.d/sing-box.start
+        fi
+        rm -f "$_ARGO_AL_TMP"
+    fi
+}
 
 load_cert_source() {
     CERT_SNI="$CERT_DEFAULT_SNI"
@@ -4753,6 +4913,8 @@ save_panel_netinfo_cache() {
 }
 
 refresh_panel_netinfo_bg() {
+    # 低内存模式不启动后台联网探测（curl/ip 等额外进程），保留本地缓存信息。
+    [ "$(kernel_flavor)" = "extended-lite" ] && return 0
     (
         load_panel_netinfo
         save_panel_netinfo_cache
@@ -4957,7 +5119,9 @@ warp_apply() {
 }
 
 warp_kernel_supported() {
-    "$BIN" version 2>/dev/null | grep -q 'with_gvisor'
+    # 不在面板刷新时启动 sing-box version（完整内核进程峰值约 60MB，64MB 机器会 OOM）。
+    # 内核类型已缓存到 kernel-flavor：只有完整扩展内核包含 gVisor/WARP。
+    [ "$(kernel_flavor)" = "extended" ]
 }
 
 warp_add_service() {
@@ -5106,8 +5270,8 @@ warp_manage() {
         [ -t 1 ] && clear 2>/dev/null || true
         printf '%b\n' "${C_PURPLE}=== WARP 分流管理 ===${C_RESET}"
         echo
-        echo "当前内核不支持 WARP（缺少 gVisor / 内置 WARP endpoint 支持）。"
-        echo "请返回主菜单选择 9. 更新内核，更新完成后重试。"
+        echo "当前内核不支持 WARP（低内存裁剪版不含 gVisor）。"
+        echo "请返回主菜单选择 9，切换为完整模式（sing-box-extended）后重试。"
         pause
         return 0
     fi
@@ -5176,10 +5340,11 @@ check_updates() {
         CURRENT_K="$("$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}')"
     fi
 
-    LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/${KERNEL_REPO}/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
+    _KREPO="$(kernel_repo_for_flavor "$(kernel_flavor)")"
+    LATEST_K="$(curl -fsSL --max-time 5 "https://api.github.com/repos/${_KREPO}/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null | tr -d 'v')"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] sing-box 内核有新版本：$CURRENT_K -> $LATEST_K（选 9 更新内核）" >> "$HINT"
+        echo "[!] $(kernel_display_name) 内核有新版本：$CURRENT_K -> $LATEST_K（选 9 更新/切换内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb-core.sh?ref=main&_=$(date +%s)" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -5220,15 +5385,31 @@ download_install_script() {
 
 update_kernel() {
 
-    echo
-    echo "检查最新 stable sing-box-extended..."
+    _TARGET_FLAVOR="${1:-$(kernel_flavor)}"
+    case "$_TARGET_FLAVOR" in
+        extended-lite|lite)
+            _TARGET_FLAVOR="extended-lite"
+            _KREPO="$KERNEL_REPO_LITE"
+            _KLABEL="sing-box-extended-lite"
+            _KFILEPREFIX="sing-box-extended-lite"
+            ;;
+        *)
+            _TARGET_FLAVOR="extended"
+            _KREPO="$KERNEL_REPO"
+            _KLABEL="sing-box-extended"
+            _KFILEPREFIX="sing-box"
+            ;;
+    esac
 
-    LTAG="$(curl -fsSL --max-time 10 "https://api.github.com/repos/${KERNEL_REPO}/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null)"
+    echo
+    echo "检查最新 stable ${_KLABEL}..."
+
+    LTAG="$(curl -fsSL --max-time 10 "https://api.github.com/repos/${_KREPO}/releases/latest" 2>/dev/null | jq -r .tag_name 2>/dev/null)"
     V="${LTAG#v}"
 
     [ -n "$V" ] || {
         echo "获取最新版本失败。"
-        return
+        return 1
     }
 
     ARCH="$(uname -m)"
@@ -5237,11 +5418,11 @@ update_kernel() {
         x86_64|amd64) SB_ARCH="amd64" ;;
         aarch64|arm64) SB_ARCH="arm64" ;;
         armv7l|armv7) SB_ARCH="armv7" ;;
-        *) echo "不支持的架构：$ARCH"; return ;;
+        *) echo "不支持的架构：$ARCH"; return 1 ;;
     esac
 
-    FILE="sing-box-${V}-linux-${SB_ARCH}.tar.gz"
-    URL="https://github.com/${KERNEL_REPO}/releases/download/${LTAG}/${FILE}"
+    FILE="${_KFILEPREFIX}-${V}-linux-${SB_ARCH}.tar.gz"
+    URL="https://github.com/${_KREPO}/releases/download/${LTAG}/${FILE}"
 
     echo "[+] $URL"
 
@@ -5267,7 +5448,7 @@ update_kernel() {
     [ -n "$OK" ] || {
         echo "下载或解压失败。"
         rm -rf "$TMP"
-        return
+        return 1
     }
 
     SB="$(find "$TMP" -type f -name sing-box | head -n 1)"
@@ -5275,7 +5456,7 @@ update_kernel() {
     [ -n "$SB" ] || {
         echo "解压失败。"
         rm -rf "$TMP"
-        return
+        return 1
     }
 
     service_stop 2>/dev/null || true
@@ -5293,15 +5474,75 @@ update_kernel() {
     rm -f "$BASE/update-hint" "$BASE/.last-update-check"
 
     printf '%s\n' "$V" > "$BASE/sing-box-version"
-    printf '%s\n' extended > "$BASE/kernel-flavor"
+    printf '%s\n' "$_TARGET_FLAVOR" > "$BASE/kernel-flavor"
 
     echo
-    echo "sing-box 已更新到 $V（extended）"
+    echo "$_KLABEL 已更新到 $V（$_TARGET_FLAVOR）"
+    return 0
 }
 
 switch_kernel() {
 
-    update_kernel
+    _CUR_FLAVOR="$(kernel_flavor)"
+
+    echo
+    echo "当前内核：$(kernel_display_name "$_CUR_FLAVOR")（$_CUR_FLAVOR）"
+    echo
+    echo "1. 低内存模式（sing-box-extended-lite，保留五协议，不含 WARP；会停止 Argo 并关闭自启）"
+    echo "2. 完整模式（sing-box-extended，含 gVisor / WARP）"
+    echo "0. 返回"
+    if [ "$_CUR_FLAVOR" = "extended-lite" ]; then
+        _KS_DEFAULT=1
+    else
+        _KS_DEFAULT=2
+    fi
+    printf '请输入选择(0-2)，回车默认 %s: ' "$_KS_DEFAULT"
+    IFS= read -r _KSWITCH || return 0
+    _KSWITCH="$(printf '%s' "$_KSWITCH" | tr -d '[:space:]')"
+    [ -n "$_KSWITCH" ] || _KSWITCH="$_KS_DEFAULT"
+
+    case "$_KSWITCH" in
+        1) _TARGET_FLAVOR="extended-lite" ;;
+        2) _TARGET_FLAVOR="extended" ;;
+        0) return 0 ;;
+        *) echo "无效选项。"; return 0 ;;
+    esac
+
+    _WARP_BACKUP_DIR=""
+    if [ "$_TARGET_FLAVOR" = "extended-lite" ]; then
+        if [ -f "$WARP_ENDPOINTS_FILE" ] || [ -f "$WARP_ROUTE_FILE" ]; then
+            echo
+            echo "低内存裁剪内核不含 gVisor，无法运行 WARP endpoint。"
+            if ask_yes_no "移除现有 WARP 配置并继续切换？"; then
+                _WARP_BACKUP_DIR="$BASE/.kernel-switch.$$"
+                mkdir -p "$_WARP_BACKUP_DIR"
+                [ -f "$WARP_ENDPOINTS_FILE" ] && mv -f "$WARP_ENDPOINTS_FILE" "$_WARP_BACKUP_DIR/warp-endpoints.json"
+                [ -f "$WARP_ROUTE_FILE" ] && mv -f "$WARP_ROUTE_FILE" "$_WARP_BACKUP_DIR/warp-route.json"
+                echo "切换成功后将移除 WARP 配置。"
+            else
+                echo "已取消切换。"
+                return 0
+            fi
+        fi
+    fi
+
+    echo
+    if update_kernel "$_TARGET_FLAVOR"; then
+        [ -n "$_WARP_BACKUP_DIR" ] && rm -rf "$_WARP_BACKUP_DIR"
+        if [ "$_TARGET_FLAVOR" = "extended-lite" ]; then
+            disable_argo_autostart
+            echo "低内存模式：Argo 已停止并关闭开机自启（需要时可在菜单 4 手动启动）。"
+        fi
+        return 0
+    else
+        if [ -n "$_WARP_BACKUP_DIR" ] && [ -d "$_WARP_BACKUP_DIR" ]; then
+            [ -f "$_WARP_BACKUP_DIR/warp-endpoints.json" ] && mv -f "$_WARP_BACKUP_DIR/warp-endpoints.json" "$WARP_ENDPOINTS_FILE"
+            [ -f "$_WARP_BACKUP_DIR/warp-route.json" ] && mv -f "$_WARP_BACKUP_DIR/warp-route.json" "$WARP_ROUTE_FILE"
+            rm -rf "$_WARP_BACKUP_DIR"
+        fi
+        echo "内核更新失败，当前配置未变。"
+        return 1
+    fi
 }
 
 update_script() {
@@ -5383,6 +5624,13 @@ if [ ! -s "$BASE/.panel-netinfo" ]; then
 fi
 refresh_panel_netinfo_bg
 
+OS_LABEL="$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release 2>/dev/null | head -n 1)"
+[ -n "$OS_LABEL" ] || OS_LABEL="$(uname -s 2>/dev/null)"
+[ -n "$OS_LABEL" ] || OS_LABEL="Linux"
+
+PANEL_VIRT="$(detect_virtualization 2>/dev/null)"
+[ -n "$PANEL_VIRT" ] || PANEL_VIRT="unknown"
+
 while :; do
 
     load_panel_netinfo_cache
@@ -5397,13 +5645,6 @@ while :; do
     for _F in "$BASE/inbounds"/*.json; do
         [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
     done
-
-    OS_LABEL="$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release 2>/dev/null | head -n 1)"
-    [ -n "$OS_LABEL" ] || OS_LABEL="$(uname -s 2>/dev/null)"
-    [ -n "$OS_LABEL" ] || OS_LABEL="Linux"
-
-    PANEL_VIRT="$(detect_virtualization 2>/dev/null)"
-    [ -n "$PANEL_VIRT" ] || PANEL_VIRT="unknown"
 
     if [ -f "$BASE/route.json" ]; then
         BLOCK_STATE="${C_GREEN}已开启${C_RESET}"
@@ -5438,9 +5679,18 @@ while :; do
         WARP_STATE="${C_YELLOW}未启用${C_RESET}"
     fi
 
+    _PANEL_FLAVOR="$(kernel_flavor)"
+    PANEL_KERNEL="$(kernel_display_name "$_PANEL_FLAVOR")"
+    if [ "$_PANEL_FLAVOR" = "extended-lite" ]; then
+        PANEL_KERNEL_MODE="低内存模式"
+    else
+        PANEL_KERNEL_MODE="完整模式"
+    fi
+
     printf '%b\n' "${C_PURPLE}=== sing-box 管理面板 ===${C_RESET}"
     echo
     printf '%b\n' "系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  虚拟化: ${C_CYAN}${PANEL_VIRT}${C_RESET}"
+    printf '%b\n' "内核: ${C_CYAN}${PANEL_KERNEL}${C_RESET}  |  模式: ${C_CYAN}${PANEL_KERNEL_MODE}${C_RESET}"
     printf '%b\n' "本地IPV4地址: ${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    本地IPV6地址: ${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
     printf '%b\n' "服务器地区: ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
     printf '%b\n' "回国流量屏蔽: ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
@@ -5457,7 +5707,7 @@ while :; do
     menu_line "$C_GREEN" 7 "WARP分流管理"
     printf '%b\n' "==============="
     menu_line "$C_GREEN" 8 "证书管理"
-    menu_line "$C_GREEN" 9 "更新内核"
+    menu_line "$C_GREEN" 9 "更新/切换内核"
     menu_line "$C_GREEN" 10 "更新脚本"
     printf '%b\n' "==============="
     menu_line "$C_RED" 0 "退出脚本"
@@ -5630,6 +5880,7 @@ EOF
 
     sed -i "s|^DEPLOY_REPO=.*|DEPLOY_REPO=\"$DEPLOY_REPO\"|" /usr/local/bin/sing-box-manager
     sed -i "s|^KERNEL_REPO=.*|KERNEL_REPO=\"$KERNEL_REPO\"|" /usr/local/bin/sing-box-manager
+    sed -i "s|^KERNEL_REPO_LITE=.*|KERNEL_REPO_LITE=\"$KERNEL_REPO_LITE\"|" /usr/local/bin/sing-box-manager
     chmod 755 /usr/local/bin/sing-box-manager
 
     install_block_cn_helper
@@ -5981,7 +6232,7 @@ initial_setup() {
     clear 2>/dev/null || true
     ui_title "sing-box 一键部署"
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
-    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended${C_RESET}（支持 XHTTP / VLESS Encryption / Snell v6 / WARP / gVisor）"
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended / sing-box-extended-lite${C_RESET}（按模式选择；64MB 推荐裁剪版）"
     printf '%b\n' "  协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
     printf '%b\n' "  Argo: ${C_CYAN}VMess-WS（Cloudflare Tunnel）${C_RESET}"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
@@ -6043,7 +6294,7 @@ initial_setup() {
         BLOCK_UI="${C_YELLOW}已关闭${C_RESET}"
     fi
 
-    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
+    printf '%b\n' "  内核: ${C_CYAN}$(kernel_display_name)${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
     printf '%b\n' "  证书: ${C_CYAN}${CERT_SNI}${C_RESET}  |  回国流量屏蔽: ${BLOCK_UI}"
     printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
     echo
@@ -6060,6 +6311,9 @@ initial_setup() {
 
     if install_argo_support; then
         echo "Argo 隧道组件已准备。"
+        if kernel_lite_mode; then
+            echo "低内存模式：Argo 不自动启动（需约 35MB 额外内存，可在菜单 4 手动启动）。"
+        fi
     else
         echo "[!] Argo 隧道准备失败，可在更新脚本后重试。"
     fi
@@ -6068,7 +6322,7 @@ initial_setup() {
 
     start_service
 
-    if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ]; then
+    if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ] && ! kernel_lite_mode; then
         "$ARGO_CTL" start >/dev/null 2>&1 || true
     fi
 
@@ -6150,7 +6404,7 @@ main() {
             rebuild_config && start_service
         fi
         start_subscription_server
-        if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ]; then
+        if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ] && ! kernel_lite_mode; then
             "$ARGO_CTL" restart >/dev/null 2>&1 || true
         fi
         printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version"

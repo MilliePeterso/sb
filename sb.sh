@@ -6,7 +6,7 @@
 # Compatibility markers for older installed managers:
 # --install --add-config --update-components --cert --set-cert-dir --refresh-script
 # Keep SCRIPT_VERSION in sync with sb-core.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.21"
+SCRIPT_VERSION="2026.12.22.22"
 
 _CORE_URL="${SB_CORE_URL:-https://github.com/MilliePeterso/sb/raw/main/sb-core.sh}"
 _TMP=""
