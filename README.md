@@ -51,11 +51,9 @@ sb
 ## 低内存模式（64MB）
 
 - 首次安装时选 `1`（默认）使用 `sing-box-extended-lite`，当前五个核心协议全部保留；它不含 gVisor，因此 WARP 不可用。需要自动 Argo/WARP 的机器选 `2` 完整模式，或之后在菜单 `9` 切换。
-- 旧版 lite 内核也曾把类型写成 `extended`；升级后脚本会根据内核二进制中的 gVisor 构建标签自动迁移为 `extended-lite`，不会误启用 WARP。
-- 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `4` 手动启动（cloudflared 额外占用约 34MB，64MB 机器不建议启动）。
-- 继承 loser641 方案的内存策略：Go 进程 `GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800、工作目录避开 tmpfs 大文件、watchdog 拉起；面板低内存模式不后台联网探测，也不为判断 WARP 支持而启动 `sing-box version`，避免额外的进程峰值。
-- 实测（arm64，空闲入站、`GOMEMLIMIT=24MiB` 启动峰值）：`sing-box-extended-lite` 约 40MB，完整 `sing-box-extended` 约 63MB；单独 `cloudflared` 启动峰值约 34MB。因此 64MB 机器应保持默认低内存模式，并且不要启动 Argo。
-- 菜单 `9` 可在 `sing-box-extended-lite` 与 `sing-box-extended` 之间更新/切换；切换到低内存模式时会停止 Argo 并关闭其开机自启（之后可在菜单 `4` 手动启动）；切回完整模式不会自动启动 Argo，需要时请在菜单 `4` 启动。存在 WARP 配置时会先确认并移除 WARP 配置，避免新内核运行 WARP 失败。
+- 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `4` 手动启动（64MB 机器不建议启动）。
+- 内存设置：`GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800、watchdog；低内存模式不后台联网探测，也不为检测 WARP 启动 `sing-box version`。
+- 菜单 `9` 可在 `sing-box-extended-lite` 与 `sing-box-extended` 之间更新/切换；切换到低内存模式时会停止 Argo 并关闭其开机自启（之后可在菜单 `4` 手动启动）；切回完整模式后可手动启动 Argo。存在 WARP 配置时会先确认并移除。
 
 ## Argo 隧道
 
@@ -102,8 +100,6 @@ sb
 
 当前五个协议依赖扩展内核的 XHTTP、VLESS Encryption、Snell v6 等能力，官方 `sing-box` 不支持。默认低内存模式使用 `sing-box-extended-lite` 1.14.0+（当前五协议均支持，但不含 WARP/gVisor）；WARP 需要完整版 `sing-box-extended` 1.14.0+。`sing-box version` 输出需包含 `extended`。
 
-低内存模式采用扩展裁剪内核而不是会移除 Snell/XHTTP/VLESS Encryption 的普通 `sing-box-lite`，以保留当前配置；WARP/gVisor 相关功能只在完整模式提供。
-
 参考：[sing-box-extended](https://github.com/shtorm-7/sing-box-extended) · [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite) · [Xray VLESS Encryption](https://xtls.github.io/config/inbounds/vless.html) · [Mihomo VLESS](https://wiki.metacubex.one/config/proxies/vless/)。
 
 ## 手动部署配置（可选）
@@ -124,12 +120,12 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 
 ## 说明
 
-- 服务端默认拒绝访问私网和保留地址；需要访问服务器内网时删除 `ip_is_private` 规则后重启。
-- VLESS 节点参数：Vision、XHTTP `mode=auto`、`path=<UUID>-xh`、`x_padding_bytes=100-1000`；VLESS Encryption 与 REALITY 字段独立。
-- 默认伪装域 `www.analog.com`，可在 `8. 证书管理` 修改；证书和域名修改会自动同步节点与订阅。
-- Hysteria2 带宽默认留空不限速；上下行都填写时才限速。
-- 更新脚本不会改变内核；内核更新/切换使用菜单 `9`，参数变化后客户端需更新订阅。无 systemd 时回退 crontab 启动。
-- `server.json` / `client.json` 仅是手动部署示例，凭据、证书、端口需自行替换并保持一致。
+- 默认低内存模式（64MB）：`sing-box-extended-lite`，保留五协议；Argo 不自动启动，WARP 需完整模式。
+- 完整模式：`sing-box-extended`，支持 WARP 和自动启动 Argo；菜单 `9` 更新/切换内核。
+- 内存使用 `GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800 和 watchdog；64MB 机器不建议启动 Argo。
+- 服务端默认拒绝访问私网和保留地址；默认伪装域 `www.analog.com`，可在 `8. 证书管理` 修改。
+- Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
+- `server.json` / `client.json` 仅是手动部署示例。
 
 ## 订阅导入失败排查
 
