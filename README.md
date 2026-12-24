@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.22.28`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.30`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -82,7 +82,7 @@ sb
 - Clash/Mihomo：`http://<服务器IP>:<订阅端口>/<token>/clash.yaml`（五个核心协议；Argo 可用时含 `VMess-Argo`）
 - v2ray：`http://<服务器IP>:<订阅端口>/<token>/v2ray`（Base64，不含 Snell v6；Argo 可用时含 `VMess-Argo`）
 
-节点顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VMess-Argo（Argo 域名可用时）。Clash 的 `🖥️影音社交` 分组在 Argo 域名可用时也会包含 VMess-Argo（排在核心协议之后）。订阅路径带随机 token，IPv6 地址自动加方括号。Clash 订阅另含 fake-ip DNS、GEOSITE/GEOIP/anti-AD 规则和故障切换组；故障切换组与 `🖥️影音社交` 组每 60 秒后台测速，节点失效后自动切换。客户端需加载 GeoIP/GeoSite 数据库。客户端要求：Mihomo 1.19.34+；v2rayN 使用 Xray-core 25.9.5+（均需支持 XHTTP / VLESS Encryption）。
+节点顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VMess-Argo（Argo 域名可用时）。Clash 的 `🖥️影音社交` 分组在 Argo 域名可用时也会包含 VMess-Argo（排在核心协议之后）。订阅路径带随机 token，IPv6 地址自动加方括号。Clash 订阅另含 fake-ip DNS、GEOSITE/GEOIP/anti-AD 规则和故障切换组；故障切换组与 `🖥️影音社交` 组每 5 秒后台测速，并设 `max-failed-times: 1`，实际连接失败会更快触发健康检查，随后只在节点探测失败时按顺序切换，不按延迟高低改选。客户端需加载 GeoIP/GeoSite 数据库。客户端要求：Mihomo 1.19.34+；v2rayN 使用 Xray-core 25.9.5+（均需支持 XHTTP / VLESS Encryption）。
 
 ## 协议与混淆
 
