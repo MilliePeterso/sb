@@ -39,13 +39,14 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.33"
+SCRIPT_VERSION="2026.12.22.34"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
 KERNEL_FLAVOR=""
 AUTO_INSTALL=0
+AUTO_INSTALL_FORCED=0
 
 BIN="/usr/local/bin/sing-box"
 BASE="/etc/sing-box"
@@ -6538,7 +6539,12 @@ initial_setup() {
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
     if [ "${AUTO_INSTALL:-0}" = "1" ]; then
         printf '%b\n' "  ${C_CYAN}自动安装：使用默认配置（自签证书、默认 SNI、Hysteria2 不限速）${C_RESET}"
-        printf '%b\n' "  端口安装时手动填写；回国流量屏蔽自动选择；如需逐项确认，请设置 SB_INTERACTIVE=1 后重跑"
+        printf '%b\n' "  需要新增协议时，只有端口需要手动输入；回国流量屏蔽自动选择"
+        if [ "${AUTO_INSTALL_FORCED:-0}" = "1" ]; then
+            printf '%b\n' "  如需逐项确认，请去掉 SB_AUTO_INSTALL=1，并设置 SB_INTERACTIVE=1 后重跑"
+        else
+            printf '%b\n' "  如需逐项确认，请设置 SB_INTERACTIVE=1 后重跑"
+        fi
     fi
     printf '\n'
 
@@ -6766,13 +6772,37 @@ main() {
         exit $?
     fi
 
-    # 首次粘贴一键命令时直接安装；已安装时仍刷新并进入管理面板
-    if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
+    _FORCE_AUTO=0
+    case "${SB_AUTO_INSTALL:-0}" in
+        1|true|TRUE|yes|YES) _FORCE_AUTO=1 ;;
+    esac
+    if [ "${1:-}" = "--auto-install" ]; then
+        _FORCE_AUTO=1
+    fi
+
+    # 无参首次安装默认自动；SB_AUTO_INSTALL=1 强制自动安装/补齐；
+    # 未强制且已安装时刷新并进入管理面板
+    if [ "$_FORCE_AUTO" = "1" ] || [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
         AUTO_INSTALL=1
-        case "${SB_INTERACTIVE:-0}" in
-            0|"") ;;
-            *) AUTO_INSTALL=0 ;;
-        esac
+        if [ "$_FORCE_AUTO" = "1" ]; then
+            AUTO_INSTALL_FORCED=1
+        else
+            case "${SB_INTERACTIVE:-0}" in
+                0|"") ;;
+                *) AUTO_INSTALL=0 ;;
+            esac
+        fi
+
+        if [ "$_FORCE_AUTO" = "1" ] && [ -f "$BASE/config.json" ]; then
+            _AUTO_BACKUP="${BASE}.backup.$(date +%Y%m%d-%H%M%S).$$"
+            if cp -a "$BASE" "$_AUTO_BACKUP" 2>/dev/null; then
+                echo "已备份现有配置：$_AUTO_BACKUP"
+            else
+                echo "[!] 备份现有配置失败，已中止自动安装。" >&2
+                exit 1
+            fi
+        fi
+
         initial_setup
         _INSTALL_RC=$?
         if [ "$_INSTALL_RC" -eq 0 ] && [ -x /usr/local/bin/sing-box-manager ]; then
