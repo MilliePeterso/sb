@@ -39,12 +39,13 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.30"
+SCRIPT_VERSION="2026.12.22.32"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
 DEPLOY_REPO="${DEPLOY_REPO:-MilliePeterso/sb}"
 KERNEL_FLAVOR=""
+AUTO_INSTALL=0
 
 BIN="/usr/local/bin/sing-box"
 BASE="/etc/sing-box"
@@ -973,6 +974,11 @@ install_singbox() {
 # 询问证书域名 / IP，回车沿用当前值
 ask_cert_domain() {
 
+    if [ "${AUTO_INSTALL:-0}" = "1" ]; then
+        echo "[自动安装] 使用默认 SNI：$CERT_SNI"
+        return 0
+    fi
+
     echo
     printf "请输入统一伪装域名 (SNI) [默认: %s]: " "$CERT_SNI"
     read CERT_INPUT
@@ -1423,6 +1429,11 @@ select_cert_source() {
     load_cert_source
 
     if cert_using_external && [ -f "$CERT_SRC_CONF" ]; then
+        return 0
+    fi
+
+    if [ "${AUTO_INSTALL:-0}" = "1" ]; then
+        echo "[自动安装] 使用脚本自签证书（SNI：$CERT_SNI）"
         return 0
     fi
 
@@ -2048,12 +2059,18 @@ add_hysteria2() {
     OBFS_PASSWORD="$(random_password)"; [ -n "$OBFS_PASSWORD" ] || { echo "混淆密码生成失败。"; return 1; }
     PORT="${1:-40447}"
 
-    echo
-    printf "上行 Mbps（留空=不限制）："
-    read UP
+    if [ "${AUTO_INSTALL:-0}" = "1" ]; then
+        UP=""
+        DOWN=""
+        echo "Hysteria2 带宽：不限制（自动）"
+    else
+        echo
+        printf "上行 Mbps（留空=不限制）："
+        read UP
 
-    printf "下行 Mbps（留空=不限制）："
-    read DOWN
+        printf "下行 Mbps（留空=不限制）："
+        read DOWN
+    fi
 
     # 上下行都留空时不写带宽字段，让客户端使用 BBR 自动探测吞吐
     if [ -n "$UP" ] && [ -n "$DOWN" ]; then
@@ -3341,8 +3358,12 @@ init_client_address() {
     fi
 
     if [ -z "$_PICK" ]; then
-        printf "  未检测到公网地址，请输入客户端 IP（直接回车跳过）："
-        read _PICK
+        if [ "${AUTO_INSTALL:-0}" = "1" ]; then
+            echo "  未检测到公网地址，自动安装暂不填写（稍后可在管理面板 [4] 设置）"
+        else
+            printf "  未检测到公网地址，请输入客户端 IP（直接回车跳过）："
+            read _PICK
+        fi
     fi
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
@@ -6397,13 +6418,17 @@ detect_country() {
 
     if [ -z "$COUNTRY" ]; then
 
-        echo "[!] 自动识别失败，请手动输入出口国家简称。"
-        printf "出口国家简称 [US]: "
-        read COUNTRY_INPUT
+        if [ "${AUTO_INSTALL:-0}" = "1" ]; then
+            echo "[!] 出口国家自动识别失败，自动安装使用默认值：US"
+        else
+            echo "[!] 自动识别失败，请手动输入出口国家简称。"
+            printf "出口国家简称 [US]: "
+            read COUNTRY_INPUT
 
-        [ -n "$COUNTRY_INPUT" ] && COUNTRY="$COUNTRY_INPUT"
+            [ -n "$COUNTRY_INPUT" ] && COUNTRY="$COUNTRY_INPUT"
 
-        COUNTRY="$(printf '%s' "$COUNTRY" | tr 'a-z' 'A-Z')"
+            COUNTRY="$(printf '%s' "$COUNTRY" | tr 'a-z' 'A-Z')"
+        fi
     fi
 
     [ -n "$COUNTRY" ] || COUNTRY="US"
@@ -6434,6 +6459,10 @@ initial_setup() {
     printf '%b\n' "  协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
     printf '%b\n' "  Argo: ${C_CYAN}VMess-WS（Cloudflare Tunnel）${C_RESET}"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
+    if [ "${AUTO_INSTALL:-0}" = "1" ]; then
+        printf '%b\n' "  ${C_CYAN}自动安装：使用默认配置（自签证书、默认 SNI、Hysteria2 不限速）${C_RESET}"
+        printf '%b\n' "  端口安装时手动填写；回国流量屏蔽自动选择；如需逐项确认，请设置 SB_INTERACTIVE=1 后重跑"
+    fi
     printf '\n'
 
     install_dependencies || {
@@ -6473,7 +6502,24 @@ initial_setup() {
         echo
     fi
 
-    if ask_yes_no_yes "开启回国流量屏蔽"; then
+    if [ "${AUTO_INSTALL:-0}" = "1" ]; then
+        if [ "$COUNTRY" = "CN" ]; then
+            _BLOCK_CN_ON=0
+        else
+            _BLOCK_CN_ON=1
+        fi
+        if [ "$_BLOCK_CN_ON" = "1" ]; then
+            echo "自动安装：回国流量屏蔽开启"
+        else
+            echo "自动安装：回国流量屏蔽关闭"
+        fi
+    elif ask_yes_no_yes "开启回国流量屏蔽"; then
+        _BLOCK_CN_ON=1
+    else
+        _BLOCK_CN_ON=0
+    fi
+
+    if [ "$_BLOCK_CN_ON" = "1" ]; then
         if sh "$BASE/block-cn.sh" on; then
             echo "回国流量屏蔽：已开启"
         else
@@ -6645,6 +6691,11 @@ main() {
 
     # 首次粘贴一键命令时直接安装；已安装时仍刷新并进入管理面板
     if [ ! -f "$BASE/config.json" ] || [ ! -x "$BIN" ]; then
+        AUTO_INSTALL=1
+        case "${SB_INTERACTIVE:-0}" in
+            0|"") ;;
+            *) AUTO_INSTALL=0 ;;
+        esac
         initial_setup
         _INSTALL_RC=$?
         if [ "$_INSTALL_RC" -eq 0 ] && [ -x /usr/local/bin/sing-box-manager ]; then
