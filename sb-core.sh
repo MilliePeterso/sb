@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.27"
+SCRIPT_VERSION="2026.12.22.28"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2768,15 +2768,16 @@ if [ -f "$BASE/inbounds/vmess-argo.json" ] &&
     printf '      - "%s-%s"\n' "$COUNTRY" "$_VIDEO_ARGO_NAME" >> "$VIDEO_GROUP_TMP"
 fi
 
+# fallback 组关闭 lazy，后台也会按 interval 持续测速，节点故障时无需打开客户端界面即可自动切换。
 if [ -s "$GROUP_TMP" ]; then
     cat >> "$YAML_TMP" <<'YAMLEOF'
 proxy-groups:
   - name: "🛡️故障切换"
     type: fallback
     url: "http://www.gstatic.com/generate_204"
-    interval: 300
+    interval: 60
     timeout: 5000
-    lazy: true
+    lazy: false
     proxies:
 YAMLEOF
     cat "$GROUP_TMP" >> "$YAML_TMP"
@@ -2784,9 +2785,9 @@ YAMLEOF
   - name: "🖥️影音社交"
     type: fallback
     url: "http://www.gstatic.com/generate_204"
-    interval: 300
+    interval: 60
     timeout: 5000
-    lazy: true
+    lazy: false
     proxies:
 YAMLEOF
     cat "$VIDEO_GROUP_TMP" >> "$YAML_TMP"
