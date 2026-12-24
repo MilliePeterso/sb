@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.24"
+SCRIPT_VERSION="2026.12.22.25"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2659,6 +2659,13 @@ for _G in hysteria2 vless-tcp-reality-enc xhttp snell anytls; do
     esac
     printf '      - "%s-%s"\n' "$COUNTRY" "$_GN" >> "$VIDEO_GROUP_TMP"
 done
+
+# Argo 域名可用时把 VMess-Argo 作为影音社交分组的后备节点
+if [ -f "$BASE/inbounds/vmess-argo.json" ] &&
+   [ -n "$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')" ] &&
+   [ "$(jq -r '.type // empty' "$BASE/inbounds/vmess-argo.json" 2>/dev/null)" = "vmess" ]; then
+    printf '      - "%s-VMess-Argo"\n' "$COUNTRY" >> "$VIDEO_GROUP_TMP"
+fi
 
 if [ -s "$GROUP_TMP" ]; then
     cat >> "$YAML_TMP" <<'YAMLEOF'
