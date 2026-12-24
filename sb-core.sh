@@ -21,7 +21,7 @@
 #
 # Features:
 #   - Auto detect architecture
-#   - 双内核：默认 sing-box-extended-lite（低内存，保留五协议）；完整版 sing-box-extended 支持 WARP
+#   - 双内核：按内存自动选择（低于128MB用 sing-box-extended-lite，128MB及以上用完整版）
 #   - UUID / Reality KeyPair / ShortID
 #   - 100-year self-signed certificate (domain / IP configurable)
 #   - 支持指定已有证书目录（自动扫描 fullchain.pem / privkey.pem）
@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.25"
+SCRIPT_VERSION="2026.12.22.26"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -500,8 +500,7 @@ work_dir() {
 }
 
 rate_opt() {
-    # 项目默认目标是 64MB 小内存 Alpine NAT 机，不做机器探测（NAT 机内存
-    # 读数不准）。限速压住解压脏页的生成速率，避免触发 OOM
+    # 下载/解压限速，压住脏页生成速率，避免小内存机器触发 OOM
     echo "--limit-rate=2m"
 }
 
@@ -717,7 +716,57 @@ install_jq_static() {
 # ==========================================================
 
 # 所有协议都依赖扩展内核（官方内核不支持 XHTTP / VLESS Encryption）。
-# 默认使用 MANCrimSon/sing-box-extended-lite 承载当前五协议；完整版保留 gVisor/WARP。
+# 安装时按内存自动选择：低于 128MB 使用裁剪版，128MB 及以上使用完整版。
+detect_memory_mode() {
+    _DM_MEM_KB=""
+    if [ -r /proc/meminfo ]; then
+        _DM_MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
+    fi
+    case "$_DM_MEM_KB" in
+        ''|*[!0-9]*) _DM_MEM_KB="" ;;
+    esac
+
+    _DM_CG_LOW=0
+    _DM_CG_SEEN=0
+    for _DM_FILE in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+        [ -r "$_DM_FILE" ] || continue
+        _DM_VAL="$(tr -d ' \r\n' < "$_DM_FILE" 2>/dev/null)"
+        case "$_DM_VAL" in
+            ''|max|*[!0-9]*) continue ;;
+        esac
+        _DM_CG_SEEN=1
+        if [ "${#_DM_VAL}" -le 8 ]; then
+            _DM_CG_LOW=1
+        elif [ "${#_DM_VAL}" -eq 9 ] && [ "$_DM_VAL" -lt 134217728 ]; then
+            _DM_CG_LOW=1
+        fi
+    done
+
+    if [ "$_DM_CG_LOW" = "1" ]; then
+        printf '%s\n' "extended-lite"
+        return 0
+    fi
+
+    if [ -n "$_DM_MEM_KB" ]; then
+        # 128MB 机器扣除内核/固件保留后，MemTotal 常明显低于 128MiB；
+        # 用 112MiB 作为名义 128MB 的下界，避免把 128MB 机器误判为低内存。
+        if [ "${#_DM_MEM_KB}" -le 5 ] ||
+           { [ "${#_DM_MEM_KB}" -eq 6 ] && [ "$_DM_MEM_KB" -lt 114688 ]; }; then
+            printf '%s\n' "extended-lite"
+        else
+            printf '%s\n' "extended"
+        fi
+        return 0
+    fi
+
+    if [ "$_DM_CG_SEEN" = "1" ]; then
+        printf '%s\n' "extended"
+        return 0
+    fi
+
+    printf '%s\n' "extended-lite"
+}
+
 select_kernel_flavor() {
 
     _ENV_FLAVOR=""
@@ -725,55 +774,30 @@ select_kernel_flavor() {
         lite|extended-lite|low|1) _ENV_FLAVOR="extended-lite" ;;
         full|extended|official|complete|2) _ENV_FLAVOR="extended" ;;
         "") ;;
-        *) echo "[!] 未识别的 SB_KERNEL=${SB_KERNEL}，将忽略并使用交互选择。" ;;
+        *) echo "[!] 未识别的 SB_KERNEL=${SB_KERNEL}，将按系统内存自动选择。" ;;
     esac
 
     if [ -n "$_ENV_FLAVOR" ]; then
         KERNEL_FLAVOR="$_ENV_FLAVOR"
-        ui_title "内核准备"
-        printf '%b\n' "  已通过 SB_KERNEL 选择: ${C_CYAN}$(kernel_display_name "$KERNEL_FLAVOR")${C_RESET}"
-        if [ "$KERNEL_FLAVOR" = "extended-lite" ]; then
-            echo "  低内存模式：保留当前五协议；Argo 组件安装但不自动启动；不含 WARP"
-        else
-            echo "  完整模式：含 gVisor / WARP，自动启动 Argo（建议 128MB 以上内存）"
-        fi
-        return 0
+        _KERNEL_REASON="已通过 SB_KERNEL 指定"
+    else
+        KERNEL_FLAVOR="$(detect_memory_mode)"
+        _KERNEL_REASON="已按系统内存自动识别"
     fi
+    case "$KERNEL_FLAVOR" in
+        extended-lite|extended) ;;
+        *) KERNEL_FLAVOR="extended-lite" ;;
+    esac
 
-    _DEFAULT=1
-    if [ -f "$BASE/kernel-flavor" ] && [ "$(kernel_flavor_current)" = "extended" ]; then
-        _DEFAULT=2
+    ui_title "内核准备"
+    printf '%b\n' "  ${_KERNEL_REASON}: ${C_CYAN}$(kernel_display_name "$KERNEL_FLAVOR")${C_RESET}"
+    if [ "$KERNEL_FLAVOR" = "extended-lite" ]; then
+        echo "  低内存模式：保留当前五协议；Argo 组件安装但不自动启动；不含 WARP"
+    else
+        echo "  完整模式：含 gVisor / WARP，自动启动 Argo"
     fi
-
-    ui_title "内核选择"
-    echo "  64MB 内存机器请选择 1（低内存模式）。"
     echo
-    printf '%b\n' "  ${C_CYAN}1. 低内存模式（64MB 推荐）${C_RESET}"
-    echo "     内核: sing-box-extended-lite"
-    echo "     协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
-    echo "     Argo: 组件会安装，但不自动启动（cloudflared 额外占用约 35MB，可在菜单 5 手动启动）"
-    echo "     WARP: 不支持（需要完整版 gVisor）"
-    echo
-    printf '%b\n' "  ${C_CYAN}2. 完整模式${C_RESET}"
-    echo "     内核: sing-box-extended（含 gVisor）"
-    echo "     支持 WARP 分流，自动启动 Argo（建议 128MB 以上内存）"
-    echo
-    printf '请输入选择 [1/2]（回车默认 %s）: ' "$_DEFAULT"
-
-    while :; do
-        if ! IFS= read -r _KCHOICE; then
-            _KCHOICE="$_DEFAULT"
-        fi
-        _KCHOICE="$(printf '%s' "$_KCHOICE" | tr -d '[:space:]')"
-        [ -n "$_KCHOICE" ] || _KCHOICE="$_DEFAULT"
-        case "$_KCHOICE" in
-            1) KERNEL_FLAVOR="extended-lite"; break ;;
-            2) KERNEL_FLAVOR="extended"; break ;;
-            *) printf '无效选择，请输入 1 或 2: ' ;;
-        esac
-    done
-    echo
-    printf '%b\n' "  已选择: ${C_CYAN}$(kernel_display_name "$KERNEL_FLAVOR")${C_RESET}"
+    return 0
 }
 
 install_singbox() {
@@ -4616,8 +4640,7 @@ work_dir() {
 }
 
 rate_opt() {
-    # 项目默认目标是 64MB 小内存 Alpine NAT 机，不做机器探测（NAT 机内存
-    # 读数不准）。限速压住解压脏页的生成速率，避免触发 OOM
+    # 下载/解压限速，压住脏页生成速率，避免小内存机器触发 OOM
     echo "--limit-rate=2m"
 }
 
@@ -6326,7 +6349,7 @@ initial_setup() {
     clear 2>/dev/null || true
     ui_title "sing-box 一键部署"
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
-    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended / sing-box-extended-lite${C_RESET}（按模式选择；64MB 推荐裁剪版）"
+    printf '%b\n' "  内核: ${C_CYAN}sing-box-extended / sing-box-extended-lite${C_RESET}（按内存自动选择；低于128MB用裁剪版，128MB及以上用完整版）"
     printf '%b\n' "  协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
     printf '%b\n' "  Argo: ${C_CYAN}VMess-WS（Cloudflare Tunnel）${C_RESET}"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"

@@ -1,8 +1,8 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-附加功能：Argo 隧道（VMess-WS）与 WARP 分流。默认使用低内存裁剪内核，保留当前五协议；完整版内核可选。
+附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.22.25`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.26`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -27,7 +27,7 @@ sh -c "$(wget -qO- https://github.com/MilliePeterso/sb/raw/main/sb.sh)"
 sh -c "$(curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh)"
 ```
 
-> 首次运行会直接安装 sing-box（内核、依赖、五个核心协议并准备 Argo 隧道）。安装时选择运行模式：默认 `1` 为低内存模式（`sing-box-extended-lite`，适合 64MB 机器，Argo 不自动启动）；`2` 为完整模式（`sing-box-extended`，含 gVisor/WARP，自动启动 Argo）。已安装时重新运行该命令会自动刷新 `sb.sh`、`sb` 和 `sing-box-manager`，清理旧入口、旧临时文件和未被引用的旧证书残留后直接进入管理面板，不会改动已部署配置。
+> 首次运行会直接安装 sing-box（内核、依赖、五个核心协议并准备 Argo 隧道）。安装时按内存自动选择：低于 128MB 使用低内存模式（`sing-box-extended-lite`，Argo 不自动启动）；128MB 及以上使用完整模式（`sing-box-extended`，含 gVisor/WARP，自动启动 Argo）。已安装时重新运行该命令会自动刷新 `sb.sh`、`sb` 和 `sing-box-manager`，清理旧入口、旧临时文件和未被引用的旧证书残留后直接进入管理面板，不会改动已部署配置。
 >
 > `sb.sh` 是轻量入口：它会先下载完整脚本 `sb-core.sh` 到临时文件后执行，安装完成后完整脚本保存为 `/usr/local/bin/sb.sh`。使用 `sh -c "$(wget ...)"` 可兼容 Alpine 的 busybox ash 并保留终端交互输入；不要改成 `curl | sh`，否则安装过程中的提问会读取脚本内容而不是终端。
 
@@ -37,9 +37,9 @@ sh -c "$(curl -fsSL https://github.com/MilliePeterso/sb/raw/main/sb.sh)"
 sb
 ```
 
-脚本会创建 `sb` 命令；安装时默认下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，完整模式下载 [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VMess-WS）。
+脚本会创建 `sb` 命令；安装时按内存自动选择内核：低于 128MB 下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，128MB 及以上下载 [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VMess-WS）。
 
-自动化安装可用 `SB_KERNEL=lite` 或 `SB_KERNEL=full` 跳过内核选择；不带该变量时首次安装默认低内存模式。
+自动化安装可用 `SB_KERNEL=lite` 或 `SB_KERNEL=full` 强制指定内核模式；不设置时按内存自动识别。
 
 ## 管理面板
 
@@ -50,7 +50,8 @@ sb
 
 ## 低内存模式（64MB）
 
-- 首次安装时选 `1`（默认）使用 `sing-box-extended-lite`，当前五个核心协议全部保留；它不含 gVisor，因此 WARP 不可用。需要自动 Argo/WARP 的机器选 `2` 完整模式，或之后在菜单 `9` 切换。
+- 安装时内存低于 128MB 会自动使用 `sing-box-extended-lite`，当前五个核心协议全部保留；它不含 gVisor，因此 WARP 不可用。128MB 及以上自动使用 `sing-box-extended` 完整模式，也可在菜单 `9` 手动切换。
+- 内存识别会参考容器内存上限；128MB 机器因内核保留导致读取值略低时，仍按完整模式处理。
 - 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `5` 手动启动（64MB 机器不建议启动）。
 - 内存设置：`GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800、watchdog；低内存模式不后台联网探测，也不为检测 WARP 启动 `sing-box version`。
 - 菜单 `9` 可在 `sing-box-extended-lite` 与 `sing-box-extended` 之间更新/切换；切换到低内存模式时会停止 Argo 并关闭其开机自启（之后可在菜单 `5` 手动启动）；切回完整模式后可手动启动 Argo。存在 WARP 配置时会先确认并移除。
@@ -98,7 +99,7 @@ sb
 
 ## 内核要求
 
-当前五个协议依赖扩展内核的 XHTTP、VLESS Encryption、Snell v6 等能力，官方 `sing-box` 不支持。默认低内存模式使用 `sing-box-extended-lite` 1.14.0+（当前五协议均支持，但不含 WARP/gVisor）；WARP 需要完整版 `sing-box-extended` 1.14.0+。`sing-box version` 输出需包含 `extended`。
+当前五个协议依赖扩展内核的 XHTTP、VLESS Encryption、Snell v6 等能力，官方 `sing-box` 不支持。内存低于 128MB 使用 `sing-box-extended-lite` 1.14.0+（当前五协议均支持，但不含 WARP/gVisor）；128MB 及以上使用完整版 `sing-box-extended` 1.14.0+。`sing-box version` 输出需包含 `extended`。
 
 参考：[sing-box-extended](https://github.com/shtorm-7/sing-box-extended) · [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite) · [Xray VLESS Encryption](https://xtls.github.io/config/inbounds/vless.html) · [Mihomo VLESS](https://wiki.metacubex.one/config/proxies/vless/)。
 
@@ -120,8 +121,8 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 
 ## 说明
 
-- 默认低内存模式（64MB）：`sing-box-extended-lite`，保留五协议；Argo 不自动启动，WARP 需完整模式。
-- 完整模式：`sing-box-extended`，支持 WARP 和自动启动 Argo；菜单 `9` 更新/切换内核。
+- 安装时内存低于 128MB 自动使用低内存模式：`sing-box-extended-lite`，保留五协议；Argo 不自动启动，WARP 需完整模式。
+- 内存 128MB 及以上自动使用完整模式：`sing-box-extended`，支持 WARP 和自动启动 Argo；菜单 `9` 可手动切换内核。
 - 内存使用 `GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800 和 watchdog；64MB 机器不建议启动 Argo。
 - 服务端默认拒绝访问私网和保留地址；默认伪装域 `www.analog.com`，可在 `8. 证书管理` 修改。
 - Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
