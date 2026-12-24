@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.23"
+SCRIPT_VERSION="2026.12.22.24"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -751,7 +751,7 @@ select_kernel_flavor() {
     printf '%b\n' "  ${C_CYAN}1. 低内存模式（64MB 推荐）${C_RESET}"
     echo "     内核: sing-box-extended-lite"
     echo "     协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
-    echo "     Argo: 组件会安装，但不自动启动（cloudflared 额外占用约 35MB，可在菜单 4 手动启动）"
+    echo "     Argo: 组件会安装，但不自动启动（cloudflared 额外占用约 35MB，可在菜单 5 手动启动）"
     echo "     WARP: 不支持（需要完整版 gVisor）"
     echo
     printf '%b\n' "  ${C_CYAN}2. 完整模式${C_RESET}"
@@ -5618,7 +5618,7 @@ switch_kernel() {
         [ -n "$_WARP_BACKUP_DIR" ] && rm -rf "$_WARP_BACKUP_DIR"
         if [ "$_TARGET_FLAVOR" = "extended-lite" ]; then
             disable_argo_autostart
-            echo "低内存模式：Argo 已停止并关闭开机自启（需要时可在菜单 4 手动启动）。"
+            echo "低内存模式：Argo 已停止并关闭开机自启（需要时可在菜单 5 手动启动）。"
         fi
         return 0
     else
@@ -5787,9 +5787,9 @@ while :; do
     menu_line "$C_RED" 2 "卸载sing-box"
     printf '%b\n' "==============="
     menu_line "$C_GREEN" 3 "节点信息｜订阅"
-    menu_line "$C_GREEN" 4 "Argo隧道管理"
+    menu_line "$C_GREEN" 4 "V4/V6订阅切换"
     printf '%b\n' "==============="
-    menu_line "$C_GREEN" 5 "V4/V6订阅切换"
+    menu_line "$C_GREEN" 5 "Argo隧道管理"
     menu_line "$C_GREEN" 6 "回国流量屏蔽"
     menu_line "$C_GREEN" 7 "WARP分流管理"
     printf '%b\n' "==============="
@@ -5855,7 +5855,7 @@ while :; do
             pause
             ;;
 
-        4)
+        5)
             if [ -x "$ARGO_CTL" ]; then
                 sh "$ARGO_CTL" menu
             else
@@ -5952,7 +5952,7 @@ while :; do
             fi
             ;;
 
-        5)
+        4)
             client_address_menu
             pause
             ;;
@@ -6399,7 +6399,7 @@ initial_setup() {
     if install_argo_support; then
         echo "Argo 隧道组件已准备。"
         if kernel_lite_mode; then
-            echo "低内存模式：Argo 不自动启动（需约 35MB 额外内存，可在菜单 4 手动启动）。"
+            echo "低内存模式：Argo 不自动启动（需约 35MB 额外内存，可在菜单 5 手动启动）。"
         fi
     else
         echo "[!] Argo 隧道准备失败，可在更新脚本后重试。"
