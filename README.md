@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.22.26`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.27`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -39,7 +39,7 @@ sb
 
 脚本会创建 `sb` 命令；安装时按内存自动选择内核：低于 128MB 下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，128MB 及以上下载 [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VMess-WS）。
 
-自动化安装可用 `SB_KERNEL=lite` 或 `SB_KERNEL=full` 强制指定内核模式；不设置时按内存自动识别。
+自动化安装可用 `SB_KERNEL=lite` 或 `SB_KERNEL=full` 强制指定内核模式；不设置时按内存自动识别（NAT 内存读数异常时也可强制指定）。
 
 ## 管理面板
 
@@ -48,11 +48,11 @@ sb
 
 首次运行会自动安装全部五个核心协议，并确认证书来源、统一伪装域名 (SNI)、起始端口、Hysteria2 带宽和回国流量屏蔽；IPv4/IPv6 自动选择（默认 IPv4）。安装完成后还会准备 Argo 隧道组件；低内存模式不会自动启动它。
 
-## 低内存模式（64MB）
+## 低内存模式（低于 128MB）
 
 - 安装时内存低于 128MB 会自动使用 `sing-box-extended-lite`，当前五个核心协议全部保留；它不含 gVisor，因此 WARP 不可用。128MB 及以上自动使用 `sing-box-extended` 完整模式，也可在菜单 `9` 手动切换。
-- 内存识别会参考容器内存上限；128MB 机器因内核保留导致读取值略低时，仍按完整模式处理。
-- 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `5` 手动启动（64MB 机器不建议启动）。
+- 内存识别会参考容器 cgroup 与 OpenVZ 内存上限；128MB 机器因内核保留导致读取值略低时，仍按完整模式处理。
+- 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `5` 手动启动（低内存机器不建议启动）。
 - 内存设置：`GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800、watchdog；低内存模式不后台联网探测，也不为检测 WARP 启动 `sing-box version`。
 - 菜单 `9` 可在 `sing-box-extended-lite` 与 `sing-box-extended` 之间更新/切换；切换到低内存模式时会停止 Argo 并关闭其开机自启（之后可在菜单 `5` 手动启动）；切回完整模式后可手动启动 Argo。存在 WARP 配置时会先确认并移除。
 
@@ -123,7 +123,7 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 
 - 安装时内存低于 128MB 自动使用低内存模式：`sing-box-extended-lite`，保留五协议；Argo 不自动启动，WARP 需完整模式。
 - 内存 128MB 及以上自动使用完整模式：`sing-box-extended`，支持 WARP 和自动启动 Argo；菜单 `9` 可手动切换内核。
-- 内存使用 `GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800 和 watchdog；64MB 机器不建议启动 Argo。
+- 内存使用 `GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800 和 watchdog；低内存机器不建议启动 Argo。
 - 服务端默认拒绝访问私网和保留地址；默认伪装域 `www.analog.com`，可在 `8. 证书管理` 修改。
 - Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
 - `server.json` / `client.json` 仅是手动部署示例。

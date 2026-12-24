@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.26"
+SCRIPT_VERSION="2026.12.22.27"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -728,7 +728,43 @@ detect_memory_mode() {
 
     _DM_CG_LOW=0
     _DM_CG_SEEN=0
-    for _DM_FILE in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+    _DM_CG_FILES="/sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes"
+
+    # cgroup v2：当前 cgroup 及其父级都可能设置内存上限。
+    _DM_V2PATH=""
+    if [ -r /proc/self/cgroup ]; then
+        _DM_V2PATH="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null)"
+    fi
+    case "$_DM_V2PATH" in
+        /*)
+            _DM_P="$_DM_V2PATH"
+            while :; do
+                _DM_CG_FILES="$_DM_CG_FILES /sys/fs/cgroup${_DM_P%/}/memory.max"
+                [ "$_DM_P" = "/" ] && break
+                _DM_P="${_DM_P%/*}"
+                [ -n "$_DM_P" ] || _DM_P="/"
+            done
+            ;;
+    esac
+
+    # cgroup v1：memory 控制器下的当前 cgroup 及其父级。
+    _DM_V1PATH=""
+    if [ -r /proc/self/cgroup ]; then
+        _DM_V1PATH="$(awk -F: '$2 ~ /(^|,)memory(,|$)/ {print $3; exit}' /proc/self/cgroup 2>/dev/null)"
+    fi
+    case "$_DM_V1PATH" in
+        /*)
+            _DM_P="$_DM_V1PATH"
+            while :; do
+                _DM_CG_FILES="$_DM_CG_FILES /sys/fs/cgroup/memory${_DM_P%/}/memory.limit_in_bytes"
+                [ "$_DM_P" = "/" ] && break
+                _DM_P="${_DM_P%/*}"
+                [ -n "$_DM_P" ] || _DM_P="/"
+            done
+            ;;
+    esac
+
+    for _DM_FILE in $_DM_CG_FILES; do
         [ -r "$_DM_FILE" ] || continue
         _DM_VAL="$(tr -d ' \r\n' < "$_DM_FILE" 2>/dev/null)"
         case "$_DM_VAL" in
@@ -743,6 +779,42 @@ detect_memory_mode() {
     done
 
     if [ "$_DM_CG_LOW" = "1" ]; then
+        printf '%s\n' "extended-lite"
+        return 0
+    fi
+
+    # OpenVZ/UBC：vmguarpages 等内存资源以页为单位。
+    _DM_OVZ_LOW=0
+    _DM_PAGE_BYTES=4096
+    if command -v getconf >/dev/null 2>&1; then
+        _DM_PS="$(getconf PAGESIZE 2>/dev/null)"
+        case "$_DM_PS" in
+            ''|*[!0-9]*) ;;
+            *)
+                [ "$_DM_PS" -gt 0 ] && _DM_PAGE_BYTES="$_DM_PS"
+                ;;
+        esac
+    fi
+    _DM_OVZ_LIMIT=$((134217728 / _DM_PAGE_BYTES))
+    for _DM_BC in /proc/user_beancounters /proc/bc/*/resources; do
+        [ -r "$_DM_BC" ] || continue
+        if awk -v lim="$_DM_OVZ_LIMIT" '
+            {
+                for (i = 1; i <= NF; i++) {
+                    if ($i == "vmguarpages" || $i == "privvmpages" ||
+                        $i == "oomguarpages" || $i == "physpages") {
+                        b = $(i + 3) + 0;
+                        l = $(i + 4) + 0;
+                        if ((b > 0 && b < lim) || (l > 0 && l < lim)) low = 1;
+                    }
+                }
+            }
+            END { exit !low }
+        ' "$_DM_BC" 2>/dev/null; then
+            _DM_OVZ_LOW=1
+        fi
+    done
+    if [ "$_DM_OVZ_LOW" = "1" ]; then
         printf '%s\n' "extended-lite"
         return 0
     fi
@@ -2688,7 +2760,12 @@ done
 if [ -f "$BASE/inbounds/vmess-argo.json" ] &&
    [ -n "$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')" ] &&
    [ "$(jq -r '.type // empty' "$BASE/inbounds/vmess-argo.json" 2>/dev/null)" = "vmess" ]; then
-    printf '      - "%s-VMess-Argo"\n' "$COUNTRY" >> "$VIDEO_GROUP_TMP"
+    _VIDEO_ARGO_TAG="$(jq -r '.tag' "$BASE/inbounds/vmess-argo.json" 2>/dev/null)"
+    case "$_VIDEO_ARGO_TAG" in
+        vmess-argo) _VIDEO_ARGO_NAME="VMess-Argo" ;;
+        *) _VIDEO_ARGO_NAME="$_VIDEO_ARGO_TAG" ;;
+    esac
+    printf '      - "%s-%s"\n' "$COUNTRY" "$_VIDEO_ARGO_NAME" >> "$VIDEO_GROUP_TMP"
 fi
 
 if [ -s "$GROUP_TMP" ]; then
@@ -3266,7 +3343,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空；稍后可在管理面板 [5] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
+        echo "  地址格式无效，已留空；稍后可在管理面板 [4] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
         _PICK=""
     fi
 
