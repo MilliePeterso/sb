@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.32"
+SCRIPT_VERSION="2026.12.22.33"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -54,6 +54,7 @@ LINK_DIR="$BASE/links"
 CONFIG="$BASE/config.json"
 INFO="$BASE/server-info"
 COUNTRY="US"
+COUNTRY_FALLBACK=0
 SUB_DIR="$BASE/subscription"
 SUB_SCRIPT="$BASE/serve-subscription.sh"
 SUB_INFO="$BASE/subscription.info"
@@ -336,8 +337,7 @@ next_inbound_port() {
     _MAX=0
     for _F in "$INBOUND_DIR"/*.json; do
         [ -f "$_F" ] || continue
-        _TAG="$(jq -r '.tag // empty' "$_F" 2>/dev/null)"
-        [ "$_TAG" = "vmess-argo" ] && continue
+        [ "$_F" = "$ARGO_INBOUND_FILE" ] && continue
         _P="$(jq -r '.listen_port' "$_F" 2>/dev/null)"
         case "$_P" in
             ''|*[!0-9]*) continue ;;
@@ -1298,14 +1298,28 @@ set_cert_dir() {
     NEW_KEY="${FOUND#*|}"
 
     NEW_SNI="$(cert_sni_from_crt "$NEW_CRT")"
+    NEW_SNI="$(printf '%s' "$NEW_SNI" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
 
-    if [ -z "$NEW_SNI" ]; then
-        echo "[!] 无法从证书解析域名（证书无 CN/SAN）或未安装 openssl。"
+    if [ -z "$NEW_SNI" ] || ! cert_valid_name "$NEW_SNI"; then
+        if [ -n "$NEW_SNI" ]; then
+            echo "[!] 证书中的域名/SNI 不合法：$NEW_SNI"
+        else
+            echo "[!] 无法从证书解析域名（证书无 CN/SAN）或未安装 openssl。"
+        fi
+        if [ "${AUTO_INSTALL:-0}" = "1" ]; then
+            echo "自动安装无法确认外部证书的 SNI，已取消。"
+            return 1
+        fi
         printf "请输入统一伪装域名 (SNI) [默认: %s]: " "$CERT_DEFAULT_SNI"
-        read NEW_SNI
+        IFS= read -r NEW_SNI || return 1
+        NEW_SNI="$(printf '%s' "$NEW_SNI" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
     fi
 
     [ -n "$NEW_SNI" ] || NEW_SNI="$CERT_DEFAULT_SNI"
+    if ! cert_valid_name "$NEW_SNI"; then
+        echo "[!] SNI 不合法：$NEW_SNI"
+        return 1
+    fi
 
     CERT_CRT="$NEW_CRT"
     CERT_KEY="$NEW_KEY"
@@ -2065,11 +2079,29 @@ add_hysteria2() {
         echo "Hysteria2 带宽：不限制（自动）"
     else
         echo
-        printf "上行 Mbps（留空=不限制）："
-        read UP
+        while :; do
+            printf "上行 Mbps（留空=不限制）："
+            IFS= read -r UP || UP=""
+            UP="$(printf '%s' "$UP" | tr -d '[:space:]')"
+            case "$UP" in
+                ''|*[!0-9]*) ;;
+                *) break ;;
+            esac
+            [ -n "$UP" ] && echo "请输入数字 Mbps，或留空不限制。"
+            [ -z "$UP" ] && break
+        done
 
-        printf "下行 Mbps（留空=不限制）："
-        read DOWN
+        while :; do
+            printf "下行 Mbps（留空=不限制）："
+            IFS= read -r DOWN || DOWN=""
+            DOWN="$(printf '%s' "$DOWN" | tr -d '[:space:]')"
+            case "$DOWN" in
+                ''|*[!0-9]*) ;;
+                *) break ;;
+            esac
+            [ -n "$DOWN" ] && echo "请输入数字 Mbps，或留空不限制。"
+            [ -z "$DOWN" ] && break
+        done
     fi
 
     # 上下行都留空时不写带宽字段，让客户端使用 BBR 自动探测吞吐
@@ -2447,8 +2479,7 @@ FOUND=0
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
     FOUND=1
-    _MTAG="$(jq -r '.tag // empty' "$F" 2>/dev/null)"
-    [ "$_MTAG" = "vmess-argo" ] && continue
+    [ "$F" = "$BASE/inbounds/vmess-argo.json" ] && continue
     P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
     case "$P" in
         ''|*[!0-9]*) continue ;;
@@ -3169,7 +3200,11 @@ run_selection() {
         else
             printf "端口 [%s]：" "$DEFAULT_PORT"
         fi
-        read BASE_PORT
+        if ! IFS= read -r BASE_PORT; then
+            echo
+            echo "端口输入失败：端口步骤需要交互终端，安装已中止。" >&2
+            return 1
+        fi
         [ -n "$BASE_PORT" ] || BASE_PORT="$DEFAULT_PORT"
 
         valid_port "$BASE_PORT" || {
@@ -3198,8 +3233,7 @@ run_selection() {
         MIN_PORT="$BASE_PORT"
         for F in "$INBOUND_DIR"/*.json; do
             [ -f "$F" ] || continue
-            _MTAG="$(jq -r '.tag // empty' "$F" 2>/dev/null)"
-            [ "$_MTAG" = "vmess-argo" ] && continue
+            [ "$F" = "$ARGO_INBOUND_FILE" ] && continue
             P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
             case "$P" in
                 ''|*[!0-9]*) continue ;;
@@ -4247,7 +4281,10 @@ argo_menu() {
         printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
         printf '%b\n' "==============="
         printf '%b' "${C_PURPLE}请输入选择(0-6): ${C_RESET}"
-        IFS= read -r _CHOICE
+        if ! IFS= read -r _CHOICE; then
+            echo
+            return 0
+        fi
 
         case "$_CHOICE" in
             1)
@@ -4640,9 +4677,9 @@ detect_virtualization() {
 
     if [ -z "$_PVIRT" ] && [ -r /sys/class/dmi/id/product_name ]; then
         case "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" in
-            *KVM*|*QEMU*|*Virtual*) _PVIRT="kvm" ;;
-            *VMware*) _PVIRT="vmware" ;;
             *VirtualBox*) _PVIRT="oracle" ;;
+            *VMware*) _PVIRT="vmware" ;;
+            *KVM*|*QEMU*|*Virtual*) _PVIRT="kvm" ;;
         esac
     fi
 
@@ -5512,7 +5549,10 @@ warp_manage() {
         printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
         printf '%b\n' "==============="
         printf '%b' "${C_PURPLE}请输入选择(0-2): ${C_RESET}"
-        read _WMENU
+        if ! IFS= read -r _WMENU; then
+            echo
+            return 0
+        fi
 
         case "$_WMENU" in
             1)
@@ -5673,17 +5713,46 @@ update_kernel() {
         return 1
     }
 
+    _PREV_BIN=""
+    if [ -x "$BIN" ]; then
+        _PREV_BIN="$BASE/.kernel-previous.$$"
+        if ! cp -p "$BIN" "$_PREV_BIN"; then
+            echo "无法备份当前内核，已中止更新。"
+            rm -rf "$TMP"
+            return 1
+        fi
+    fi
+
     service_stop 2>/dev/null || true
 
-    mv "$SB" "$BIN"
+    if ! mv -f "$SB" "$BIN"; then
+        echo "内核替换失败。"
+        rm -rf "$TMP"
+        rm -f "$_PREV_BIN"
+        service_restart >/dev/null 2>&1 || true
+        return 1
+    fi
     chown 0:0 "$BIN" 2>/dev/null || true
     chmod 755 "$BIN"
 
     rm -rf "$TMP"
 
-    rebuild
+    if ! rebuild; then
+        if [ -n "$_PREV_BIN" ] && [ -f "$_PREV_BIN" ]; then
+            mv -f "$_PREV_BIN" "$BIN"
+            chown 0:0 "$BIN" 2>/dev/null || true
+            chmod 755 "$BIN"
+            service_restart >/dev/null 2>&1 || true
+            echo "配置校验失败，已恢复旧内核。"
+        else
+            echo "配置校验失败，且没有可恢复的旧内核。"
+        fi
+        rm -f "$_PREV_BIN"
+        return 1
+    fi
 
     service_restart
+    rm -f "$_PREV_BIN"
 
     rm -f "$BASE/update-hint" "$BASE/.last-update-check"
 
@@ -5932,7 +6001,10 @@ while :; do
     menu_line "$C_RED" 0 "退出脚本"
     printf '%b\n' "==========="
     printf '%b' "${C_PURPLE}请输入选择(0-10): ${C_RESET}"
-    read MENU
+    if ! IFS= read -r MENU; then
+        echo
+        exit 0
+    fi
     MENU="$(printf '%s' "$MENU" | tr -d '[:space:]')"
     [ -n "$MENU" ] || continue
 
@@ -6379,6 +6451,7 @@ EOF
 detect_country() {
 
     COUNTRY=""
+    COUNTRY_FALLBACK=0
 
     echo
     echo "=========================================="
@@ -6410,7 +6483,8 @@ detect_country() {
     if [ -z "$COUNTRY" ]; then
 
         COUNTRY="$(
-            curl -fsSL --max-time 5 https://api.country.is/ 2>/dev/null
+            curl -fsSL --max-time 5 https://api.country.is/ 2>/dev/null |
+            jq -r '.country // empty' 2>/dev/null
         )"
     fi
 
@@ -6419,7 +6493,7 @@ detect_country() {
     if [ -z "$COUNTRY" ]; then
 
         if [ "${AUTO_INSTALL:-0}" = "1" ]; then
-            echo "[!] 出口国家自动识别失败，自动安装使用默认值：US"
+            echo "[!] 出口国家自动识别失败，自动安装使用默认值：US；回国流量屏蔽将关闭"
         else
             echo "[!] 自动识别失败，请手动输入出口国家简称。"
             printf "出口国家简称 [US]: "
@@ -6431,7 +6505,10 @@ detect_country() {
         fi
     fi
 
-    [ -n "$COUNTRY" ] || COUNTRY="US"
+    if [ -z "$COUNTRY" ]; then
+        COUNTRY="US"
+        COUNTRY_FALLBACK=1
+    fi
 
     echo "出口国家：$COUNTRY"
 }
@@ -6503,7 +6580,7 @@ initial_setup() {
     fi
 
     if [ "${AUTO_INSTALL:-0}" = "1" ]; then
-        if [ "$COUNTRY" = "CN" ]; then
+        if [ "$COUNTRY" = "CN" ] || [ "${COUNTRY_FALLBACK:-0}" = "1" ]; then
             _BLOCK_CN_ON=0
         else
             _BLOCK_CN_ON=1
@@ -6716,7 +6793,6 @@ main() {
     # 旧安装脚本也必须替换，避免面板继续调用旧版 sb.sh
     _SB_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
     if [ "$_SB_SV" != "$SCRIPT_VERSION" ] && [ -x /usr/local/bin/sing-box-manager ]; then
-        rm -f /usr/local/bin/sb.sh
         (
             /usr/local/bin/sing-box-manager --refresh-script
         ) </dev/null >/dev/null 2>&1 &
