@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.38"
+SCRIPT_VERSION="2026.12.22.39"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -3515,6 +3515,9 @@ SRS="$RULE_DIR/geoip-cn.srs"
 ROUTE="$BASE/route.json"
 DNS_FILE="$BASE/dns.json"
 
+CN_RESTART_HINT="（重启服务后生效）"
+[ "${SB_BLOCK_CN_AUTO_RESTART:-0}" = "1" ] && CN_RESTART_HINT=""
+
 # 常见国内公共 DNS：配成这些时 DNS 查询本身仍会回国（不经过 route 规则）
 CN_DNS_RE='223\.5\.5\.5|223\.6\.6\.6|119\.29\.29\.29|114\.114\.114\.114|180\.76\.76\.76|1\.12\.12\.12|119\.28\.28\.28|117\.50\.10\.10'
 
@@ -3630,7 +3633,7 @@ block_cn_on() {
 
     block_cn_write_route || return 1
 
-    echo "已开启（重启服务后生效）。"
+    echo "已开启${CN_RESTART_HINT}。"
 
     return 0
 }
@@ -3654,11 +3657,11 @@ block_cn_menu() {
             ;;
         2)
             rm -f "$ROUTE"
-            echo "已关闭（重启服务后生效）。"
+            echo "已关闭${CN_RESTART_HINT}。"
             ;;
         3)
             block_cn_download || { echo "规则集下载失败。"; return 1; }
-            echo "规则集已更新（重启服务后生效）。"
+            echo "规则集已更新${CN_RESTART_HINT}。"
             ;;
         *)
             return 2
@@ -5356,6 +5359,8 @@ panel_location_fields() {
 
 panel_location() {
     _PN_FAMILY="$1"
+    _PN_BEST=""
+    _PN_BEST_FIELDS=0
 
     for _PN_URL in \
         "https://ipwho.is/" \
@@ -5366,20 +5371,32 @@ panel_location() {
             if (.success == false) or (.status == "fail") or (.error == true) then empty
             else
                 [(.country_name // .country // empty),
-                 (.region // .regionName // empty),
+                 (.region // .regionName // .region_name // empty),
                  (.city // empty)]
                 | map(select(. != null and . != ""))
                 | if length > 0 then join(", ") else empty end
             end
         ' 2>/dev/null)"
         _PN_LOC="$(panel_normalize_location "$_PN_LOC")"
-        [ -n "$_PN_LOC" ] && { printf '%s' "$_PN_LOC"; return 0; }
+        [ -n "$_PN_LOC" ] || continue
+        _PN_FIELDS="$(panel_location_fields "$_PN_LOC")"
+        if [ "$_PN_FIELDS" -gt "$_PN_BEST_FIELDS" ]; then
+            _PN_BEST="$_PN_LOC"
+            _PN_BEST_FIELDS="$_PN_FIELDS"
+        fi
+        [ "$_PN_FIELDS" -ge 3 ] && { printf '%s' "$_PN_BEST"; return 0; }
     done
 
     _PN_LOC="$(curl -"$_PN_FAMILY" -fsSL --max-time 5 https://ip.fm 2>/dev/null | sed -n 's/^Location: //p' | head -n 1)"
     _PN_LOC="$(panel_normalize_location "$_PN_LOC")"
-    [ -n "$_PN_LOC" ] && { printf '%s' "$_PN_LOC"; return 0; }
-    return 1
+    if [ -n "$_PN_LOC" ]; then
+        _PN_FIELDS="$(panel_location_fields "$_PN_LOC")"
+        [ "$_PN_FIELDS" -gt "$_PN_BEST_FIELDS" ] && _PN_BEST="$_PN_LOC"
+    fi
+
+    [ -n "$_PN_BEST" ] || return 1
+    printf '%s' "$_PN_BEST"
+    return 0
 }
 
 load_panel_netinfo() {
@@ -5424,8 +5441,13 @@ load_panel_netinfo() {
         fi
     fi
     if [ -z "$PANEL_LOCATION" ]; then
-        _PN_COUNTRY="$(sed -n 's/^COUNTRY=//p' "$BASE/server-info" 2>/dev/null | head -n 1 | tr -d ' \r\n')"
-        PANEL_LOCATION="$(panel_normalize_location "$_PN_COUNTRY")"
+        _PN_LOCATION="$(sed -n 's/^LOCATION=//p' "$BASE/server-info" 2>/dev/null | head -n 1 | tr -d '\r')"
+        if [ -n "$_PN_LOCATION" ]; then
+            PANEL_LOCATION="$(panel_normalize_location "$_PN_LOCATION")"
+        else
+            _PN_COUNTRY="$(sed -n 's/^COUNTRY=//p' "$BASE/server-info" 2>/dev/null | head -n 1 | tr -d ' \r\n')"
+            PANEL_LOCATION="$(panel_normalize_location "$_PN_COUNTRY")"
+        fi
     fi
     [ -n "$PANEL_LOCATION" ] || PANEL_LOCATION="未知"
 }
@@ -5441,6 +5463,16 @@ load_panel_netinfo_cache() {
         IFS= read -r PANEL_LOCATION || true
     } < "$BASE/.panel-netinfo"
     PANEL_LOCATION="$(panel_normalize_location "${PANEL_LOCATION:-}")"
+
+    _PN_LOCATION="$(sed -n 's/^LOCATION=//p' "$BASE/server-info" 2>/dev/null | head -n 1 | tr -d '\r')"
+    if [ -n "$_PN_LOCATION" ]; then
+        _PN_LOCATION="$(panel_normalize_location "$_PN_LOCATION")"
+        _PN_CACHE_FIELDS="$(panel_location_fields "${PANEL_LOCATION:-}")"
+        _PN_SERVER_FIELDS="$(panel_location_fields "$_PN_LOCATION")"
+        if [ "$_PN_SERVER_FIELDS" -gt "$_PN_CACHE_FIELDS" ]; then
+            PANEL_LOCATION="$_PN_LOCATION"
+        fi
+    fi
 }
 
 save_panel_netinfo_cache() {
@@ -6391,7 +6423,7 @@ while :; do
             ;;
 
         6)
-            sh "$BASE/block-cn.sh" menu
+            SB_BLOCK_CN_AUTO_RESTART=1 sh "$BASE/block-cn.sh" menu
             CN_RC=$?
 
             if [ "$CN_RC" = "0" ]; then
@@ -6770,9 +6802,35 @@ EOF
 # Auto detect exit country
 # ==========================================================
 
+country_location_from_json() {
+    jq -r '
+        if (.success == false) or (.status == "fail") or (.error == true) then empty
+        else
+            [(.country_name // .country // empty),
+             (.region // .regionName // .region_name // empty),
+             (.city // empty)]
+            | map(select(. != null and . != ""))
+            | if length > 0 then join(", ") else empty end
+        end
+    ' 2>/dev/null
+}
+
+country_probe() {
+    _CP_URL="$1"
+    _CP_FIELD="$2"
+    _CP_JSON="$(curl -fsSL --max-time 5 "$_CP_URL" 2>/dev/null || true)"
+    [ -n "$_CP_JSON" ] || return 1
+    _CP_COUNTRY="$(printf '%s' "$_CP_JSON" | jq -r "$_CP_FIELD // empty" 2>/dev/null)"
+    [ -n "$_CP_COUNTRY" ] || return 1
+    COUNTRY="$_CP_COUNTRY"
+    COUNTRY_LOCATION="$(printf '%s' "$_CP_JSON" | country_location_from_json | tr -d '\r\n')"
+    return 0
+}
+
 detect_country() {
 
     COUNTRY=""
+    COUNTRY_LOCATION=""
     COUNTRY_FALLBACK=0
 
     echo
@@ -6781,33 +6839,18 @@ detect_country() {
     echo "=========================================="
     echo
 
-    COUNTRY="$(
-        curl -fsSL --max-time 5 https://ipinfo.io/json 2>/dev/null |
-        jq -r '.country // empty' 2>/dev/null
-    )"
+    country_probe "https://ipinfo.io/json" '.country' || true
 
     if [ -z "$COUNTRY" ]; then
-
-        COUNTRY="$(
-            curl -fsSL --max-time 5 https://ipwho.is/ 2>/dev/null |
-            jq -r '.country_code // empty' 2>/dev/null
-        )"
+        country_probe "https://ipwho.is/" '.country_code' || true
     fi
 
     if [ -z "$COUNTRY" ]; then
-
-        COUNTRY="$(
-            curl -fsSL --max-time 5 https://ifconfig.co/json 2>/dev/null |
-            jq -r '.country_iso_code // empty' 2>/dev/null
-        )"
+        country_probe "https://ifconfig.co/json" '.country_iso_code' || true
     fi
 
     if [ -z "$COUNTRY" ]; then
-
-        COUNTRY="$(
-            curl -fsSL --max-time 5 https://api.country.is/ 2>/dev/null |
-            jq -r '.country // empty' 2>/dev/null
-        )"
+        country_probe "https://api.country.is/" '.country' || true
     fi
 
     COUNTRY="$(printf '%s' "$COUNTRY" | tr -cd 'A-Za-z' | tr 'a-z' 'A-Z')"
@@ -6889,6 +6932,9 @@ initial_setup() {
     detect_country
 
     printf 'COUNTRY=%s\n' "$COUNTRY" > "$INFO"
+    if [ -n "${COUNTRY_LOCATION:-}" ]; then
+        printf 'LOCATION=%s\n' "$COUNTRY_LOCATION" >> "$INFO"
+    fi
     echo "节点备注国家：$COUNTRY"
 
     init_client_address
@@ -6924,7 +6970,7 @@ initial_setup() {
     fi
 
     if [ "$_BLOCK_CN_ON" = "1" ]; then
-        if sh "$BASE/block-cn.sh" on; then
+        if SB_BLOCK_CN_AUTO_RESTART=1 sh "$BASE/block-cn.sh" on; then
             echo "回国流量屏蔽：已开启"
         else
             echo "回国流量屏蔽：未开启（规则集下载失败，可稍后在管理面板「回国流量屏蔽」重试）"
@@ -6974,10 +7020,9 @@ initial_setup() {
         "$ARGO_CTL" start >/dev/null 2>&1 || true
     fi
 
-    # 回国流量屏蔽写入 route.json 后需要重启服务才会加载；
-    # 安装结束前再重启一次，确保服务立即使用最终配置。
+    # start_service 已加载 rebuild_config 生成的最终配置（route.json 在重建前写入）；
+    # 这里只保留状态提示，避免安装末尾重复重启造成额外停机。
     if [ -f "$BASE/route.json" ]; then
-        start_service
         echo "服务已重启，回国流量屏蔽已生效。"
     fi
 
