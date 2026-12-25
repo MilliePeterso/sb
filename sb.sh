@@ -1,12 +1,12 @@
 #!/bin/sh
 
 # Lightweight entry for:
-#   SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.37')"
+#   SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.38')"
 # Linux limits a single argv string to about 128 KiB, so the full script lives in sb-core.sh.
 # Compatibility markers for older installed managers:
 # --install --auto-install --add-config --update-components --cert --set-cert-dir --refresh-script
 # Keep SCRIPT_VERSION in sync with sb-core.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.37"
+SCRIPT_VERSION="2026.12.22.38"
 
 _CORE_URL="${SB_CORE_URL:-https://github.com/MilliePeterso/sb/raw/main/sb-core.sh}"
 _TMP=""

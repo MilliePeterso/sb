@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.37"
+SCRIPT_VERSION="2026.12.22.38"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -5069,6 +5069,291 @@ client_detect_ipv6() {
     return 1
 }
 
+# ISO 3166-1 alpha-2 country code -> common English name (tzdata iso3166.tab)
+panel_country_name() {
+    case "$1" in
+        AD) printf '%s' "Andorra" ;;
+        AE) printf '%s' "United Arab Emirates" ;;
+        AF) printf '%s' "Afghanistan" ;;
+        AG) printf '%s' "Antigua & Barbuda" ;;
+        AI) printf '%s' "Anguilla" ;;
+        AL) printf '%s' "Albania" ;;
+        AM) printf '%s' "Armenia" ;;
+        AO) printf '%s' "Angola" ;;
+        AQ) printf '%s' "Antarctica" ;;
+        AR) printf '%s' "Argentina" ;;
+        AS) printf '%s' "Samoa (American)" ;;
+        AT) printf '%s' "Austria" ;;
+        AU) printf '%s' "Australia" ;;
+        AW) printf '%s' "Aruba" ;;
+        AX) printf '%s' "Åland Islands" ;;
+        AZ) printf '%s' "Azerbaijan" ;;
+        BA) printf '%s' "Bosnia & Herzegovina" ;;
+        BB) printf '%s' "Barbados" ;;
+        BD) printf '%s' "Bangladesh" ;;
+        BE) printf '%s' "Belgium" ;;
+        BF) printf '%s' "Burkina Faso" ;;
+        BG) printf '%s' "Bulgaria" ;;
+        BH) printf '%s' "Bahrain" ;;
+        BI) printf '%s' "Burundi" ;;
+        BJ) printf '%s' "Benin" ;;
+        BL) printf '%s' "St Barthelemy" ;;
+        BM) printf '%s' "Bermuda" ;;
+        BN) printf '%s' "Brunei" ;;
+        BO) printf '%s' "Bolivia" ;;
+        BQ) printf '%s' "Caribbean NL" ;;
+        BR) printf '%s' "Brazil" ;;
+        BS) printf '%s' "Bahamas" ;;
+        BT) printf '%s' "Bhutan" ;;
+        BV) printf '%s' "Bouvet Island" ;;
+        BW) printf '%s' "Botswana" ;;
+        BY) printf '%s' "Belarus" ;;
+        BZ) printf '%s' "Belize" ;;
+        CA) printf '%s' "Canada" ;;
+        CC) printf '%s' "Cocos (Keeling) Islands" ;;
+        CD) printf '%s' "Democratic Republic of the Congo" ;;
+        CF) printf '%s' "Central African Rep." ;;
+        CG) printf '%s' "Republic of the Congo" ;;
+        CH) printf '%s' "Switzerland" ;;
+        CI) printf '%s' "Côte d'Ivoire" ;;
+        CK) printf '%s' "Cook Islands" ;;
+        CL) printf '%s' "Chile" ;;
+        CM) printf '%s' "Cameroon" ;;
+        CN) printf '%s' "China" ;;
+        CO) printf '%s' "Colombia" ;;
+        CR) printf '%s' "Costa Rica" ;;
+        CU) printf '%s' "Cuba" ;;
+        CV) printf '%s' "Cape Verde" ;;
+        CW) printf '%s' "Curaçao" ;;
+        CX) printf '%s' "Christmas Island" ;;
+        CY) printf '%s' "Cyprus" ;;
+        CZ) printf '%s' "Czech Republic" ;;
+        DE) printf '%s' "Germany" ;;
+        DJ) printf '%s' "Djibouti" ;;
+        DK) printf '%s' "Denmark" ;;
+        DM) printf '%s' "Dominica" ;;
+        DO) printf '%s' "Dominican Republic" ;;
+        DZ) printf '%s' "Algeria" ;;
+        EC) printf '%s' "Ecuador" ;;
+        EE) printf '%s' "Estonia" ;;
+        EG) printf '%s' "Egypt" ;;
+        EH) printf '%s' "Western Sahara" ;;
+        ER) printf '%s' "Eritrea" ;;
+        ES) printf '%s' "Spain" ;;
+        ET) printf '%s' "Ethiopia" ;;
+        FI) printf '%s' "Finland" ;;
+        FJ) printf '%s' "Fiji" ;;
+        FK) printf '%s' "Falkland Islands" ;;
+        FM) printf '%s' "Micronesia" ;;
+        FO) printf '%s' "Faroe Islands" ;;
+        FR) printf '%s' "France" ;;
+        GA) printf '%s' "Gabon" ;;
+        GB) printf '%s' "United Kingdom" ;;
+        GD) printf '%s' "Grenada" ;;
+        GE) printf '%s' "Georgia" ;;
+        GF) printf '%s' "French Guiana" ;;
+        GG) printf '%s' "Guernsey" ;;
+        GH) printf '%s' "Ghana" ;;
+        GI) printf '%s' "Gibraltar" ;;
+        GL) printf '%s' "Greenland" ;;
+        GM) printf '%s' "Gambia" ;;
+        GN) printf '%s' "Guinea" ;;
+        GP) printf '%s' "Guadeloupe" ;;
+        GQ) printf '%s' "Equatorial Guinea" ;;
+        GR) printf '%s' "Greece" ;;
+        GS) printf '%s' "South Georgia & the South Sandwich Islands" ;;
+        GT) printf '%s' "Guatemala" ;;
+        GU) printf '%s' "Guam" ;;
+        GW) printf '%s' "Guinea-Bissau" ;;
+        GY) printf '%s' "Guyana" ;;
+        HK) printf '%s' "Hong Kong" ;;
+        HM) printf '%s' "Heard Island & McDonald Islands" ;;
+        HN) printf '%s' "Honduras" ;;
+        HR) printf '%s' "Croatia" ;;
+        HT) printf '%s' "Haiti" ;;
+        HU) printf '%s' "Hungary" ;;
+        ID) printf '%s' "Indonesia" ;;
+        IE) printf '%s' "Ireland" ;;
+        IL) printf '%s' "Israel" ;;
+        IM) printf '%s' "Isle of Man" ;;
+        IN) printf '%s' "India" ;;
+        IO) printf '%s' "British Indian Ocean Territory" ;;
+        IQ) printf '%s' "Iraq" ;;
+        IR) printf '%s' "Iran" ;;
+        IS) printf '%s' "Iceland" ;;
+        IT) printf '%s' "Italy" ;;
+        JE) printf '%s' "Jersey" ;;
+        JM) printf '%s' "Jamaica" ;;
+        JO) printf '%s' "Jordan" ;;
+        JP) printf '%s' "Japan" ;;
+        KE) printf '%s' "Kenya" ;;
+        KG) printf '%s' "Kyrgyzstan" ;;
+        KH) printf '%s' "Cambodia" ;;
+        KI) printf '%s' "Kiribati" ;;
+        KM) printf '%s' "Comoros" ;;
+        KN) printf '%s' "St Kitts & Nevis" ;;
+        KP) printf '%s' "North Korea" ;;
+        KR) printf '%s' "South Korea" ;;
+        KW) printf '%s' "Kuwait" ;;
+        KY) printf '%s' "Cayman Islands" ;;
+        KZ) printf '%s' "Kazakhstan" ;;
+        LA) printf '%s' "Laos" ;;
+        LB) printf '%s' "Lebanon" ;;
+        LC) printf '%s' "St Lucia" ;;
+        LI) printf '%s' "Liechtenstein" ;;
+        LK) printf '%s' "Sri Lanka" ;;
+        LR) printf '%s' "Liberia" ;;
+        LS) printf '%s' "Lesotho" ;;
+        LT) printf '%s' "Lithuania" ;;
+        LU) printf '%s' "Luxembourg" ;;
+        LV) printf '%s' "Latvia" ;;
+        LY) printf '%s' "Libya" ;;
+        MA) printf '%s' "Morocco" ;;
+        MC) printf '%s' "Monaco" ;;
+        MD) printf '%s' "Moldova" ;;
+        ME) printf '%s' "Montenegro" ;;
+        MF) printf '%s' "St Martin (French)" ;;
+        MG) printf '%s' "Madagascar" ;;
+        MH) printf '%s' "Marshall Islands" ;;
+        MK) printf '%s' "North Macedonia" ;;
+        ML) printf '%s' "Mali" ;;
+        MM) printf '%s' "Myanmar (Burma)" ;;
+        MN) printf '%s' "Mongolia" ;;
+        MO) printf '%s' "Macau" ;;
+        MP) printf '%s' "Northern Mariana Islands" ;;
+        MQ) printf '%s' "Martinique" ;;
+        MR) printf '%s' "Mauritania" ;;
+        MS) printf '%s' "Montserrat" ;;
+        MT) printf '%s' "Malta" ;;
+        MU) printf '%s' "Mauritius" ;;
+        MV) printf '%s' "Maldives" ;;
+        MW) printf '%s' "Malawi" ;;
+        MX) printf '%s' "Mexico" ;;
+        MY) printf '%s' "Malaysia" ;;
+        MZ) printf '%s' "Mozambique" ;;
+        NA) printf '%s' "Namibia" ;;
+        NC) printf '%s' "New Caledonia" ;;
+        NE) printf '%s' "Niger" ;;
+        NF) printf '%s' "Norfolk Island" ;;
+        NG) printf '%s' "Nigeria" ;;
+        NI) printf '%s' "Nicaragua" ;;
+        NL) printf '%s' "Netherlands" ;;
+        NO) printf '%s' "Norway" ;;
+        NP) printf '%s' "Nepal" ;;
+        NR) printf '%s' "Nauru" ;;
+        NU) printf '%s' "Niue" ;;
+        NZ) printf '%s' "New Zealand" ;;
+        OM) printf '%s' "Oman" ;;
+        PA) printf '%s' "Panama" ;;
+        PE) printf '%s' "Peru" ;;
+        PF) printf '%s' "French Polynesia" ;;
+        PG) printf '%s' "Papua New Guinea" ;;
+        PH) printf '%s' "Philippines" ;;
+        PK) printf '%s' "Pakistan" ;;
+        PL) printf '%s' "Poland" ;;
+        PM) printf '%s' "St Pierre & Miquelon" ;;
+        PN) printf '%s' "Pitcairn" ;;
+        PR) printf '%s' "Puerto Rico" ;;
+        PS) printf '%s' "Palestine" ;;
+        PT) printf '%s' "Portugal" ;;
+        PW) printf '%s' "Palau" ;;
+        PY) printf '%s' "Paraguay" ;;
+        QA) printf '%s' "Qatar" ;;
+        RE) printf '%s' "Réunion" ;;
+        RO) printf '%s' "Romania" ;;
+        RS) printf '%s' "Serbia" ;;
+        RU) printf '%s' "Russia" ;;
+        RW) printf '%s' "Rwanda" ;;
+        SA) printf '%s' "Saudi Arabia" ;;
+        SB) printf '%s' "Solomon Islands" ;;
+        SC) printf '%s' "Seychelles" ;;
+        SD) printf '%s' "Sudan" ;;
+        SE) printf '%s' "Sweden" ;;
+        SG) printf '%s' "Singapore" ;;
+        SH) printf '%s' "St Helena" ;;
+        SI) printf '%s' "Slovenia" ;;
+        SJ) printf '%s' "Svalbard & Jan Mayen" ;;
+        SK) printf '%s' "Slovakia" ;;
+        SL) printf '%s' "Sierra Leone" ;;
+        SM) printf '%s' "San Marino" ;;
+        SN) printf '%s' "Senegal" ;;
+        SO) printf '%s' "Somalia" ;;
+        SR) printf '%s' "Suriname" ;;
+        SS) printf '%s' "South Sudan" ;;
+        ST) printf '%s' "Sao Tome & Principe" ;;
+        SV) printf '%s' "El Salvador" ;;
+        SX) printf '%s' "St Maarten (Dutch)" ;;
+        SY) printf '%s' "Syria" ;;
+        SZ) printf '%s' "Eswatini" ;;
+        TC) printf '%s' "Turks & Caicos Is" ;;
+        TD) printf '%s' "Chad" ;;
+        TF) printf '%s' "French S. Terr." ;;
+        TG) printf '%s' "Togo" ;;
+        TH) printf '%s' "Thailand" ;;
+        TJ) printf '%s' "Tajikistan" ;;
+        TK) printf '%s' "Tokelau" ;;
+        TL) printf '%s' "East Timor" ;;
+        TM) printf '%s' "Turkmenistan" ;;
+        TN) printf '%s' "Tunisia" ;;
+        TO) printf '%s' "Tonga" ;;
+        TR) printf '%s' "Turkey" ;;
+        TT) printf '%s' "Trinidad & Tobago" ;;
+        TV) printf '%s' "Tuvalu" ;;
+        TW) printf '%s' "Taiwan" ;;
+        TZ) printf '%s' "Tanzania" ;;
+        UA) printf '%s' "Ukraine" ;;
+        UG) printf '%s' "Uganda" ;;
+        UM) printf '%s' "US minor outlying islands" ;;
+        US) printf '%s' "United States" ;;
+        UY) printf '%s' "Uruguay" ;;
+        UZ) printf '%s' "Uzbekistan" ;;
+        VA) printf '%s' "Vatican City" ;;
+        VC) printf '%s' "St Vincent" ;;
+        VE) printf '%s' "Venezuela" ;;
+        VG) printf '%s' "Virgin Islands (UK)" ;;
+        VI) printf '%s' "Virgin Islands (US)" ;;
+        VN) printf '%s' "Vietnam" ;;
+        VU) printf '%s' "Vanuatu" ;;
+        WF) printf '%s' "Wallis & Futuna" ;;
+        WS) printf '%s' "Samoa (western)" ;;
+        YE) printf '%s' "Yemen" ;;
+        YT) printf '%s' "Mayotte" ;;
+        ZA) printf '%s' "South Africa" ;;
+        ZM) printf '%s' "Zambia" ;;
+        ZW) printf '%s' "Zimbabwe" ;;
+        UK) printf '%s' "United Kingdom" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+panel_normalize_location() {
+    _PNL_LOC="$1"
+    _PNL_COUNTRY="${_PNL_LOC%%,*}"
+    case "$_PNL_COUNTRY" in
+        [A-Z][A-Z])
+            _PNL_FULL="$(panel_country_name "$_PNL_COUNTRY")"
+            printf '%s%s' "$_PNL_FULL" "${_PNL_LOC#"$_PNL_COUNTRY"}"
+            ;;
+        *) printf '%s' "$_PNL_LOC" ;;
+    esac
+}
+
+panel_location_fields() {
+    _PLF_LOC="$1"
+    case "$_PLF_LOC" in
+        ''|未知) printf '0'; return 0 ;;
+    esac
+    _PLF_N=1
+    _PLF_REST="$_PLF_LOC"
+    while :; do
+        case "$_PLF_REST" in
+            *,*) _PLF_N=$((_PLF_N + 1)); _PLF_REST="${_PLF_REST#*,}" ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$_PLF_N"
+}
+
 panel_location() {
     _PN_FAMILY="$1"
 
@@ -5087,10 +5372,12 @@ panel_location() {
                 | if length > 0 then join(", ") else empty end
             end
         ' 2>/dev/null)"
+        _PN_LOC="$(panel_normalize_location "$_PN_LOC")"
         [ -n "$_PN_LOC" ] && { printf '%s' "$_PN_LOC"; return 0; }
     done
 
     _PN_LOC="$(curl -"$_PN_FAMILY" -fsSL --max-time 5 https://ip.fm 2>/dev/null | sed -n 's/^Location: //p' | head -n 1)"
+    _PN_LOC="$(panel_normalize_location "$_PN_LOC")"
     [ -n "$_PN_LOC" ] && { printf '%s' "$_PN_LOC"; return 0; }
     return 1
 }
@@ -5137,7 +5424,8 @@ load_panel_netinfo() {
         fi
     fi
     if [ -z "$PANEL_LOCATION" ]; then
-        PANEL_LOCATION="$(sed -n 's/^COUNTRY=//p' "$BASE/server-info" 2>/dev/null | head -n 1 | tr -d ' \r\n')"
+        _PN_COUNTRY="$(sed -n 's/^COUNTRY=//p' "$BASE/server-info" 2>/dev/null | head -n 1 | tr -d ' \r\n')"
+        PANEL_LOCATION="$(panel_normalize_location "$_PN_COUNTRY")"
     fi
     [ -n "$PANEL_LOCATION" ] || PANEL_LOCATION="未知"
 }
@@ -5152,15 +5440,45 @@ load_panel_netinfo_cache() {
         IFS= read -r PANEL_IPV6 || true
         IFS= read -r PANEL_LOCATION || true
     } < "$BASE/.panel-netinfo"
+    PANEL_LOCATION="$(panel_normalize_location "${PANEL_LOCATION:-}")"
 }
 
 save_panel_netinfo_cache() {
+    _PNC_OLD_V4=""
+    _PNC_OLD_V6=""
+    _PNC_OLD_LOC=""
+    if [ -s "$BASE/.panel-netinfo" ]; then
+        {
+            IFS= read -r _PNC_OLD_V4 || true
+            IFS= read -r _PNC_OLD_V6 || true
+            IFS= read -r _PNC_OLD_LOC || true
+        } < "$BASE/.panel-netinfo"
+    fi
+
+    _PNC_V4="${PANEL_IPV4:-}"
+    _PNC_V6="${PANEL_IPV6:-}"
+    [ -n "$_PNC_V4" ] || _PNC_V4="$_PNC_OLD_V4"
+    [ -n "$_PNC_V6" ] || _PNC_V6="$_PNC_OLD_V6"
+
+    _PNC_LOC="$(panel_normalize_location "${PANEL_LOCATION:-}")"
+    _PNC_OLD_LOC="$(panel_normalize_location "$_PNC_OLD_LOC")"
+    case "$_PNC_LOC" in
+        ''|未知) _PNC_LOC="$_PNC_OLD_LOC" ;;
+    esac
+    if [ -n "$_PNC_OLD_LOC" ] && [ "$_PNC_OLD_LOC" != "未知" ]; then
+        _PNC_NEW_FIELDS="$(panel_location_fields "$_PNC_LOC")"
+        _PNC_OLD_FIELDS="$(panel_location_fields "$_PNC_OLD_LOC")"
+        if [ "$_PNC_NEW_FIELDS" -lt "$_PNC_OLD_FIELDS" ]; then
+            _PNC_LOC="$_PNC_OLD_LOC"
+        fi
+    fi
+
     _PNC_TMP="$(mktemp "$BASE/.panel-netinfo.XXXXXX" 2>/dev/null || true)"
     [ -n "$_PNC_TMP" ] || _PNC_TMP="$BASE/.panel-netinfo.$$"
     {
-        printf '%s\n' "${PANEL_IPV4:-}"
-        printf '%s\n' "${PANEL_IPV6:-}"
-        printf '%s\n' "${PANEL_LOCATION:-}"
+        printf '%s\n' "$_PNC_V4"
+        printf '%s\n' "$_PNC_V6"
+        printf '%s\n' "$_PNC_LOC"
     } > "$_PNC_TMP" 2>/dev/null &&
         mv -f "$_PNC_TMP" "$BASE/.panel-netinfo" 2>/dev/null ||
         rm -f "$_PNC_TMP" 2>/dev/null || true

@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.22.37`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.38`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -18,13 +18,13 @@
 在 Alpine / Debian / Ubuntu 上以 root 运行（使用系统自带 `sh` 与 `wget`，不需要 bash）：
 
 ```bash
-SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.37')"
+SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.38')"
 ```
 
 如果系统只有 curl：
 
 ```bash
-SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.37')"
+SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.38')"
 ```
 
 > 上述命令始终按自动安装流程运行：`SB_AUTO_INSTALL=1` 会强制自动安装/补齐，按内存自动选择内核，采用自签证书、默认 SNI、Hysteria2 不限速；只有需要新增协议时手动输入端口，其余保持默认。首次安装或已有安装都会走该流程；已有 `/etc/sing-box/config.json` 时会先备份到 `/etc/sing-box.backup.<时间>.<pid>`，已有协议文件会跳过而不是删除。需要逐项选择时，去掉 `SB_AUTO_INSTALL=1` 并改用 `SB_INTERACTIVE=1` 重跑。管理面板请使用 `sb`，不要再次粘贴安装命令。安装完成或组件更新后会自动重启服务，使回国流量屏蔽等配置立即生效。
@@ -45,6 +45,8 @@ sb
 
 上述带 `SB_AUTO_INSTALL=1` 的安装命令始终按自动流程安装/补齐；管理面板使用 `sb` 进入。顶部显示系统与虚拟化、内核/模式、本地 IPv4/IPv6、服务器地区、回国流量屏蔽、节点数、Argo 状态和 WARP 分流状态；完整模式下本地 IP 与服务器地区在后台刷新，低内存模式使用本地/缓存信息避免额外网络进程。菜单：
 `1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. V4/V6订阅切换`、`5. Argo隧道管理`、`6. 回国流量屏蔽`、`7. WARP分流管理`、`8. 证书管理`、`9. 更新/切换内核`、`10. 更新脚本`。
+
+服务器地区优先保留最近一次完整的国家/地区/城市结果；网络探测失败时不会用国家代码覆盖，而会显示完整英文国名。
 
 自动安装会安装全部五个核心协议：自签证书、默认 SNI、Hysteria2 不限速、需要新增协议时端口手动填写；确认非 CN 出口时开启回国流量屏蔽（检测失败默认关闭）。需要逐项确认时，去掉 `SB_AUTO_INSTALL=1` 并使用 `SB_INTERACTIVE=1`。IPv4/IPv6 自动选择（默认 IPv4）。安装完成后还会准备 Argo 隧道组件；低内存模式不会自动启动它。
 
