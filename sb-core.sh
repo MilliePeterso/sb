@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.34"
+SCRIPT_VERSION="2026.12.22.36"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -727,6 +727,10 @@ detect_memory_mode() {
     case "$_DM_MEM_KB" in
         ''|*[!0-9]*) _DM_MEM_KB="" ;;
     esac
+    # cgroup/OpenVZ 是实际硬限制：128MB（十进制）及以上使用完整版。
+    # MemTotal 不含内核/固件保留，仍用 112MiB 作为名义 128MB 的下界。
+    _DM_HARD_LOW_BYTES=$((128 * 1000 * 1000))
+    _DM_MEM_LOW_KB=$((112 * 1024))
 
     _DM_CG_LOW=0
     _DM_CG_SEEN=0
@@ -775,7 +779,7 @@ detect_memory_mode() {
         _DM_CG_SEEN=1
         if [ "${#_DM_VAL}" -le 8 ]; then
             _DM_CG_LOW=1
-        elif [ "${#_DM_VAL}" -eq 9 ] && [ "$_DM_VAL" -lt 134217728 ]; then
+        elif [ "${#_DM_VAL}" -eq 9 ] && [ "$_DM_VAL" -lt "$_DM_HARD_LOW_BYTES" ]; then
             _DM_CG_LOW=1
         fi
     done
@@ -797,7 +801,7 @@ detect_memory_mode() {
                 ;;
         esac
     fi
-    _DM_OVZ_LIMIT=$((134217728 / _DM_PAGE_BYTES))
+    _DM_OVZ_LIMIT=$((_DM_HARD_LOW_BYTES / _DM_PAGE_BYTES))
     for _DM_BC in /proc/user_beancounters /proc/bc/*/resources; do
         [ -r "$_DM_BC" ] || continue
         if awk -v lim="$_DM_OVZ_LIMIT" '
@@ -822,10 +826,9 @@ detect_memory_mode() {
     fi
 
     if [ -n "$_DM_MEM_KB" ]; then
-        # 128MB 机器扣除内核/固件保留后，MemTotal 常明显低于 128MiB；
-        # 用 112MiB 作为名义 128MB 的下界，避免把 128MB 机器误判为低内存。
+        # MemTotal 已扣除内核/固件保留，用 112MiB 作为名义 128MB 的下界。
         if [ "${#_DM_MEM_KB}" -le 5 ] ||
-           { [ "${#_DM_MEM_KB}" -eq 6 ] && [ "$_DM_MEM_KB" -lt 114688 ]; }; then
+           { [ "${#_DM_MEM_KB}" -eq 6 ] && [ "$_DM_MEM_KB" -lt "$_DM_MEM_LOW_KB" ]; }; then
             printf '%s\n' "extended-lite"
         else
             printf '%s\n' "extended"

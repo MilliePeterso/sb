@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.22.34`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.36`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -18,13 +18,13 @@
 在 Alpine / Debian / Ubuntu 上以 root 运行（使用系统自带 `sh` 与 `wget`，不需要 bash）：
 
 ```bash
-SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.34')"
+SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.36')"
 ```
 
 如果系统只有 curl：
 
 ```bash
-SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.34')"
+SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.36')"
 ```
 
 > 上述命令始终按自动安装流程运行：`SB_AUTO_INSTALL=1` 会强制自动安装/补齐，按内存自动选择内核，采用自签证书、默认 SNI、Hysteria2 不限速；只有需要新增协议时手动输入端口，其余保持默认。首次安装或已有安装都会走该流程；已有 `/etc/sing-box/config.json` 时会先备份到 `/etc/sing-box.backup.<时间>.<pid>`，已有协议文件会跳过而不是删除。需要逐项选择时，去掉 `SB_AUTO_INSTALL=1` 并改用 `SB_INTERACTIVE=1` 重跑。管理面板请使用 `sb`，不要再次粘贴安装命令。
@@ -51,7 +51,7 @@ sb
 ## 低内存模式（低于 128MB）
 
 - 安装时内存低于 128MB 会自动使用 `sing-box-extended-lite`，当前五个核心协议全部保留；它不含 gVisor，因此 WARP 不可用。128MB 及以上自动使用 `sing-box-extended` 完整模式，也可在菜单 `9` 手动切换。
-- 内存识别会参考容器 cgroup 与 OpenVZ 内存上限；128MB 机器因内核保留导致读取值略低时，仍按完整模式处理。
+- 内存识别会参考容器 cgroup 与 OpenVZ 内存上限；cgroup/OpenVZ 以 128MB 为界，等于或大于使用完整版；MemTotal 不含内核/固件保留，仍以 112MiB 作为名义 128MB 的下界。
 - 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `5` 手动启动（低内存机器不建议启动）。
 - 内存设置：`GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800、watchdog；低内存模式不后台联网探测，也不为检测 WARP 启动 `sing-box version`。
 - 菜单 `9` 可在 `sing-box-extended-lite` 与 `sing-box-extended` 之间更新/切换；切换到低内存模式时会停止 Argo 并关闭其开机自启（之后可在菜单 `5` 手动启动）；切回完整模式后可手动启动 Argo。存在 WARP 配置时会先确认并移除。
