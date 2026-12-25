@@ -18,13 +18,13 @@
 在 Alpine / Debian / Ubuntu 上以 root 运行（使用系统自带 `sh` 与 `wget`，不需要 bash）：
 
 ```bash
-SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.39')"
+SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh')"
 ```
 
 如果系统只有 curl：
 
 ```bash
-SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/main/sb.sh?v=2026.12.22.39')"
+SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/main/sb.sh')"
 ```
 
 > 上述命令始终按自动安装流程运行：`SB_AUTO_INSTALL=1` 会强制自动安装/补齐，按内存自动选择内核，采用自签证书、默认 SNI、Hysteria2 不限速；只有需要新增协议时手动输入端口，其余保持默认。首次安装或已有安装都会走该流程；已有 `/etc/sing-box/config.json` 时会先备份到 `/etc/sing-box.backup.<时间>.<pid>`，已有协议文件会跳过而不是删除。需要逐项选择时，去掉 `SB_AUTO_INSTALL=1` 并改用 `SB_INTERACTIVE=1` 重跑。管理面板请使用 `sb`，不要再次粘贴安装命令。安装完成或组件更新后会自动重启服务，使回国流量屏蔽等配置立即生效。
