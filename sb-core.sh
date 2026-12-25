@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.36"
+SCRIPT_VERSION="2026.12.22.37"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -6656,6 +6656,13 @@ initial_setup() {
         "$ARGO_CTL" start >/dev/null 2>&1 || true
     fi
 
+    # 回国流量屏蔽写入 route.json 后需要重启服务才会加载；
+    # 安装结束前再重启一次，确保服务立即使用最终配置。
+    if [ -f "$BASE/route.json" ]; then
+        start_service
+        echo "服务已重启，回国流量屏蔽已生效。"
+    fi
+
     ui_title "安装完成"
 
     echo
@@ -6730,6 +6737,12 @@ main() {
         fi
         apply_protocol_defaults
         ensure_default_dns
+
+        # 先更新规则集，再重建配置并启动服务，避免重启后才更新导致仍需二次重启
+        if [ -f "$BASE/route.json" ] && sh "$BASE/block-cn.sh" update >/dev/null 2>&1; then
+            echo "回国流量屏蔽规则集已更新。"
+        fi
+
         if ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
             rebuild_config && start_service
         fi
@@ -6739,10 +6752,6 @@ main() {
         fi
         printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version"
         rm -f "$BASE/update-hint" "$BASE/.last-update-check"
-
-        if [ -f "$BASE/route.json" ] && sh "$BASE/block-cn.sh" update >/dev/null 2>&1; then
-            echo "回国流量屏蔽规则集已更新（重启服务后生效）。"
-        fi
 
         echo "组件已更新。"
         exit 0
