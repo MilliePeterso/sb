@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.51"
+SCRIPT_VERSION="2026.12.27.52"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -4135,9 +4135,10 @@ EOF
                 gen_skip "Hysteria2 带宽为 0"
                 continue
             fi
-            if [ -z "$HY_UP" ] || [ -z "$HY_DOWN" ]; then
-                gen_warn_default "Hysteria2 带宽 up/down" "不限速（不写 up/down）"
-            fi
+            # 两项都留空是正常的“不限速”默认，不告警；只有只填了单向时才提示。
+            case "${HY_UP:+up}${HY_DOWN:+down}" in
+                up|down) gen_warn_default "Hysteria2 带宽 up/down" "不限速（不写 up/down）" ;;
+            esac
             append_link
 
             cat >> "$YAML_TMP" <<EOF
@@ -10145,8 +10146,11 @@ SNELLEOF
             if [ "$HY_UP" = "0" ] || [ "$HY_DOWN" = "0" ]; then
                 gen_skip "Hysteria2 带宽为 0"
                 _HY_SKIP=1
-            elif [ -z "$HY_UP" ] || [ -z "$HY_DOWN" ]; then
-                gen_warn_default "Hysteria2 带宽 up/down" "不限速"
+            else
+                # 两项都留空是正常的“不限速”默认，不告警；只填了单向才提示。
+                case "${HY_UP:+up}${HY_DOWN:+down}" in
+                    up|down) gen_warn_default "Hysteria2 带宽 up/down" "不限速" ;;
+                esac
             fi
             BW_QUERY=""
             if [ -n "$HY_UP" ] && [ -n "$HY_DOWN" ]; then
