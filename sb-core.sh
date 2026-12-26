@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.58"
+SCRIPT_VERSION="2026.12.27.59"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -1178,21 +1178,8 @@ detect_memory_mode() {
 
 select_kernel_flavor() {
 
-    _ENV_FLAVOR=""
-    case "${SB_KERNEL:-}" in
-        lite|extended-lite|low|1) _ENV_FLAVOR="extended-lite" ;;
-        full|extended|official|complete|2) _ENV_FLAVOR="extended" ;;
-        "") ;;
-        *) echo "[!] 未识别的 SB_KERNEL=${SB_KERNEL}，将按系统内存自动选择。" ;;
-    esac
-
-    if [ -n "$_ENV_FLAVOR" ]; then
-        KERNEL_FLAVOR="$_ENV_FLAVOR"
-        _KERNEL_REASON="已通过 SB_KERNEL 指定"
-    else
-        KERNEL_FLAVOR="$(detect_memory_mode)"
-        _KERNEL_REASON="已按系统内存自动识别"
-    fi
+    KERNEL_FLAVOR="$(detect_memory_mode)"
+    _KERNEL_REASON="已按系统内存自动识别"
     case "$KERNEL_FLAVOR" in
         extended-lite|extended) ;;
         *) KERNEL_FLAVOR="extended-lite" ;;
@@ -4174,7 +4161,7 @@ EOF
         vless-argo)
             ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
             if gen_missing "$ARGO_DOMAIN"; then
-                gen_skip "Argo 域名"
+                # Argo 未配置域名时跳过节点，不当作错误刷警告。
                 continue
             fi
             UUID="$(jq -r '.users[0].uuid // empty' "$F" 2>/dev/null)"
@@ -6586,12 +6573,9 @@ argo_menu() {
         printf '%b\n' "${C_GREEN}4. 添加Argo固定隧道${C_RESET}"
         printf '%b\n' "${C_GREEN}5. 切换回Argo临时隧道${C_RESET}"
         printf '%b\n' "${C_GREEN}6. 自动扫描可用的Argo临时域名${C_RESET}"
-        _CFIP_NOW="$(sed -n '1p' "$CFIP_FILE" 2>/dev/null | tr -d ' \r\n')"
-        _CFPORT_NOW="$(sed -n '1p' "$CFPORT_FILE" 2>/dev/null | tr -d ' \r\n')"
-        printf '%b\n' "${C_GREEN}7. 设置优选域名/IP (CFIP)${C_RESET} 当前: ${_CFIP_NOW:-未设置（用隧道域名）}${_CFPORT_NOW:+:$_CFPORT_NOW}"
         printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
-        printf '%b\n' "＝＝＝＝＝＝＝＝"
-        printf '%b' "${C_PURPLE}请输入选择(0-7): ${C_RESET}"
+        printf '%b\n' "==============="
+        printf '%b' "${C_PURPLE}请输入选择(0-6): ${C_RESET}"
         if ! IFS= read -r _CHOICE; then
             echo
             return 0
@@ -6642,20 +6626,6 @@ argo_menu() {
                     restart_argo
                 else
                     echo "当前使用固定隧道，无法获取临时域名。"
-                fi
-                pause
-                ;;
-            7)
-                echo
-                echo "优选域名/IP：节点 server 改用优选值，host/sni 仍为隧道域名；留空关闭。"
-                printf "请输入优选域名/IP（留空关闭）: "
-                IFS= read -r _CFIP_IN
-                if [ -n "$_CFIP_IN" ]; then
-                    printf "请输入优选端口 [443]: "
-                    IFS= read -r _CFPORT_IN
-                    set_cfip "$_CFIP_IN" "${_CFPORT_IN:-443}"
-                else
-                    set_cfip ""
                 fi
                 pause
                 ;;
@@ -6838,10 +6808,11 @@ cleanup_legacy_panel() {
         /tmp/.sb-cert-new.crt \
         /tmp/.sb-cert-new.key
 
-    # 旧版更新脚本会下载到 /usr/local/bin/sb.sh.new.$$ 后运行其
-    # --update-components；不能删除正在执行或父进程仍在等待的临时脚本，
-    # 否则组件更新完成后主脚本无法 mv 替换（.51 反馈的更新循环失败）。
-    for _LC_NEW in /usr/local/bin/sb.sh.new.*; do
+    # 更新脚本会下载到 /usr/local/bin/sb.sh.new.$$（旧版）或
+    # /usr/local/bin/sb.sh.update.$$（新版）后运行 --update-components；
+    # 不能删除正在执行或父进程仍在等待的临时脚本，否则组件更新完成后
+    # 主脚本无法 mv 替换（.51 反馈的更新循环失败）。
+    for _LC_NEW in /usr/local/bin/sb.sh.new.* /usr/local/bin/sb.sh.update.*; do
         [ -f "$_LC_NEW" ] || continue
         [ "$_LC_NEW" = "$0" ] && continue
         _LC_NPID="${_LC_NEW##*.}"
@@ -7259,7 +7230,7 @@ sb_apply_oom_adj() {
     fi
 }
 
-# geoip-cn.srs 指纹/回滚（与主脚本一致）：菜单 6 换 SRS 后 rebuild
+# geoip-cn.srs 指纹/回滚（与主脚本一致）：菜单 3 换 SRS 后 rebuild
 # 校验失败时，仅文件确实变化且有备份才回滚。
 sb_srs_fingerprint() {
     _SF="$BASE/rule-set/geoip-cn.srs"
@@ -8396,7 +8367,7 @@ client_address_menu() {
     service_restart
     echo "客户端地址已切换为：$_NEW"
     echo "分享链接和订阅已经按新地址重新生成。"
-    echo "请回到 [4] 订阅|节点信息 查看新的订阅地址。"
+    echo "请回到 [4] 订阅│节点信息 查看新的订阅地址。"
 }
 
 list_link_files_in_protocol_order() {
@@ -8832,7 +8803,7 @@ outbound_add() {
     ' "$OUTBOUNDS_FILE" > "$OUTBOUNDS_FILE.tmp" 2>/dev/null; then
         mv -f "$OUTBOUNDS_FILE.tmp" "$OUTBOUNDS_FILE"
         chmod 600 "$OUTBOUNDS_FILE" 2>/dev/null || true
-        echo "[+] 已添加出站 $_OTAG（在菜单选 5 可设为全局出站）。"
+        echo "[+] 已添加出站 $_OTAG（在本菜单选 5 可设为全局出站）。"
         if warp_apply; then
             state_discard "$_OBK"
         else
@@ -8976,7 +8947,7 @@ warp_manage() {
         printf '%b\n' "${C_GREEN}4. 删除自备落地出站${C_RESET}"
         printf '%b\n' "${C_GREEN}5. 设置全局出站${C_RESET}"
         printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
-        printf '%b\n' "＝＝＝＝＝＝＝＝"
+        printf '%b\n' "==============="
         printf '%b' "${C_PURPLE}请输入选择(0-5): ${C_RESET}"
         if ! IFS= read -r _WMENU; then
             echo
@@ -9491,9 +9462,9 @@ kernel_script_menu() {
 
 node_subscription_menu() {
     while :; do
-        ui_title "订阅|节点信息"
+        ui_title "订阅│节点信息"
         echo
-        menu_line "$C_GREEN" 1 "订阅|节点信息"
+        menu_line "$C_GREEN" 1 "订阅│节点信息"
         menu_line "$C_YELLOW" 2 "V4/V6订阅切换"
         echo
         menu_line "$C_RED" 0 "返回"
@@ -9610,32 +9581,21 @@ while :; do
     printf '%b\n' "服务器地区: ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
     printf '%b\n' "回国流量屏蔽: ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
     printf '%b\n' "Argo状态: ${ARGO_STATUS}  |  WARP分流: ${WARP_STATE}"
-    if singbox_running; then
-        _SB_STATE="${C_GREEN}运行中${C_RESET}"
-    else
-        _SB_STATE="${C_RED}未运行${C_RESET}"
-    fi
-    if subscription_running; then
-        _SUB_STATE="${C_GREEN}运行中${C_RESET}"
-    else
-        _SUB_STATE="${C_RED}未运行${C_RESET}"
-    fi
-    printf '%b\n' "sing-box: ${_SB_STATE}  |  订阅服务: ${_SUB_STATE}"
     echo
     menu_line "$C_GREEN" 1 "安装sing-box"
     menu_line "$C_RED" 2 "卸载sing-box"
-    printf '%b\n' "＝＝＝＝＝＝＝＝"
+    printf '%b\n' "==============="
     menu_line "$C_GREEN" 3 "回国流量屏蔽"
-    menu_line "$C_GREEN" 4 "订阅|节点信息"
-    printf '%b\n' "＝＝＝＝＝＝＝＝"
+    menu_line "$C_GREEN" 4 "订阅│节点信息"
+    printf '%b\n' "==============="
     menu_line "$C_GREEN" 5 "Argo隧道管理"
     menu_line "$C_GREEN" 6 "WARP分流管理"
-    printf '%b\n' "＝＝＝＝＝＝＝＝"
+    printf '%b\n' "==============="
     menu_line "$C_GREEN" 7 "证书管理"
     menu_line "$C_PURPLE" 8 "内核/脚本管理"
-    printf '%b\n' "＝＝＝＝＝＝＝＝"
+    printf '%b\n' "==============="
     menu_line "$C_RED" 0 "退出脚本"
-    printf '%b\n' "＝＝＝＝＝＝＝＝"
+    printf '%b\n' "==============="
     printf '%b' "${C_PURPLE}请输入选择(0-8): ${C_RESET}"
     if ! IFS= read -r MENU; then
         echo
@@ -9765,7 +9725,7 @@ while :; do
                 rm -f /usr/local/bin/singbox
                 rm -f /usr/local/bin/sb
                 rm -f /usr/local/bin/sb.sh
-                rm -f /usr/local/bin/sb.sh.new.*
+                rm -f /usr/local/bin/sb.sh.new.* /usr/local/bin/sb.sh.update.*
                 rm -f /usr/local/bin/install-singbox.sh
                 rm -f /usr/local/bin/sing-box-edit-config
                 rm -f /usr/local/bin/sing-box-manager
@@ -10108,7 +10068,7 @@ for FILE in "$BASE/inbounds"/*.json; do
             # 优选域名/IP（默认关闭）：server/port 用优选值，host/sni 不变。
             ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
             if gen_missing "$ARGO_DOMAIN"; then
-                gen_skip "Argo 域名"
+                : # Argo 未配置域名，静默跳过
             elif gen_missing "$UUID"; then
                 gen_skip "Argo UUID"
             else

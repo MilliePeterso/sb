@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.58`（定版）。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.59`（定版）。
 
 ## 安装
 
@@ -13,7 +13,7 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 ```
 
 - 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有协议。
-- 逐项选择：去掉 `SB_AUTO_INSTALL=1`，改用 `SB_INTERACTIVE=1`。强制内核：`SB_KERNEL=lite|full`。
+- 逐项选择：去掉 `SB_AUTO_INSTALL=1`，改用 `SB_INTERACTIVE=1`。内核始终按有效内存自动选择，不在安装时强制指定。
 - 不要用 `curl | sh`（端口提问会读脚本内容）；管理用 `sb` 命令，不要重跑安装命令。
 
 ## 升级
@@ -57,7 +57,6 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 
 - 临时隧道自动创建、扫描域名，DNS 就绪才发布节点，失败自动重建；换域名后客户端需更新订阅。
 - 固定隧道：菜单 `5` 添加，token 可粘贴 Cloudflare 安装命令自动提取；Public Hostname 指向 `http://127.0.0.1:8001`。域名不变，免更新订阅；128MB 及以上完整模式下固定隧道进程退出会自动重启、就绪才发布节点。
-- 菜单 `5→7` 可设优选域名/IP（CFIP/CFPORT，默认关），host/sni 仍为隧道域名。
 - 无可用域名时不生成 Argo 节点。低内存机不建议启动 Argo。
 
 ## WARP 与其他
