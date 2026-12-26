@@ -61,7 +61,7 @@
     ],
     "final": "dns-fallback",
     "optimistic": true,
-    "timeout": "5s"
+    "timeout": "10s"
   },
   "inbounds": [
     {
@@ -205,11 +205,18 @@
   "route": {
     "rules": [
       {
+        "action": "resolve"
+      },
+      {
         "action": "reject",
         "ip_is_private": true
+      },
+      {
+        "action": "reject",
+        "ip_cidr": ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
       }
     ],
     "final": "direct",
-    "default_domain_resolver": "dns-1"
+    "default_domain_resolver": "dns-fallback"
   }
 }

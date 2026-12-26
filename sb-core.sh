@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.26.46"
+SCRIPT_VERSION="2026.12.26.47"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2300,7 +2300,9 @@ ensure_default_dns() {
     if [ -s "$DNS_FILE" ]; then
         command_exists jq || return 0
         # 仅迁移出厂默认（旧单/双 UDP、.44 双 DoH、已是新三级默认补
-        # 字段）；其他自定义配置一律保留。保留改过的 optimistic/timeout。
+        # 字段）；其他自定义配置一律保留。保留改过的 optimistic；timeout
+        # 出厂值 5s 迁到 10s 与 fallback 总预算对齐（5s 会把预算三级平分、
+        # 截断第三级接管），用户改过的其他值保留。
         if jq -e '
             (.dns.servers | type == "array") and (
               ((.dns.servers | length) == 1
@@ -2361,7 +2363,7 @@ ensure_default_dns() {
                 ]
                 | .dns.final = "dns-fallback"
                 | .dns.optimistic = (.dns.optimistic // true)
-                | .dns.timeout = (.dns.timeout // "5s")
+                | .dns.timeout = (if (.dns.timeout // "5s") == "5s" then "10s" else .dns.timeout end)
                 | del(.dns.independent_cache)
             ' "$DNS_FILE" > "$DNS_FILE.tmp" 2>/dev/null; then
                 if cmp -s "$DNS_FILE.tmp" "$DNS_FILE"; then
@@ -2438,7 +2440,7 @@ ensure_default_dns() {
     ],
     "final": "dns-fallback",
     "optimistic": true,
-    "timeout": "5s"
+    "timeout": "10s"
   }
 }
 EOF
@@ -2987,8 +2989,15 @@ rebuild_config() {
                 route: {
                     rules: [
                         {
+                            action: "resolve"
+                        },
+                        {
                             action: "reject",
                             ip_is_private: true
+                        },
+                        {
+                            action: "reject",
+                            ip_cidr: ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
                         }
                     ],
                     final: "direct"
@@ -3015,8 +3024,15 @@ rebuild_config() {
                 route: {
                     rules: [
                         {
+                            action: "resolve"
+                        },
+                        {
                             action: "reject",
                             ip_is_private: true
+                        },
+                        {
+                            action: "reject",
+                            ip_cidr: ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
                         }
                     ],
                     final: "direct"
@@ -3031,10 +3047,22 @@ rebuild_config() {
         return 1
     fi
 
-    # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）
+    # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）。合并时
+    # 规范化规则头：resolve 首条（域名先解析，IP 类规则才命中）+ 私网/
+    # 特殊段拒绝在前，存量旧 route.json 靠这里迁移，不必重开屏蔽。
     if [ -f "$BASE/route.json" ]; then
 
-        if jq --slurpfile r "$BASE/route.json" '. + {route: $r[0].route}' "$TMP" > "$TMP.route" 2>/dev/null; then
+        if jq --slurpfile r "$BASE/route.json" '
+            . + {route: ($r[0].route | .rules = (
+                [{action: "resolve"},
+                 {action: "reject", ip_is_private: true},
+                 {action: "reject", ip_cidr: ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]}]
+                + ((.rules // []) | map(select(
+                    (.action // "") != "resolve"
+                    and (.ip_is_private // false) != true
+                    and (.ip_cidr // []) != ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
+                  )))
+            ))}' "$TMP" > "$TMP.route" 2>/dev/null; then
             mv -f "$TMP.route" "$TMP"
         else
             rm -f "$TMP.route" "$TMP"
@@ -4355,8 +4383,15 @@ block_cn_write_route() {
   "route": {
     "rules": [
       {
+        "action": "resolve"
+      },
+      {
         "action": "reject",
         "ip_is_private": true
+      },
+      {
+        "action": "reject",
+        "ip_cidr": ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
       },
       {
         "action": "reject",
@@ -6188,8 +6223,15 @@ rebuild() {
                 route: {
                     rules: [
                         {
+                            action: "resolve"
+                        },
+                        {
                             action: "reject",
                             ip_is_private: true
+                        },
+                        {
+                            action: "reject",
+                            ip_cidr: ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
                         }
                     ],
                     final: "direct"
@@ -6216,8 +6258,15 @@ rebuild() {
                 route: {
                     rules: [
                         {
+                            action: "resolve"
+                        },
+                        {
                             action: "reject",
                             ip_is_private: true
+                        },
+                        {
+                            action: "reject",
+                            ip_cidr: ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
                         }
                     ],
                     final: "direct"
@@ -6227,10 +6276,22 @@ rebuild() {
 
     rm -f "$INLIST"
 
-    # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）
+    # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）。合并时
+    # 规范化规则头：resolve 首条（域名先解析，IP 类规则才命中）+ 私网/
+    # 特殊段拒绝在前，存量旧 route.json 靠这里迁移，不必重开屏蔽。
     if [ -f "$BASE/route.json" ]; then
 
-        if jq --slurpfile r "$BASE/route.json" '. + {route: $r[0].route}' "$BASE/config.tmp.json" > "$BASE/config.tmp.route.json" 2>/dev/null; then
+        if jq --slurpfile r "$BASE/route.json" '
+            . + {route: ($r[0].route | .rules = (
+                [{action: "resolve"},
+                 {action: "reject", ip_is_private: true},
+                 {action: "reject", ip_cidr: ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]}]
+                + ((.rules // []) | map(select(
+                    (.action // "") != "resolve"
+                    and (.ip_is_private // false) != true
+                    and (.ip_cidr // []) != ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
+                  )))
+            ))}' "$BASE/config.tmp.json" > "$BASE/config.tmp.route.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.route.json" "$BASE/config.tmp.json"
         else
             rm -f "$BASE/config.tmp.route.json" "$BASE/config.tmp.json"
