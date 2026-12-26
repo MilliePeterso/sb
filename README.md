@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.53`（定版）。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.54`（定版）。
 
 ## 安装
 
@@ -18,7 +18,7 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 
 ## 升级
 
-面板 `sb` → `10. 更新脚本`（自动迁移参数、刷新订阅）→ 需要时 `9. 更新/切换内核`。参数变化后客户端更新一次订阅。升级前建议备份 `/etc/sing-box`。
+面板 `sb` → `9. 内核/脚本管理`：可分别更新脚本（自动迁移参数、刷新订阅）、更新内核、切换内核。参数变化后客户端更新一次订阅。升级前建议备份 `/etc/sing-box`。
 
 ## 内存分档
 
@@ -30,7 +30,7 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 | 128MB | extended | 48MiB | 完整模式，WARP + Argo 自动启动 |
 | 256MB 及以上 | extended | 96MiB | 分档封顶（以 NAT 机为主） |
 
-128MB 起 OOM 优先保 sing-box 主力，cloudflared 等次要进程先被回收。菜单 `9` 可手动切换内核。
+128MB 起 OOM 优先保 sing-box 主力，cloudflared 等次要进程先被回收。菜单 `9` → `切换内核` 可手动切换。
 
 ## 协议与端口
 

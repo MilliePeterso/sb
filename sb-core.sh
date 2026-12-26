@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.53"
+SCRIPT_VERSION="2026.12.27.54"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2236,7 +2236,7 @@ ensure_vless_encryption_for_tag() {
     _VE_KVER="${_VE_KVER#v}"
     if [ -z "$_VE_KVER" ] ||
        ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
-        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [9] 更新/切换内核。"
+        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [9] 内核/脚本管理更新内核。"
         return 1
     fi
 
@@ -7545,9 +7545,9 @@ rebuild() {
     fix_credential_perms
 
     # dns.json 缺失时 fail-closed（.50）：不再生成无 DNS 段、回退系统
-    # DNS 的配置；选 10 更新脚本会由主脚本 ensure_default_dns 补齐。
+    # DNS 的配置；选 9 → 更新脚本会由主脚本 ensure_default_dns 补齐。
     if [ ! -f "$BASE/dns.json" ]; then
-        echo "缺少 $BASE/dns.json，已取消配置重建（请选 10 更新脚本补齐默认 DNS）。"
+        echo "缺少 $BASE/dns.json，已取消配置重建（请选 9 → 更新脚本补齐默认 DNS）。"
         return 1
     fi
 
@@ -8904,7 +8904,7 @@ outbound_set_final() {
             # fail-closed：lite 内核无 gVisor/WARP，或 endpoints 不存在时
             # 拒绝设置，避免 route.final 指向不存在的出站导致配置失效。
             if [ "$(kernel_flavor)" = "extended-lite" ]; then
-                echo "当前为低内存（lite）内核，不含 WARP，无法把全局出站设为 wireguard-out；请先在主菜单 [9] 切换完整模式。"
+                echo "当前为低内存（lite）内核，不含 WARP，无法把全局出站设为 wireguard-out；请先在主菜单 [9] → 切换内核 → 完整模式。"
                 pause
                 return 0
             fi
@@ -8986,7 +8986,7 @@ warp_manage() {
         case "$_WMENU" in
             1|2)
                 if ! warp_kernel_supported; then
-                    echo "当前内核不支持 WARP，请返回主菜单选择 9 切换完整模式。"
+                    echo "当前内核不支持 WARP，请返回主菜单选择 9 → 切换内核 → 完整模式。"
                     pause
                 elif [ "$_WMENU" = "1" ]; then
                     warp_add_service
@@ -9035,7 +9035,7 @@ check_updates() {
     LATEST_K="${LATEST_K#v}"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] $(kernel_display_name) 内核有新版本：$CURRENT_K -> $LATEST_K（选 9 更新/切换内核）" >> "$HINT"
+        echo "[!] $(kernel_display_name) 内核有新版本：$CURRENT_K -> $LATEST_K（选 9 → 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb-core.sh?ref=main&_=$(date +%s)" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -9043,7 +9043,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 10 更新脚本）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 9 → 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -9443,6 +9443,52 @@ update_script() {
     exec /usr/local/bin/sing-box-manager
 }
 
+kernel_script_menu() {
+    while :; do
+        _KSM_CUR="$(kernel_flavor)"
+        _KSM_NAME="$(kernel_display_name "$_KSM_CUR")"
+
+        ui_title "内核 / 脚本管理"
+        printf '%b\n' "当前内核：${C_CYAN}${_KSM_NAME}${C_RESET}（${_KSM_CUR}）"
+        echo
+        menu_line "$C_CYAN" 1 "更新内核（保持当前模式）"
+        menu_line "$C_YELLOW" 2 "切换内核（低内存 / 完整）"
+        menu_line "$C_PURPLE" 3 "更新脚本"
+        echo
+        menu_line "$C_RED" 0 "返回"
+        echo
+        printf '%b' "${C_PURPLE}请输入选择(0-3): ${C_RESET}"
+        if ! IFS= read -r _KSM_CHOICE; then
+            echo
+            return 0
+        fi
+        _KSM_CHOICE="$(printf '%s' "$_KSM_CHOICE" | tr -d '[:space:]')"
+        [ -n "$_KSM_CHOICE" ] || continue
+
+        case "$_KSM_CHOICE" in
+            1)
+                update_kernel
+                pause
+                ;;
+            2)
+                switch_kernel
+                pause
+                ;;
+            3)
+                update_script
+                pause
+                ;;
+            0)
+                return 0
+                ;;
+            *)
+                echo "无效选项。"
+                pause
+                ;;
+        esac
+    done
+}
+
 if [ "${1:-}" = "--refresh-script" ]; then
     download_install_script
     exit $?
@@ -9550,12 +9596,11 @@ while :; do
     menu_line "$C_GREEN" 7 "WARP分流管理"
     printf '%b\n' "==============="
     menu_line "$C_GREEN" 8 "证书管理"
-    menu_line "$C_GREEN" 9 "更新/切换内核"
-    menu_line "$C_GREEN" 10 "更新脚本"
+    menu_line "$C_PURPLE" 9 "内核/脚本管理"
     printf '%b\n' "==============="
     menu_line "$C_RED" 0 "退出脚本"
     printf '%b\n' "==========="
-    printf '%b' "${C_PURPLE}请输入选择(0-10): ${C_RESET}"
+    printf '%b' "${C_PURPLE}请输入选择(0-9): ${C_RESET}"
     if ! IFS= read -r MENU; then
         echo
         exit 0
@@ -9670,13 +9715,7 @@ while :; do
             ;;
 
         9)
-            switch_kernel
-            pause
-            ;;
-
-        10)
-            update_script
-            pause
+            kernel_script_menu
             ;;
 
         2)
