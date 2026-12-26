@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.26.45"
+SCRIPT_VERSION="2026.12.26.46"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -336,8 +336,74 @@ if [ "$(id -u)" != "0" ]; then
     exit 1
 fi
 
-# 限制 Go 堆内存，避免小内存机器上 sing-box 启动/运行时触发 OOM
-export GOMEMLIMIT=24MiB
+# 内存分档：按有效内存（MemTotal 与 cgroup 上限取小）给 sing-box 定
+# GOMEMLIMIT 与 OOM 优先级。64MB 档保持原样（24MiB/800，优先保系统）；
+# 128MB 起放宽堆上限减少 GC 抖动，OOM 时优先保主力 sing-box、让
+# cloudflared 等次要进程先被杀。结果落盘供 block-cn 等子脚本读取。
+sb_memory_tier() {
+    _MT_KB=""
+    _MT_MEMINFO="${SB_MEMINFO_FILE:-/proc/meminfo}"
+    if [ -r "$_MT_MEMINFO" ]; then
+        _MT_KB="$(awk '/^MemTotal:/ {print $2; exit}' "$_MT_MEMINFO" 2>/dev/null)"
+    fi
+    case "$_MT_KB" in ''|*[!0-9]*) _MT_KB="" ;; esac
+
+    _MT_CGROOT="${SB_CGROUP_ROOT:-/sys/fs/cgroup}"
+    _MT_FILES="$_MT_CGROOT/memory.max $_MT_CGROOT/memory/memory.limit_in_bytes"
+    _MT_CGFILE="${SB_PROC_CGROUP_FILE:-/proc/self/cgroup}"
+    if [ -r "$_MT_CGFILE" ]; then
+        _MT_P="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' "$_MT_CGFILE" 2>/dev/null)"
+        case "$_MT_P" in
+            /*)
+                while :; do
+                    _MT_FILES="$_MT_FILES $_MT_CGROOT${_MT_P%/}/memory.max"
+                    [ "$_MT_P" = "/" ] && break
+                    _MT_P="${_MT_P%/*}"; [ -n "$_MT_P" ] || _MT_P="/"
+                done
+                ;;
+        esac
+        _MT_P="$(awk -F: '$2 ~ /(^|,)memory(,|$)/ {print $3; exit}' "$_MT_CGFILE" 2>/dev/null)"
+        case "$_MT_P" in
+            /*)
+                while :; do
+                    _MT_FILES="$_MT_FILES $_MT_CGROOT/memory${_MT_P%/}/memory.limit_in_bytes"
+                    [ "$_MT_P" = "/" ] && break
+                    _MT_P="${_MT_P%/*}"; [ -n "$_MT_P" ] || _MT_P="/"
+                done
+                ;;
+        esac
+    fi
+    for _MT_F in $_MT_FILES; do
+        [ -r "$_MT_F" ] || continue
+        _MT_V="$(tr -d ' \r\n' < "$_MT_F" 2>/dev/null)"
+        case "$_MT_V" in ''|max|*[!0-9]*) continue ;; esac
+        # v1 无限制时是天文数字，超过 1TB 视为无限制，避免算术溢出
+        [ "${#_MT_V}" -gt 12 ] && continue
+        _MT_CGKB=$((_MT_V / 1024))
+        if [ -z "$_MT_KB" ] || [ "$_MT_CGKB" -lt "$_MT_KB" ]; then
+            _MT_KB="$_MT_CGKB"
+        fi
+    done
+
+    # 阈值按名义内存下界（MemTotal 扣保留）：112/224/448/896 MiB
+    if [ -z "$_MT_KB" ] || [ "$_MT_KB" -lt $((112 * 1024)) ]; then
+        SB_GOMEMLIMIT="24MiB"; SB_OOM_ADJ="800"
+    elif [ "$_MT_KB" -lt $((224 * 1024)) ]; then
+        SB_GOMEMLIMIT="48MiB"; SB_OOM_ADJ="-200"
+    elif [ "$_MT_KB" -lt $((448 * 1024)) ]; then
+        SB_GOMEMLIMIT="96MiB"; SB_OOM_ADJ="-200"
+    elif [ "$_MT_KB" -lt $((896 * 1024)) ]; then
+        SB_GOMEMLIMIT="192MiB"; SB_OOM_ADJ="-200"
+    else
+        SB_GOMEMLIMIT="384MiB"; SB_OOM_ADJ="-200"
+    fi
+    export GOMEMLIMIT="$SB_GOMEMLIMIT"
+    if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
+        printf '%s\n' "$SB_GOMEMLIMIT" > "$BASE/gomemlimit" 2>/dev/null || true
+        printf '%s\n' "$SB_OOM_ADJ" > "$BASE/oom-score" 2>/dev/null || true
+    fi
+}
+sb_memory_tier
 
 # ==========================================================
 # Common
@@ -3730,19 +3796,20 @@ install_cron_autostart() {
 
     command_exists crontab || return 1
 
-    CRON_LINE="@reboot GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 &"
-    WATCHDOG="* * * * * if [ -s $BASE/.maintenance ] && kill -0 \"\$(cat $BASE/.maintenance 2>/dev/null)\" 2>/dev/null; then :; elif pgrep -f ^$BIN >/dev/null 2>&1; then :; else { GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 & sleep 2; echo 800 > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }; fi"
+    CRON_LINE="@reboot GOMEMLIMIT=$SB_GOMEMLIMIT $BIN run -c $CONFIG > /dev/null 2>&1 &"
+    WATCHDOG="* * * * * if [ -s $BASE/.maintenance ] && kill -0 \"\$(cat $BASE/.maintenance 2>/dev/null)\" 2>/dev/null; then :; elif pgrep -f ^$BIN >/dev/null 2>&1; then :; else { GOMEMLIMIT=$SB_GOMEMLIMIT $BIN run -c $CONFIG > /dev/null 2>&1 & sleep 2; echo $SB_OOM_ADJ > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }; fi"
     SUB_CRON="@reboot $SUB_SCRIPT > /dev/null 2>&1 &"
     SUB_WATCHDOG="* * * * * if [ -s $BASE/.maintenance ] && kill -0 \"\$(cat $BASE/.maintenance 2>/dev/null)\" 2>/dev/null; then :; elif pgrep -f $SUB_SCRIPT >/dev/null 2>&1; then :; else { $SUB_SCRIPT > /dev/null 2>&1 & }; fi"
 
     (
-        crontab -l 2>/dev/null | grep -v "GOMEMLIMIT=24MiB $BIN" | grep -v "$SUB_SCRIPT" || true
+        crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -v "$SUB_SCRIPT" || true
         printf '%s\n' "$CRON_LINE" "$WATCHDOG" "$SUB_CRON" "$SUB_WATCHDOG"
     ) | crontab - || return 1
 }
 
 install_service() {
 
+    sb_memory_tier
     install_subscription_support
 
     if [ "$OS_ID" = "alpine" ]; then
@@ -3772,12 +3839,12 @@ install_service() {
 if command -v crond >/dev/null 2>&1 && ! pgrep -x crond >/dev/null 2>&1; then
     crond 2>/dev/null
 fi
-GOMEMLIMIT=24MiB $BIN run -c $CONFIG > /dev/null 2>&1 &
+GOMEMLIMIT=$SB_GOMEMLIMIT $BIN run -c $CONFIG > /dev/null 2>&1 &
 if [ -x $SUB_SCRIPT ]; then
     $SUB_SCRIPT > /dev/null 2>&1 &
 fi
 sleep 2
-echo 800 > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null
+echo $SB_OOM_ADJ > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null
 SDEOF
 
         chmod +x /etc/local.d/sing-box.start
@@ -3788,15 +3855,15 @@ SDEOF
 
     elif systemd_running; then
 
-        cat > /etc/systemd/system/sing-box.service <<'EOF'
+        cat > /etc/systemd/system/sing-box.service <<EOF
 [Unit]
 Description=sing-box proxy service
 After=network.target
 
 [Service]
 Type=simple
-Environment=GOMEMLIMIT=24MiB
-OOMScoreAdjust=800
+Environment=GOMEMLIMIT=$SB_GOMEMLIMIT
+OOMScoreAdjust=$SB_OOM_ADJ
 ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json
 Restart=on-failure
 RestartSec=5
@@ -3824,7 +3891,7 @@ EOF
         systemctl daemon-reload
         systemctl enable sing-box sing-box-sub >/dev/null 2>&1
         if command_exists crontab; then
-            crontab -l 2>/dev/null | grep -v "GOMEMLIMIT=24MiB $BIN" | grep -v "$SUB_SCRIPT" | crontab - 2>/dev/null || true
+            crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -v "$SUB_SCRIPT" | crontab - 2>/dev/null || true
         fi
     else
 
@@ -3848,7 +3915,7 @@ start_service() {
     if [ "$OS_ID" = "alpine" ] || ! systemd_running; then
         kill $(pgrep -f ^$BIN) 2>/dev/null || true
         sleep 1
-        GOMEMLIMIT=24MiB nohup "$BIN" run -c "$CONFIG" > /dev/null 2>&1 &
+        GOMEMLIMIT=$SB_GOMEMLIMIT nohup "$BIN" run -c "$CONFIG" > /dev/null 2>&1 &
         start_subscription_server
         sleep 1
     else
@@ -4407,7 +4474,7 @@ block_cn_cron_update() {
         printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null || true
         kill $(pgrep -f '^/usr/local/bin/sing-box') 2>/dev/null || true
         sleep 1
-        GOMEMLIMIT=24MiB nohup /usr/local/bin/sing-box run -c "$BASE/config.json" >/dev/null 2>&1 &
+        GOMEMLIMIT="$(cat "$BASE/gomemlimit" 2>/dev/null || echo 24MiB)" nohup /usr/local/bin/sing-box run -c "$BASE/config.json" >/dev/null 2>&1 &
         rm -f "$BASE/.maintenance"
     fi
     return 0
@@ -5901,8 +5968,74 @@ cert_apply_name() {
 
 load_cert_source
 
-# 限制 Go 堆内存，避免小内存机器上 sing-box 启动/运行时触发 OOM
-export GOMEMLIMIT=24MiB
+# 内存分档：按有效内存（MemTotal 与 cgroup 上限取小）给 sing-box 定
+# GOMEMLIMIT 与 OOM 优先级。64MB 档保持原样（24MiB/800，优先保系统）；
+# 128MB 起放宽堆上限减少 GC 抖动，OOM 时优先保主力 sing-box、让
+# cloudflared 等次要进程先被杀。结果落盘供 block-cn 等子脚本读取。
+sb_memory_tier() {
+    _MT_KB=""
+    _MT_MEMINFO="${SB_MEMINFO_FILE:-/proc/meminfo}"
+    if [ -r "$_MT_MEMINFO" ]; then
+        _MT_KB="$(awk '/^MemTotal:/ {print $2; exit}' "$_MT_MEMINFO" 2>/dev/null)"
+    fi
+    case "$_MT_KB" in ''|*[!0-9]*) _MT_KB="" ;; esac
+
+    _MT_CGROOT="${SB_CGROUP_ROOT:-/sys/fs/cgroup}"
+    _MT_FILES="$_MT_CGROOT/memory.max $_MT_CGROOT/memory/memory.limit_in_bytes"
+    _MT_CGFILE="${SB_PROC_CGROUP_FILE:-/proc/self/cgroup}"
+    if [ -r "$_MT_CGFILE" ]; then
+        _MT_P="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' "$_MT_CGFILE" 2>/dev/null)"
+        case "$_MT_P" in
+            /*)
+                while :; do
+                    _MT_FILES="$_MT_FILES $_MT_CGROOT${_MT_P%/}/memory.max"
+                    [ "$_MT_P" = "/" ] && break
+                    _MT_P="${_MT_P%/*}"; [ -n "$_MT_P" ] || _MT_P="/"
+                done
+                ;;
+        esac
+        _MT_P="$(awk -F: '$2 ~ /(^|,)memory(,|$)/ {print $3; exit}' "$_MT_CGFILE" 2>/dev/null)"
+        case "$_MT_P" in
+            /*)
+                while :; do
+                    _MT_FILES="$_MT_FILES $_MT_CGROOT/memory${_MT_P%/}/memory.limit_in_bytes"
+                    [ "$_MT_P" = "/" ] && break
+                    _MT_P="${_MT_P%/*}"; [ -n "$_MT_P" ] || _MT_P="/"
+                done
+                ;;
+        esac
+    fi
+    for _MT_F in $_MT_FILES; do
+        [ -r "$_MT_F" ] || continue
+        _MT_V="$(tr -d ' \r\n' < "$_MT_F" 2>/dev/null)"
+        case "$_MT_V" in ''|max|*[!0-9]*) continue ;; esac
+        # v1 无限制时是天文数字，超过 1TB 视为无限制，避免算术溢出
+        [ "${#_MT_V}" -gt 12 ] && continue
+        _MT_CGKB=$((_MT_V / 1024))
+        if [ -z "$_MT_KB" ] || [ "$_MT_CGKB" -lt "$_MT_KB" ]; then
+            _MT_KB="$_MT_CGKB"
+        fi
+    done
+
+    # 阈值按名义内存下界（MemTotal 扣保留）：112/224/448/896 MiB
+    if [ -z "$_MT_KB" ] || [ "$_MT_KB" -lt $((112 * 1024)) ]; then
+        SB_GOMEMLIMIT="24MiB"; SB_OOM_ADJ="800"
+    elif [ "$_MT_KB" -lt $((224 * 1024)) ]; then
+        SB_GOMEMLIMIT="48MiB"; SB_OOM_ADJ="-200"
+    elif [ "$_MT_KB" -lt $((448 * 1024)) ]; then
+        SB_GOMEMLIMIT="96MiB"; SB_OOM_ADJ="-200"
+    elif [ "$_MT_KB" -lt $((896 * 1024)) ]; then
+        SB_GOMEMLIMIT="192MiB"; SB_OOM_ADJ="-200"
+    else
+        SB_GOMEMLIMIT="384MiB"; SB_OOM_ADJ="-200"
+    fi
+    export GOMEMLIMIT="$SB_GOMEMLIMIT"
+    if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
+        printf '%s\n' "$SB_GOMEMLIMIT" > "$BASE/gomemlimit" 2>/dev/null || true
+        printf '%s\n' "$SB_OOM_ADJ" > "$BASE/oom-score" 2>/dev/null || true
+    fi
+}
+sb_memory_tier
 
 pause() {
     echo
@@ -5974,7 +6107,7 @@ service_restart() {
         [ -n "$P" ] && kill -9 "$P" 2>/dev/null || true
         rm -f "$BASE/.subscription.lock" "$BASE/.subscription-httpd.pid"
         sleep 1
-        GOMEMLIMIT=24MiB nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json > /dev/null 2>&1 &
+        GOMEMLIMIT=$SB_GOMEMLIMIT nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json > /dev/null 2>&1 &
         if [ -x "$BASE/serve-subscription.sh" ]; then
             nohup "$BASE/serve-subscription.sh" >/dev/null 2>&1 &
         fi
@@ -7910,7 +8043,7 @@ while :; do
                 fi
                 rm -f /etc/init.d/sing-box
                 rm -f /etc/local.d/sing-box.start
-                crontab -l 2>/dev/null | grep -v "GOMEMLIMIT=24MiB $BIN" | grep -v "$SUB_SCRIPT" | grep -v "$ARGO_CTL" | grep -v "block-cn.sh" | crontab - 2>/dev/null || true
+                crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -v "$SUB_SCRIPT" | grep -v "$ARGO_CTL" | grep -v "block-cn.sh" | crontab - 2>/dev/null || true
 
                 exit 0
             fi

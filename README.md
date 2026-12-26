@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VLESS-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.26.45`；`acme.sh` 为 `2026.12.26.11`
+当前 `sb.sh` 版本：`2026.12.26.46`；`acme.sh` 为 `2026.12.26.11`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -133,7 +133,11 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 - Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
 - `server.json` / `client.json` 仅是手动部署示例。
 
-## 本版升级要点（2026.12.26.45）
+## 本版升级要点（2026.12.26.46）
+
+- sing-box 内存限制按有效内存分档（MemTotal 与 cgroup 上限取小，NAT 容器按实际配额）：64MB 档保持 `GOMEMLIMIT=24MiB`、`OOMScoreAdjust=800` 不变；128MB 档 `48MiB`、256MB 档 `96MiB`、512MB 档 `192MiB`、1GB 以上 `384MiB` 封顶，128MB 起 `OOMScoreAdjust=-200`（内存不足时优先保主力 sing-box，cloudflared 等次要进程先被回收）。此前一刀切 24MiB 在 128MB 完整内核 + WARP + 规则集下 GC 过于频繁。systemd / cron / Alpine local.d / 面板手动启动 / block-cn 重启全部按档生效，分档结果落盘 `gomemlimit`、`oom-score`。存量机器更新脚本后重启服务生效，客户端无感。
+
+## 上一版升级要点（2026.12.26.45）
 
 - 生成的 Clash/Mihomo 订阅默认只监听本机：`allow-lan: false` + `bind-address: "127.0.0.1"`，DNS 由 `0.0.0.0:1053` 改为 `127.0.0.1:1053`。此前局域网内任何设备都能无鉴权使用你的代理和 DNS；自用默认关闭，需要共享给局域网时在客户端把 `allow-lan` 改 `true` 并删掉 `bind-address`（订阅更新会覆盖本地修改）。存量机器更新脚本后客户端更新一次订阅生效。
 
