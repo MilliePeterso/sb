@@ -3,6 +3,66 @@
     "level": "warn",
     "timestamp": true
   },
+  "dns": {
+    "servers": [
+      {
+        "type": "https",
+        "tag": "dns-1",
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "cloudflare-dns.com"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "cloudflare-dns.com"
+        }
+      },
+      {
+        "type": "https",
+        "tag": "dns-2",
+        "server": "8.8.8.8",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns.google"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "dns.google"
+        }
+      },
+      {
+        "type": "https",
+        "tag": "dns-3",
+        "server": "9.9.9.10",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns10.quad9.net"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "dns10.quad9.net"
+        }
+      },
+      {
+        "type": "fallback",
+        "tag": "dns-fallback",
+        "servers": [
+          "dns-1",
+          "dns-2",
+          "dns-3"
+        ],
+        "strategy": "sequential",
+        "timeout": "10s"
+      }
+    ],
+    "final": "dns-fallback",
+    "optimistic": true,
+    "timeout": "10s"
+  },
   "inbounds": [
     {
       "type": "mixed",
@@ -28,14 +88,14 @@
     {
       "type": "vless",
       "tag": "vless-tcp-reality-enc",
-      "server": "YOUR_SERVER_IP",
+      "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40443,
-      "uuid": "00000000-0000-0000-0000-000000000002",
+      "uuid": "CHANGE_ME_UUID_TCP",
       "flow": "xtls-rprx-vision",
       "encryption": "mlkem768x25519plus.native.0rtt.CHANGE_ME_VLESS_TCP_PUBLIC_KEY",
       "tls": {
         "enabled": true,
-        "server_name": "www.analog.com",
+        "server_name": "CHANGE_ME_REALITY_SNI",
         "utls": {
           "enabled": true,
           "fingerprint": "chrome"
@@ -43,7 +103,7 @@
         "reality": {
           "enabled": true,
           "public_key": "CHANGE_ME_REALITY_PUBLIC_KEY_TCP",
-          "short_id": "fedcba9876543210",
+          "short_id": "CHANGE_ME_SHORT_ID_TCP",
           "support_x25519mlkem768": true
         }
       }
@@ -51,14 +111,14 @@
     {
       "type": "vless",
       "tag": "vless-xhttp-reality-enc",
-      "server": "YOUR_SERVER_IP",
+      "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40444,
-      "uuid": "00000000-0000-0000-0000-000000000001",
+      "uuid": "CHANGE_ME_UUID_XHTTP",
       "flow": "xtls-rprx-vision",
       "encryption": "mlkem768x25519plus.native.0rtt.CHANGE_ME_VLESS_XHTTP_PUBLIC_KEY",
       "tls": {
         "enabled": true,
-        "server_name": "www.analog.com",
+        "server_name": "CHANGE_ME_REALITY_SNI",
         "utls": {
           "enabled": true,
           "fingerprint": "chrome"
@@ -66,44 +126,44 @@
         "reality": {
           "enabled": true,
           "public_key": "CHANGE_ME_REALITY_PUBLIC_KEY_XHTTP",
-          "short_id": "0123456789abcdef",
+          "short_id": "CHANGE_ME_SHORT_ID_XHTTP",
           "support_x25519mlkem768": true
         }
       },
       "transport": {
         "type": "xhttp",
         "mode": "auto",
-        "path": "00000000-0000-0000-0000-000000000001-xh",
+        "path": "CHANGE_ME_XHTTP_PATH",
         "x_padding_bytes": "100-1000"
       }
     },
     {
       "type": "snell",
       "tag": "snell",
-      "server": "YOUR_SERVER_IP",
+      "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40445,
       "version": 6,
-      "psk": "CHANGE_ME_SNELL_V6_PSK_0123456789",
+      "psk": "CHANGE_ME_SNELL_V6_PSK",
       "mode": "default",
       "reuse": false
     },
     {
       "type": "anytls",
       "tag": "anytls",
-      "server": "YOUR_SERVER_IP",
+      "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40446,
-      "password": "CHANGE_ME_ANYTLS_PASSWORD_0123456789",
+      "password": "CHANGE_ME_ANYTLS_PASSWORD",
       "idle_session_check_interval": "30s",
       "idle_session_timeout": "30s",
       "min_idle_session": 5,
       "tls": {
         "enabled": true,
-        "server_name": "example.com",
+        "server_name": "CHANGE_ME_CERT_SNI",
         "alpn": [
           "h2",
           "http/1.1"
         ],
-        "insecure": false,
+        "insecure": true,
         "utls": {
           "enabled": true,
           "fingerprint": "chrome"
@@ -113,20 +173,20 @@
     {
       "type": "hysteria2",
       "tag": "hysteria2",
-      "server": "YOUR_SERVER_IP",
+      "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40447,
-      "password": "CHANGE_ME_HYSTERIA2_PASSWORD_0123456789",
+      "password": "CHANGE_ME_HYSTERIA2_PASSWORD",
       "obfs": {
         "type": "salamander",
-        "password": "CHANGE_ME_SALAMANDER_PASSWORD_0123456789"
+        "password": "CHANGE_ME_SALAMANDER_PASSWORD"
       },
       "tls": {
         "enabled": true,
-        "server_name": "example.com",
+        "server_name": "CHANGE_ME_CERT_SNI",
         "alpn": [
           "h3"
         ],
-        "insecure": false
+        "insecure": true
       },
       "bbr_profile": "standard"
     },
@@ -137,6 +197,9 @@
   ],
   "route": {
     "rules": [
+      {
+        "action": "resolve"
+      },
       {
         "action": "route",
         "outbound": "direct",
@@ -157,7 +220,8 @@
         "ip_is_private": true
       }
     ],
-    "final": "proxy"
+    "final": "proxy",
+    "default_domain_resolver": "dns-fallback"
   },
   "experimental": {
     "cache_file": {

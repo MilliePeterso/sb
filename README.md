@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.48`。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.49`。
 
 ## 安装
 
@@ -28,7 +28,7 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 | --- | --- | --- | --- |
 | <128MB | extended-lite | 24MiB | 五协议保留；无 WARP；Argo 不自动启动 |
 | 128MB | extended | 48MiB | 完整模式，WARP + Argo 自动启动 |
-| 256MB / 512MB / 1GB+ | extended | 96 / 192 / 384MiB | 384MiB 封顶 |
+| 256MB 及以上 | extended | 96MiB | 分档封顶（以 NAT 机为主） |
 
 128MB 起 OOM 优先保 sing-box 主力，cloudflared 等次要进程先被回收。菜单 `9` 可手动切换内核。
 
@@ -64,13 +64,13 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 
 - WARP 分流（菜单 `7`，需完整模式）：OpenAI / Claude / Gemini / Google / TikTok / Twitter / YouTube / Netflix / Telegram；也可加自备 socks5/http 落地出站。
 - 服务端 DNS：DoH 三级自动接管 Cloudflare → Google → Quad9 无过滤版，故障自动切换（总超时 10s）；自定义 `dns.json` 不会被迁移覆盖。
-- 证书：自签（本机生成 ECDSA P-384）/ 外部目录 / acme 真证书（菜单 `8`）；Reality SNI 与证书 SNI 独立，换证书不影响 Reality。
+- 证书：自签（本机生成 ECDSA P-384）/ 外部目录 / acme 真证书（菜单 `8`）；Reality SNI 与证书 SNI 独立，换证书不影响 Reality。外部目录扫描跟随 symlink，可直接指定 Let's Encrypt 的 `live/`；证书来源记在 `cert-origin`，远程兜底生成的证书在更新脚本时自动轮换为本机生成，本机生成的不轮换。
 - 回国屏蔽：非 CN 出口时自动开启，规则集每周刷新，更新先经内核校验、失败自动保留旧版；私网/特殊段拒绝与回国屏蔽均先解析域名再匹配，域名形态也生效。
 - 下载的内核 / cloudflared / jq 均做 SHA-256 校验，失败保留原组件。
 
 ## 文件
 
-`sb.sh` 入口 · `sb-core.sh` 完整脚本 · `acme.sh` 真证书工具 · `server.json`/`client.json` 手动部署示例（占位符需替换）· `UPSTREAM.md` 上游对照
+`sb.sh` 入口 · `sb-core.sh` 完整脚本 · `acme.sh` 真证书工具 · `server.json`/`client.json` 手动部署示例（`CHANGE_ME_*` 占位符需全部替换；`client.json` 的 AnyTLS/Hy2 `insecure: true` 对应默认自签证书，换真证书后改 `false` 并填证书真实 SNI）· `UPSTREAM.md` 上游对照
 
 ## 订阅拉不到时
 

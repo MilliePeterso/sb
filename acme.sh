@@ -89,8 +89,11 @@ awk \
         gsub(/kill -9/, "kill", line)
         if (line ~ /--install-cert/ && line !~ /--reloadcmd/) {
             # reloadcmd 按实际 BASE 路径生成；systemd 优先，Alpine/无
-            # systemd 时写维护锁后杀旧进程并以 GOMEMLIMIT 拉起。
-            line = line " --reloadcmd \"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s $$ > " base "/.maintenance; kill $(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=24MiB nohup /usr/local/bin/sing-box run -c " base "/config.json >/dev/null 2>&1 & rm -f " base "/.maintenance; fi\""
+            # systemd 时写维护锁后杀旧进程并拉起。GOMEMLIMIT/OOM adj
+            # 运行时读 gomemlimit/oom-score 落盘，不烘焙固定值；
+            # \$(...) 在生成行中转义 $，保存 reloadcmd 时不展开，
+            # 续期执行时才求值（$$/pgrep 同理）。
+            line = line " --reloadcmd \"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \\$\\$ > " base "/.maintenance; kill \\$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\\$(cat " base "/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c " base "/config.json >/dev/null 2>&1 & sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f " base "/.maintenance; fi\""
         }
         low = tolower(line)
         if (index(line, art1) > 0 ||
