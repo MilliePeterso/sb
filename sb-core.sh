@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.39"
+SCRIPT_VERSION="2026.12.22.40"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -1712,8 +1712,21 @@ ensure_default_dns() {
     DNS_FILE="$BASE/dns.json"
 
     if [ -s "$DNS_FILE" ]; then
-        # 旧版单 DNS 默认 1.1.1.1 / 8.8.8.8 自动升级为双 DNS；其他自定义配置保留
-        if command_exists jq && jq -e '.dns.servers | type == "array" and length == 1 and (.[0].server == "1.1.1.1" or .[0].server == "8.8.8.8")' "$DNS_FILE" >/dev/null 2>&1; then
+        # 仅迁移完整匹配的旧版单 DNS 默认配置；含规则、额外字段或自定义标签的配置一律保留
+        if command_exists jq && jq -e '
+            (. | type == "object")
+            and ((keys_unsorted - ["dns"]) | length == 0)
+            and (.dns | type == "object")
+            and ((.dns | keys_unsorted - ["servers", "final"]) | length == 0)
+            and (.dns.servers | type == "array")
+            and (.dns.servers | length == 1)
+            and (.dns.servers[0] | type == "object")
+            and ((.dns.servers[0] | keys_unsorted - ["type", "tag", "server"]) | length == 0)
+            and (.dns.servers[0].type == "udp")
+            and ((.dns.servers[0].tag // "dns-1") == "dns-1")
+            and ((.dns.servers[0].server == "1.1.1.1") or (.dns.servers[0].server == "8.8.8.8"))
+            and ((.dns.final // "dns-1") == "dns-1")
+        ' "$DNS_FILE" >/dev/null 2>&1; then
             :
         else
             return 0
@@ -2329,6 +2342,12 @@ rebuild_config() {
     # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）
     if [ -f "$BASE/route.json" ]; then
 
+        if ! jq -e '.route | type == "object" and (.rules | type == "array" and length > 0) and (.final | type == "string")' "$BASE/route.json" >/dev/null 2>&1; then
+            rm -f "$TMP"
+            echo "route.json 解析失败。"
+            return 1
+        fi
+
         if jq --slurpfile r "$BASE/route.json" '. + {route: $r[0].route}' "$TMP" > "$TMP.route" 2>/dev/null; then
             mv -f "$TMP.route" "$TMP"
         else
@@ -2384,6 +2403,8 @@ rebuild_config() {
             fi
         fi
     fi
+
+    chmod 600 "$TMP" 2>/dev/null || true
 
     # 小内存机器上，check 会再起一个约 34MB 的 Go 进程；先停掉正在运行的 sing-box
     # 并在完成后由调用方 start_service 拉起，避免两个进程同时占用内存。
@@ -4830,6 +4851,53 @@ service_restart() {
     rm -f "$BASE/.maintenance"
 }
 
+ensure_default_dns() {
+
+    DNS_FILE="$BASE/dns.json"
+
+    if [ -s "$DNS_FILE" ]; then
+        # 与主脚本一致：仅迁移完整匹配的旧版单 DNS 默认配置
+        if command -v jq >/dev/null 2>&1 && jq -e '
+            (. | type == "object")
+            and ((keys_unsorted - ["dns"]) | length == 0)
+            and (.dns | type == "object")
+            and ((.dns | keys_unsorted - ["servers", "final"]) | length == 0)
+            and (.dns.servers | type == "array")
+            and (.dns.servers | length == 1)
+            and (.dns.servers[0] | type == "object")
+            and ((.dns.servers[0] | keys_unsorted - ["type", "tag", "server"]) | length == 0)
+            and (.dns.servers[0].type == "udp")
+            and ((.dns.servers[0].tag // "dns-1") == "dns-1")
+            and ((.dns.servers[0].server == "1.1.1.1") or (.dns.servers[0].server == "8.8.8.8"))
+            and ((.dns.final // "dns-1") == "dns-1")
+        ' "$DNS_FILE" >/dev/null 2>&1; then
+            :
+        else
+            return 0
+        fi
+    fi
+
+    cat > "$DNS_FILE" <<'DNSDEFAULT'
+{
+  "dns": {
+    "servers": [
+      {
+        "type": "udp",
+        "tag": "dns-1",
+        "server": "1.1.1.1"
+      },
+      {
+        "type": "udp",
+        "tag": "dns-2",
+        "server": "8.8.8.8"
+      }
+    ],
+    "final": "dns-1"
+  }
+}
+DNSDEFAULT
+}
+
 ensure_order() {
 
     ORDER="$BASE/order"
@@ -4863,6 +4931,8 @@ ensure_order() {
 }
 
 rebuild() {
+
+    ensure_default_dns
 
     ensure_order
 
@@ -4942,8 +5012,19 @@ rebuild() {
 
     rm -f "$INLIST"
 
+    if [ ! -s "$BASE/config.tmp.json" ]; then
+        echo "配置合并失败。"
+        return 1
+    fi
+
     # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）
     if [ -f "$BASE/route.json" ]; then
+
+        if ! jq -e '.route | type == "object" and (.rules | type == "array" and length > 0) and (.final | type == "string")' "$BASE/route.json" >/dev/null 2>&1; then
+            rm -f "$BASE/config.tmp.json"
+            echo "route.json 解析失败。"
+            return 1
+        fi
 
         if jq --slurpfile r "$BASE/route.json" '. + {route: $r[0].route}' "$BASE/config.tmp.json" > "$BASE/config.tmp.route.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.route.json" "$BASE/config.tmp.json"
@@ -5025,6 +5106,8 @@ rebuild() {
         _MGR_STOPPED=1
     fi
 
+    chmod 600 "$BASE/config.tmp.json" 2>/dev/null || true
+
     if ! "$BIN" check -c "$BASE/config.tmp.json"; then
         rm -f "$BASE/config.tmp.json"
         if [ "$_MGR_STOPPED" = "1" ]; then
@@ -5037,6 +5120,7 @@ rebuild() {
     fi
 
     mv "$BASE/config.tmp.json" "$BASE/config.json"
+    chmod 600 "$BASE/config.json" 2>/dev/null || true
 
     if [ -x "$BASE/generate-links.sh" ]; then
         "$BASE/generate-links.sh" >/dev/null 2>&1 || true

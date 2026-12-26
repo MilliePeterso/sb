@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.22.39`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.22.40`；`acme.sh` 为 `2026.12.19.9`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -47,6 +47,8 @@ sb
 `1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. V4/V6订阅切换`、`5. Argo隧道管理`、`6. 回国流量屏蔽`、`7. WARP分流管理`、`8. 证书管理`、`9. 更新/切换内核`、`10. 更新脚本`。
 
 安装时会保存检测到的完整地区；面板优先保留最近一次完整的国家/地区/城市结果；网络探测失败时不会用国家代码覆盖，而会显示完整英文国名。
+
+配置更新仅迁移完整匹配的旧版默认单 DNS；含自定义规则、标签或额外字段的 DNS 配置会原样保留。
 
 自动安装会安装全部五个核心协议：自签证书、默认 SNI、Hysteria2 不限速、需要新增协议时端口手动填写；确认非 CN 出口时开启回国流量屏蔽（检测失败默认关闭）。需要逐项确认时，去掉 `SB_AUTO_INSTALL=1` 并使用 `SB_INTERACTIVE=1`。IPv4/IPv6 自动选择（默认 IPv4）。安装完成后还会准备 Argo 隧道组件；低内存模式不会自动启动它。
 
@@ -107,7 +109,7 @@ sb
 
 ## 手动部署配置（可选）
 
-`server.json` / `client.json` 仅作手动部署参考；使用 `sb.sh` 时凭据、证书、配置和服务会自动生成。手动使用时替换 `CHANGE_ME_*`、`YOUR_SERVER_IP`、UUID、路径和证书路径，并保持服务端与客户端一致。
+`server.json` / `client.json` 仅作手动部署参考；使用 `sb.sh` 时凭据、证书、配置和服务会自动生成。手动使用时替换 `CHANGE_ME_*`、`YOUR_SERVER_IP`、UUID、路径和证书路径，并将 AnyTLS/Hysteria2 的 `server_name` 改为证书域名（示例为 `example.com`），保持服务端与客户端一致。
 
 ```bash
 sing-box generate uuid                      # UUID
@@ -118,7 +120,8 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 
 - XHTTP 路径：`<UUID>-xh`；VLESS Encryption 服务端 `decryption` 用私钥，客户端 `encryption` 用公钥。
 - 证书：支持自签、已有证书目录或 acme.sh 真实证书；自签时客户端 AnyTLS/Hysteria2 设 `insecure=true` 或固定证书。
-- 校验/运行：`sing-box check -c server.json`、`sing-box run -c server.json`；客户端同理。
+- 校验/运行（需使用 `sing-box-extended` 内核）：`sing-box check -c server.json`、`sing-box run -c server.json`；客户端同理。
+- `CHANGE_ME_*` 与证书路径是占位符；未替换前 `sing-box check` 会因密钥或证书无效报错。
 - 放行 TCP 40443-40446、UDP 40447；NAT 主机需映射订阅端口（默认 TCP 40442）。
 
 ## 说明
