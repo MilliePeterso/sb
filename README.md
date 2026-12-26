@@ -32,10 +32,6 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 
 128MB 起 OOM 优先保 sing-box 主力，cloudflared 等次要进程先被回收。菜单 `9` 可手动切换内核。
 
-## 面板菜单
-
-`1 安装` `2 卸载` `3 节点/订阅` `4 V4/V6订阅切换` `5 Argo隧道` `6 回国屏蔽` `7 WARP分流` `8 证书` `9 更新/切换内核` `10 更新脚本`
-
 ## 协议与端口
 
 | 协议 | 默认端口 |
