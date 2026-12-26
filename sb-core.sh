@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.26.44"
+SCRIPT_VERSION="2026.12.26.45"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -3230,14 +3230,17 @@ VIDEO_GROUP_TMP="$BASE/.sub-video-group.$$"
 
 cat > "$YAML_TMP" <<'YAMLEOF'
 port: 7890
-allow-lan: true
+# 默认只监听本机：局域网其他设备不能蹭代理/DNS。需要共享给局域网时，
+# 把 allow-lan 改 true 并删掉 bind-address（订阅更新会覆盖本地修改）。
+allow-lan: false
+bind-address: "127.0.0.1"
 mode: rule
 log-level: info
 unified-delay: true
 
 dns:
   enable: true
-  listen: "0.0.0.0:1053"
+  listen: "127.0.0.1:1053"
   ipv6: true
   prefer-h3: false
   respect-rules: true

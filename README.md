@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VLESS-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.26.44`；`acme.sh` 为 `2026.12.26.11`
+当前 `sb.sh` 版本：`2026.12.26.45`；`acme.sh` 为 `2026.12.26.11`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -133,7 +133,11 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 - Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
 - `server.json` / `client.json` 仅是手动部署示例。
 
-## 本版升级要点（2026.12.26.44）
+## 本版升级要点（2026.12.26.45）
+
+- 生成的 Clash/Mihomo 订阅默认只监听本机：`allow-lan: false` + `bind-address: "127.0.0.1"`，DNS 由 `0.0.0.0:1053` 改为 `127.0.0.1:1053`。此前局域网内任何设备都能无鉴权使用你的代理和 DNS；自用默认关闭，需要共享给局域网时在客户端把 `allow-lan` 改 `true` 并删掉 `bind-address`（订阅更新会覆盖本地修改）。存量机器更新脚本后客户端更新一次订阅生效。
+
+## 上一版升级要点（2026.12.26.44）
 
 - 服务端默认 DNS 由明文 UDP（1.1.1.1 / 8.8.8.8）升级为 DoH 三级自动接管：扩展内核的 `type: fallback` DNS 服务器（`dns-fallback`，`strategy: sequential`，总预算 10s）按 Cloudflare `https://1.1.1.1/dns-query`（`dns-1`）→ Google `https://8.8.8.8/dns-query`（`dns-2`）→ Quad9 无过滤版 `https://9.9.9.10/dns-query`（`dns-3`）顺序查询，故障自动换下一个，`dns.final` 指向 `dns-fallback`。均 IP 直连免 bootstrap 并校验 TLS 域名；sequential 平时只问 Cloudflare，不增加查询量。防 VPS 商家/上游窥探或劫持 UDP 53，NAT 机拦截 UDP 53 时走 443 更稳。存量机器更新脚本时仅迁移出厂默认 DNS，自定义 `dns.json` 不动；`server.json` 模板同步。
 
