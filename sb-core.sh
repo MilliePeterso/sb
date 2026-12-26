@@ -17,7 +17,7 @@
 #   Snell v6（流量塑形混淆）
 #   AnyTLS（TLS + 填充方案）
 #   Hysteria2（TLS + Salamander QUIC 混淆）
-#   VMess-WS（Argo 隧道，经 Cloudflare Tunnel 回源）
+#   VLESS-WS（Argo 隧道，经 Cloudflare Tunnel 回源；.42 起由 VMess-WS 升级）
 #
 # Features:
 #   - Auto detect architecture
@@ -30,7 +30,7 @@
 #   - Interactive configuration
 #   - Multi-config management
 #   - Vless-tcp-reality-enc / Vless-xhttp-reality-enc / AnyTLS / Hysteria2 links + Snell 客户端配置
-#   - Argo tunnel（VMess-WS）management via cloudflared
+#   - Argo tunnel（VLESS-WS）management via cloudflared
 #   - WARP split routing via wireguard endpoint
 #   - systemd / crontab（Alpine）
 #   - sb management panel
@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.26.41"
+SCRIPT_VERSION="2026.12.26.42"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -67,6 +67,9 @@ SERVER_IP_FILE="$BASE/server-ip"
 ARGO_BIN="$BASE/argo"
 ARGO_CTL="$BASE/argo-ctl.sh"
 ARGO_MODE_FILE="$BASE/argo-mode"
+# 内部 tag/文件名/WS path 保留 vmess-argo 字样：存量入站文件、链接文件
+# 与 Cloudflare 固定隧道 Public Hostname 配置均按此识别，改名会断存量；
+# 对外节点名与协议已升级为 VLESS-Argo / VLESS-WS（.42）。
 ARGO_INBOUND_FILE="$INBOUND_DIR/vmess-argo.json"
 ARGO_TAG="vmess-argo"
 ARGO_WS_PATH="/vmess-argo"
@@ -3174,7 +3177,7 @@ dns:
 proxies:
 YAMLEOF
 
-# 故障切换顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VMess-Argo
+# 故障切换顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VLESS-Argo
 INBOUND_FILES=""
 for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vmess-argo; do
     [ -f "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
@@ -3200,10 +3203,16 @@ for F in $INBOUND_FILES; do
         snell) NAME="snell" ;;
         anytls) NAME="anytls" ;;
         hysteria2) NAME="hysteria2" ;;
-        vmess-argo) NAME="VMess-Argo" ;;
+        vmess-argo) NAME="VLESS-Argo" ;;
         *) NAME="$TAG" ;;
     esac
     REMARK="${COUNTRY}-${NAME}"
+
+    # Argo 入站已升级为 VLESS-WS，但与 Reality 入站结构完全不同，
+    # 单独分发；尚未迁移的旧 VMess 入站不生成节点，避免发布错协议节点。
+    if [ "$TAG" = "vmess-argo" ] && [ "$TYPE" = "vless" ]; then
+        TYPE="vless-argo"
+    fi
 
     case "$TYPE" in
         vless)
@@ -3353,7 +3362,7 @@ EOF
             printf '      - "%s"\n' "$REMARK" >> "$GROUP_TMP"
             ;;
 
-        vmess)
+        vless-argo)
             [ -f "$LINK_DIR/$TAG.txt" ] && cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
             ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
             [ -n "$ARGO_DOMAIN" ] || continue
@@ -3366,12 +3375,11 @@ EOF
 
             cat >> "$YAML_TMP" <<EOF
   - name: "$REMARK"
-    type: vmess
+    type: vless
     server: "$CFIP"
     port: $CFPORT
     uuid: "$UUID"
-    alterId: 0
-    cipher: auto
+    encryption: "none"
     udp: true
     tls: true
     servername: "$ARGO_DOMAIN"
@@ -3404,13 +3412,13 @@ for _G in hysteria2 vless-tcp-reality-enc xhttp snell anytls; do
     printf '      - "%s-%s"\n' "$COUNTRY" "$_GN" >> "$VIDEO_GROUP_TMP"
 done
 
-# Argo 域名可用时把 VMess-Argo 作为影音社交分组的后备节点
+# Argo 域名可用时把 VLESS-Argo 作为影音社交分组的后备节点
 if [ -f "$BASE/inbounds/vmess-argo.json" ] &&
    [ -n "$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')" ] &&
-   [ "$(jq -r '.type // empty' "$BASE/inbounds/vmess-argo.json" 2>/dev/null)" = "vmess" ]; then
+   [ "$(jq -r '.type // empty' "$BASE/inbounds/vmess-argo.json" 2>/dev/null)" = "vless" ]; then
     _VIDEO_ARGO_TAG="$(jq -r '.tag' "$BASE/inbounds/vmess-argo.json" 2>/dev/null)"
     case "$_VIDEO_ARGO_TAG" in
-        vmess-argo) _VIDEO_ARGO_NAME="VMess-Argo" ;;
+        vmess-argo) _VIDEO_ARGO_NAME="VLESS-Argo" ;;
         *) _VIDEO_ARGO_NAME="$_VIDEO_ARGO_TAG" ;;
     esac
     printf '      - "%s-%s"\n' "$COUNTRY" "$_VIDEO_ARGO_NAME" >> "$VIDEO_GROUP_TMP"
@@ -4035,7 +4043,7 @@ link_file_display_name() {
         snell.txt) printf '%s\n' "Snell v6" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
-        vmess-argo.txt) printf '%s\n' "VMess-Argo" ;;
+        vmess-argo.txt) printf '%s\n' "VLESS-Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -4475,9 +4483,12 @@ install_argo_binary() {
 
 ensure_argo_inbound() {
     if [ -s "$ARGO_INBOUND_FILE" ]; then
-        # 存量修复：补 max_early_data（链接早已宣称 ed=2560，服务端
-        # 缺字段时 early data 实际不生效），并把与 VLESS 共用的 UUID
-        # 换成独立 UUID（Argo 链接泄露不再连带 VLESS 凭据）。
+        # 存量修复/迁移：协议由 VMess-WS 升级为 VLESS-WS（.42，端口/
+        # WS path/UUID 不变，Cloudflare 后台配置不用改；VLESS 本身不
+        # 加密，靠隧道外层 TLS，避免 VMess 与 TLS 双层加密，也不依赖
+        # 客户端时间同步）；补 max_early_data（链接早已宣称 ed=2560，
+        # 服务端缺字段时 early data 实际不生效），并把与 VLESS 共用的
+        # UUID 换成独立 UUID（Argo 链接泄露不再连带 VLESS 凭据）。
         command_exists jq || return 0
         _AU="$(jq -r '.users[0].uuid // empty' "$ARGO_INBOUND_FILE" 2>/dev/null)"
         _NEW_UUID=""
@@ -4495,7 +4506,9 @@ ensure_argo_inbound() {
         fi
         [ -n "$_AU" ] || _NEW_UUID="$(generate_uuid)"
         if jq --arg uuid "${_NEW_UUID:-$_AU}" '
-            .users[0].uuid = $uuid
+            .type = "vless"
+            | .users[0].uuid = $uuid
+            | .users |= map(del(.alterId) | del(.flow))
             | .transport.type = "ws"
             | .transport.path = (.transport.path // "/vmess-argo")
             | .transport.max_early_data = 2560
@@ -4504,7 +4517,7 @@ ensure_argo_inbound() {
             if ! cmp -s "$ARGO_INBOUND_FILE.tmp" "$ARGO_INBOUND_FILE"; then
                 mv -f "$ARGO_INBOUND_FILE.tmp" "$ARGO_INBOUND_FILE"
                 chmod 600 "$ARGO_INBOUND_FILE" 2>/dev/null || true
-                echo "[+] Argo 入站已补齐 max_early_data=2560$([ -n "$_NEW_UUID" ] && echo ' 并换用独立 UUID，请更新订阅')。"
+                echo "[+] Argo 入站已升级为 VLESS-WS 并补齐 max_early_data=2560$([ -n "$_NEW_UUID" ] && echo '，且换用独立 UUID')，请更新订阅。"
             else
                 rm -f "$ARGO_INBOUND_FILE.tmp"
             fi
@@ -4568,7 +4581,7 @@ ensure_argo_inbound() {
         --arg uuid "$_UUID" \
         --arg path "$ARGO_WS_PATH" \
         '{
-            type: "vmess",
+            type: "vless",
             tag: $tag,
             listen: "127.0.0.1",
             listen_port: $port,
@@ -5196,7 +5209,7 @@ EOF
 }
 
 # 优选域名/IP（CFIP/CFPORT）：默认关闭（空=用隧道域名:443），
-# 设置后 VMess 链接与 Clash 订阅的 server/port 改用优选值，
+# 设置后 VLESS 链接与 Clash 订阅的 server/port 改用优选值，
 # host/sni 仍为隧道域名。两处生成器共读 argo-cfip/argo-cfport 文件。
 set_cfip() {
     _CFIP="$(normalize_domain "$1")"
@@ -6700,7 +6713,7 @@ link_file_display_name() {
         snell.txt) printf '%s\n' "Snell v6" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
-        vmess-argo.txt) printf '%s\n' "VMess-Argo" ;;
+        vmess-argo.txt) printf '%s\n' "VLESS-Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -7929,7 +7942,7 @@ for FILE in "$BASE/inbounds"/*.json; do
         snell) NAME="snell" ;;
         anytls) NAME="anytls" ;;
         hysteria2) NAME="hysteria2" ;;
-        vmess-argo) NAME="VMess-Argo" ;;
+        vmess-argo) NAME="VLESS-Argo" ;;
         *) NAME="$TAG" ;;
     esac
 
@@ -7974,41 +7987,22 @@ for FILE in "$BASE/inbounds"/*.json; do
                     "vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}" \
                     > "$LINK_DIR/$TAG.txt"
             fi
+        elif [ "$TAG" = "vmess-argo" ]; then
+            # Argo VLESS-WS（.42 起由 VMess-WS 升级）：encryption=none，
+            # 靠 Cloudflare 边缘 TLS；WS path 保持 /vmess-argo 不变。
+            # 无可用隧道域名时不生成链接（与旧 VMess 行为一致）。
+            # 优选域名/IP（默认关闭）：server/port 用优选值，host/sni 不变。
+            ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
+            if [ -n "$ARGO_DOMAIN" ]; then
+                CFIP="$(sed -n '1p' "$CFIP_FILE" 2>/dev/null | tr -d ' \r\n')"
+                CFPORT="$(sed -n '1p' "$CFPORT_FILE" 2>/dev/null | tr -d ' \r\n')"
+                case "$CFIP" in ''|*[!A-Za-z0-9.-]*) CFIP="$ARGO_DOMAIN"; CFPORT=443 ;; esac
+                case "$CFPORT" in ''|*[!0-9]*) CFPORT=443 ;; esac
+                printf '%s\n' \
+                    "vless://${UUID}@${CFIP}:${CFPORT}?encryption=none&security=tls&sni=${ARGO_DOMAIN}&fp=firefox&type=ws&host=${ARGO_DOMAIN}&path=%2Fvmess-argo%3Fed%3D2560#${REMARK}" \
+                    > "$LINK_DIR/$TAG.txt"
+            fi
         fi
-        ;;
-
-    vmess)
-
-        UUID="$(jq -r '.users[0].uuid' "$FILE")"
-        ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
-        [ -n "$ARGO_DOMAIN" ] || continue
-
-        CFIP="$(sed -n '1p' "$CFIP_FILE" 2>/dev/null | tr -d ' \r\n')"
-        CFPORT="$(sed -n '1p' "$CFPORT_FILE" 2>/dev/null | tr -d ' \r\n')"
-        case "$CFIP" in ''|*[!A-Za-z0-9.-]*) CFIP="$ARGO_DOMAIN"; CFPORT=443 ;; esac
-        case "$CFPORT" in ''|*[!0-9]*) CFPORT=443 ;; esac
-
-        VMESS_JSON="$(jq -cn \
-            --arg v "2" \
-            --arg ps "$REMARK" \
-            --arg add "$CFIP" \
-            --arg port "$CFPORT" \
-            --arg id "$UUID" \
-            --arg aid "0" \
-            --arg scy "auto" \
-            --arg net "ws" \
-            --arg type "none" \
-            --arg host "$ARGO_DOMAIN" \
-            --arg path "/vmess-argo?ed=2560" \
-            --arg tls "tls" \
-            --arg sni "$ARGO_DOMAIN" \
-            --arg alpn "" \
-            --arg fp "firefox" \
-            --arg allowInsecure "false" \
-            '{v:$v,ps:$ps,add:$add,port:$port,id:$id,aid:$aid,scy:$scy,net:$net,type:$type,host:$host,path:$path,tls:$tls,sni:$sni,alpn:$alpn,fp:$fp,allowInsecure:$allowInsecure}')" || continue
-
-        VMESS_B64="$(printf '%s' "$VMESS_JSON" | base64 | tr -d '\r\n')"
-        printf 'vmess://%s\n' "$VMESS_B64" > "$LINK_DIR/$TAG.txt"
         ;;
 
     snell)
@@ -8194,7 +8188,7 @@ initial_setup() {
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended / sing-box-extended-lite${C_RESET}（按内存自动选择；低于128MB用裁剪版，128MB及以上用完整版）"
     printf '%b\n' "  协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
-    printf '%b\n' "  Argo: ${C_CYAN}VMess-WS（Cloudflare Tunnel）${C_RESET}"
+    printf '%b\n' "  Argo: ${C_CYAN}VLESS-WS（Cloudflare Tunnel）${C_RESET}"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
     if [ "${AUTO_INSTALL:-0}" = "1" ]; then
         printf '%b\n' "  ${C_CYAN}自动安装：使用默认配置（自签证书、默认 SNI、Hysteria2 不限速）${C_RESET}"

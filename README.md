@@ -1,8 +1,8 @@
 # sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
 
-附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
+附加功能：Argo 隧道（VLESS-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.26.41`；`acme.sh` 为 `2026.12.26.11`
+当前 `sb.sh` 版本：`2026.12.26.42`；`acme.sh` 为 `2026.12.26.11`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -37,7 +37,7 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 sb
 ```
 
-脚本会创建 `sb` 命令；安装时按内存自动选择内核：低于 128MB 下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，128MB 及以上下载 [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VMess-WS）。
+脚本会创建 `sb` 命令；安装时按内存自动选择内核：低于 128MB 下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，128MB 及以上下载 [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VLESS-WS）。
 
 自动化安装可用 `SB_KERNEL=lite` 或 `SB_KERNEL=full` 强制指定内核模式；不设置时按内存自动识别（NAT 内存读数异常时也可强制指定）。
 
@@ -54,19 +54,20 @@ sb
 
 - 安装时内存低于 128MB 会自动使用 `sing-box-extended-lite`，当前五个核心协议全部保留；它不含 gVisor，因此 WARP 不可用。128MB 及以上自动使用 `sing-box-extended` 完整模式，也可在菜单 `9` 手动切换。
 - 内存识别会参考容器 cgroup 与 OpenVZ 内存上限；cgroup/OpenVZ 以 128MB 为界，等于或大于使用完整版；MemTotal 不含内核/固件保留，仍以 112MiB 作为名义 128MB 的下界。
-- 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `5` 手动启动（低内存机器不建议启动）。
+- 低内存模式下 Argo 的 `cloudflared` 组件和 `VLESS-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `5` 手动启动（低内存机器不建议启动）。
 - 内存设置：`GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800、watchdog；低内存模式不后台联网探测，也不为检测 WARP 启动 `sing-box version`。
 - 菜单 `9` 可在 `sing-box-extended-lite` 与 `sing-box-extended` 之间更新/切换；切换到低内存模式时会停止 Argo 并关闭其开机自启（之后可在菜单 `5` 手动启动）；切回完整模式后可手动启动 Argo。存在 WARP 配置时会先确认并移除。
 
 ## Argo 隧道
 
 - `5. Argo隧道管理`：启动、停止、重启、添加固定隧道、切换回临时隧道、自动扫描可用临时域名。
-- 安装时自动准备 `cloudflared` 和本机 `VMess + WebSocket` 入站（仅监听 `127.0.0.1:8001`，由 Cloudflare Tunnel 回源）。低内存模式准备组件但不自动启动、不设置开机自启；完整模式自动启动。
-- 临时隧道由后台守护循环自动创建并扫描：优先使用 cloudflared `auto` 协议，失败时在 `auto / http2 / quic` 之间轮换；只有日志出现隧道域名、连接已注册且域名 DNS 已发布后才写入节点。失败会自动重建重试；启动、重启、开机或断线后都会自动刷新 `VMess-Argo` 节点和订阅。
+- 安装时自动准备 `cloudflared` 和本机 `VLESS + WebSocket` 入站（仅监听 `127.0.0.1:8001`，由 Cloudflare Tunnel 回源；2026.12.26.42 起由 VMess-WS 升级为 VLESS-WS，端口、WS path `/vmess-argo` 与 UUID 均不变，Cloudflare 后台配置不用改）。低内存模式准备组件但不自动启动、不设置开机自启；完整模式自动启动。
+- 临时隧道由后台守护循环自动创建并扫描：优先使用 cloudflared `auto` 协议，失败时在 `auto / http2 / quic` 之间轮换；只有日志出现隧道域名、连接已注册且域名 DNS 已发布后才写入节点。失败会自动重建重试；启动、重启、开机或断线后都会自动刷新 `VLESS-Argo` 节点和订阅。
 - 固定隧道 token 可直接粘贴 Cloudflare 安装命令自动提取；切换前会验证隧道就绪（Registered + 域名可解析），失败恢复旧配置不发布节点。Cloudflare 后台 Public Hostname 请指向 `http://127.0.0.1:8001`（实际回源端口以菜单提示为准）。
 - Argo 菜单 `7` 可设置优选域名/IP（CFIP/CFPORT，默认关闭）：节点 server 改用优选值，host/sni 仍为隧道域名，链接与 Clash 订阅同步生效。
 - 固定隧道支持 token 或 JSON 凭据；需要先在 Cloudflare 把对应域名指向该隧道。
-- 没有可用的 Argo 域名时不会生成 `VMess-Argo` 节点。
+- 没有可用的 Argo 域名时不会生成 `VLESS-Argo` 节点。
+- 协议升级说明：VLESS 本身不加密（`encryption=none`），靠 Cloudflare 边缘 TLS，避免 VMess 与 TLS 双层加密，也不依赖客户端时间同步，与核心协议统一为 VLESS 族。存量机器更新脚本（面板选 `10`）时入站自动迁移为 VLESS 并刷新链接/订阅，客户端需更新一次订阅；旧 VMess 节点在迁移后失效。内部入站文件名/tag 与 WS path 保留 `vmess-argo` 字样仅为存量兼容，不影响使用。
 
 ## WARP 分流
 
@@ -83,10 +84,10 @@ sb
 
 `3. 节点信息｜订阅` 显示：
 
-- Clash/Mihomo：`http://<服务器IP>:<订阅端口>/<token>/clash.yaml`（五个核心协议；Argo 可用时含 `VMess-Argo`）
-- v2ray：`http://<服务器IP>:<订阅端口>/<token>/v2ray`（Base64，不含 Snell v6；Argo 可用时含 `VMess-Argo`）
+- Clash/Mihomo：`http://<服务器IP>:<订阅端口>/<token>/clash.yaml`（五个核心协议；Argo 可用时含 `VLESS-Argo`）
+- v2ray：`http://<服务器IP>:<订阅端口>/<token>/v2ray`（Base64，不含 Snell v6；Argo 可用时含 `VLESS-Argo`）
 
-节点顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VMess-Argo（Argo 域名可用时）。Clash 的 `🖥️影音社交` 分组在 Argo 域名可用时也会包含 VMess-Argo（排在核心协议之后）。订阅路径带随机 token，IPv6 地址自动加方括号。Clash 订阅另含 fake-ip DNS、GEOSITE/GEOIP/anti-AD 规则和故障切换组；故障切换组与 `🖥️影音社交` 组每 5 秒后台测速，并设 `max-failed-times: 1`，实际连接失败会更快触发健康检查，随后只在节点探测失败时按顺序切换，不按延迟高低改选。客户端需加载 GeoIP/GeoSite 数据库。客户端要求：Mihomo 1.19.34+；v2rayN 使用 Xray-core 25.9.5+（均需支持 XHTTP / VLESS Encryption）。
+节点顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VLESS-Argo（Argo 域名可用时）。Clash 的 `🖥️影音社交` 分组在 Argo 域名可用时也会包含 VLESS-Argo（排在核心协议之后）。订阅路径带随机 token，IPv6 地址自动加方括号。Clash 订阅另含 fake-ip DNS、GEOSITE/GEOIP/anti-AD 规则和故障切换组；故障切换组与 `🖥️影音社交` 组每 5 秒后台测速，并设 `max-failed-times: 1`，实际连接失败会更快触发健康检查，随后只在节点探测失败时按顺序切换，不按延迟高低改选。客户端需加载 GeoIP/GeoSite 数据库。客户端要求：Mihomo 1.19.34+；v2rayN 使用 Xray-core 25.9.5+（均需支持 XHTTP / VLESS Encryption）。
 
 ## 协议与混淆
 
@@ -97,7 +98,7 @@ sb
 | Snell v6 | TCP 40445 | `mode: default` 流量塑形 |
 | AnyTLS | TCP 40446 | TLS + AnyTLS 填充方案 |
 | Hysteria2 | UDP 40447 | TLS + Salamander 混淆 |
-| VMess-Argo（附加） | 本机 TCP 8001（Cloudflare Tunnel 回源） | VMess + WebSocket + TLS（Cloudflare 边缘） |
+| VLESS-Argo（附加） | 本机 TCP 8001（Cloudflare Tunnel 回源） | VLESS + WebSocket + TLS（Cloudflare 边缘，`encryption=none`） |
 
 节点备注格式：`<出口国家简称>-<协议名>`。
 
@@ -132,7 +133,11 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 - Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
 - `server.json` / `client.json` 仅是手动部署示例。
 
-## 本版升级要点（2026.12.26.41）
+## 本版升级要点（2026.12.26.42）
+
+- Argo 协议纯升级：VMess-WS → VLESS-WS。去双层加密（VLESS `encryption=none`，靠 Cloudflare 边缘 TLS）、不依赖客户端时间同步、与核心协议统一为 VLESS 族。回源端口 `127.0.0.1:8001`、WS path `/vmess-argo?ed=2560`、Argo 独立 UUID 全部不变，固定隧道 Public Hostname 与临时隧道配置均不用改。节点改名 `VLESS-Argo`，v2ray 链接改为 `vless://` 格式，Clash/Mihomo 改为 `type: vless` + `ws-opts`（含 `max-early-data: 2560`）；手动优选 CFIP/CFPORT 行为不变。存量机器面板选 `10` 更新脚本时入站自动迁移并刷新订阅，客户端请更新一次订阅。本版未改 WARP、自动扫描、订阅分发与五个核心协议。
+
+## 上一版升级要点（2026.12.26.41）
 
 - Reality dest/SNI 与证书 SNI 解耦（独立保存于 `/etc/sing-box/reality-sni`）：切 acme/外部真证书不再污染 Reality；已被污染的存量机器更新脚本时自动恢复。IP 证书按 IP SAN 解析 SNI，泛域名证书要求填写具体主机名，外部证书应用前校验有效期/配对/SAN 覆盖。
 - Hysteria2 链接的 `pinSHA256` 只用于自签证书，真证书续期不再使链接失效；AnyTLS/Hy2 链接 `insecure` 与 `allowInsecure` 双写。存量自签证书更新时一次性轮换为本机 ECDSA P-384（旧证书有备份），请更新订阅。
@@ -141,7 +146,7 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 - 回国屏蔽 geoip-cn 规则集每周自动刷新（周一 04:17 cron，维护期间跳过）。
 - 新增可选优选域名/IP（Argo 菜单 7，默认关闭）与自备 socks5/http 落地出站（分流菜单 3-5，默认不启用）。
 
-## 上一版升级要点（2026.12.26.40）
+## 2026.12.26.40 升级要点
 
 - 内核 / cloudflared / jq 下载均按 GitHub Release 的 SHA-256 digest（或上游 `sha256sum.txt`）校验后才安装；校验失败保留原有组件。`cloudflared` 在更新脚本时会自动检查并升级到最新正式版。
 - WARP 远程规则集由已弃用的 `download_detour` 迁移到 sing-box 1.14 的 `http_clients` / `route.default_http_client`（旧字段将于 1.16 移除）；已有 `warp-route.json` 会自动迁移。
