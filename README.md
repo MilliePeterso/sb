@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.26.47`。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.48`。
 
 ## 安装
 
@@ -65,7 +65,7 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 - WARP 分流（菜单 `7`，需完整模式）：OpenAI / Claude / Gemini / Google / TikTok / Twitter / YouTube / Netflix / Telegram；也可加自备 socks5/http 落地出站。
 - 服务端 DNS：DoH 三级自动接管 Cloudflare → Google → Quad9 无过滤版，故障自动切换（总超时 10s）；自定义 `dns.json` 不会被迁移覆盖。
 - 证书：自签（本机生成 ECDSA P-384）/ 外部目录 / acme 真证书（菜单 `8`）；Reality SNI 与证书 SNI 独立，换证书不影响 Reality。
-- 回国屏蔽：非 CN 出口时自动开启，规则集每周刷新；私网/特殊段拒绝与回国屏蔽均先解析域名再匹配，域名形态也生效。
+- 回国屏蔽：非 CN 出口时自动开启，规则集每周刷新，更新先经内核校验、失败自动保留旧版；私网/特殊段拒绝与回国屏蔽均先解析域名再匹配，域名形态也生效。
 - 下载的内核 / cloudflared / jq 均做 SHA-256 校验，失败保留原组件。
 
 ## 文件

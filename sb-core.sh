@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.26.47"
+SCRIPT_VERSION="2026.12.27.48"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -4322,8 +4322,10 @@ install_block_cn_helper() {
 BASE="${BLOCK_CN_BASE:-/etc/sing-box}"
 RULE_DIR="$BASE/rule-set"
 SRS="$RULE_DIR/geoip-cn.srs"
+SRS_BAK="$SRS.bak"
 ROUTE="$BASE/route.json"
 DNS_FILE="$BASE/dns.json"
+BIN="${BLOCK_CN_BIN:-/usr/local/bin/sing-box}"
 
 CN_RESTART_HINT="（重启服务后生效）"
 [ "${SB_BLOCK_CN_AUTO_RESTART:-0}" = "1" ] && CN_RESTART_HINT=""
@@ -4343,6 +4345,27 @@ block_cn_urls() {
         "https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs"
 }
 
+# 校验新规则集：魔数+大小之外，内核存在时再用内核实际加载一遍
+# （rule-set match 会完整解析二进制规则集，截断/损坏文件直接报错）。
+# 内核不存在（如首次安装顺序）时降级为魔数+大小，不阻断首次开启。
+# 校验进程带内存分档值，避免 64MB 机器上与运行中的 sing-box 抢内存。
+block_cn_validate() {
+
+    # .srs 是二进制格式，前三字节固定为 SRS
+    [ "$(dd if="$1" bs=1 count=3 2>/dev/null)" = "SRS" ] || return 1
+
+    SIZE="$(wc -c < "$1" 2>/dev/null | tr -d ' ')"
+
+    [ -n "$SIZE" ] && [ "$SIZE" -gt 1024 ] || return 1
+
+    if [ -x "$BIN" ]; then
+        GOMEMLIMIT="$(cat "$BASE/gomemlimit" 2>/dev/null || echo 24MiB)" \
+            "$BIN" rule-set match -f binary "$1" 223.5.5.5 >/dev/null 2>&1 || return 1
+    fi
+
+    return 0
+}
+
 block_cn_download() {
 
     mkdir -p "$RULE_DIR" 2>/dev/null || return 1
@@ -4359,12 +4382,14 @@ block_cn_download() {
             wget -q -O "$TMPD" "$U" 2>/dev/null || { rm -f "$TMPD"; continue; }
         fi
 
-        # .srs 是二进制格式，前三字节固定为 SRS
-        [ "$(dd if="$TMPD" bs=1 count=3 2>/dev/null)" = "SRS" ] || { rm -f "$TMPD"; continue; }
+        if ! block_cn_validate "$TMPD"; then
+            echo "[!] 新规则集校验失败（$U），保留现有规则集，尝试下一个源。"
+            rm -f "$TMPD"
+            continue
+        fi
 
-        SIZE="$(wc -c < "$TMPD" 2>/dev/null | tr -d ' ')"
-
-        [ -n "$SIZE" ] && [ "$SIZE" -gt 1024 ] || { rm -f "$TMPD"; continue; }
+        # 校验通过才替换；现行文件留一份备份，重启失败时可回滚。
+        [ -s "$SRS" ] && cp -f "$SRS" "$SRS_BAK" 2>/dev/null || true
 
         mv -f "$TMPD" "$SRS" || { rm -f "$TMPD"; return 1; }
 
@@ -4421,6 +4446,7 @@ block_cn_status() {
         if [ -s "$SRS" ]; then
             echo "  规则集：$SRS"
             echo "          更新时间 $(date -r "$SRS" '+%Y-%m-%d %H:%M' 2>/dev/null || echo 未知)，$(wc -c < "$SRS" 2>/dev/null | tr -d ' ') 字节"
+            [ -s "$SRS_BAK" ] && echo "          备份：$SRS_BAK（更新/重启失败时自动回滚）"
         else
             echo "  [!] 规则集缺失：$SRS（配置将无法通过校验，建议关闭后重新开启）"
         fi
@@ -4491,7 +4517,8 @@ block_cn_menu() {
 }
 
 # 每周 cron 刷新：仅开启状态执行；维护锁存在时跳过，避免与更新脚本/
-# 配置校验的停机窗口冲突。更新后重启服务使新规则集生效。
+# 配置校验的停机窗口冲突。下载/校验失败不重启、保留旧规则集；
+# 更新成功才重启使新规则集生效，重启失败用备份回滚并再次拉起。
 block_cn_cron_update() {
     [ -f "$ROUTE" ] || return 0
     if [ -s "$BASE/.maintenance" ]; then
@@ -4504,12 +4531,23 @@ block_cn_cron_update() {
     block_cn_download || return 1
     if command -v systemctl >/dev/null 2>&1 &&
        systemctl is-active --quiet sing-box 2>/dev/null; then
-        systemctl restart sing-box >/dev/null 2>&1 || true
+        if ! systemctl restart sing-box >/dev/null 2>&1; then
+            if [ -s "$SRS_BAK" ]; then
+                cp -f "$SRS_BAK" "$SRS" 2>/dev/null || true
+                systemctl restart sing-box >/dev/null 2>&1 || true
+            fi
+            return 1
+        fi
     elif command -v pgrep >/dev/null 2>&1 && pgrep -f '^/usr/local/bin/sing-box' >/dev/null 2>&1; then
         printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null || true
         kill $(pgrep -f '^/usr/local/bin/sing-box') 2>/dev/null || true
         sleep 1
         GOMEMLIMIT="$(cat "$BASE/gomemlimit" 2>/dev/null || echo 24MiB)" nohup /usr/local/bin/sing-box run -c "$BASE/config.json" >/dev/null 2>&1 &
+        sleep 1
+        if ! pgrep -f '^/usr/local/bin/sing-box' >/dev/null 2>&1 && [ -s "$SRS_BAK" ]; then
+            cp -f "$SRS_BAK" "$SRS" 2>/dev/null || true
+            GOMEMLIMIT="$(cat "$BASE/gomemlimit" 2>/dev/null || echo 24MiB)" nohup /usr/local/bin/sing-box run -c "$BASE/config.json" >/dev/null 2>&1 &
+        fi
         rm -f "$BASE/.maintenance"
     fi
     return 0
