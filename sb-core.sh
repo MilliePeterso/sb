@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.57"
+SCRIPT_VERSION="2026.12.27.58"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -6590,7 +6590,7 @@ argo_menu() {
         _CFPORT_NOW="$(sed -n '1p' "$CFPORT_FILE" 2>/dev/null | tr -d ' \r\n')"
         printf '%b\n' "${C_GREEN}7. 设置优选域名/IP (CFIP)${C_RESET} 当前: ${_CFIP_NOW:-未设置（用隧道域名）}${_CFPORT_NOW:+:$_CFPORT_NOW}"
         printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
-        printf '%b\n' "==============="
+        printf '%b\n' "＝＝＝＝＝＝＝＝"
         printf '%b' "${C_PURPLE}请输入选择(0-7): ${C_RESET}"
         if ! IFS= read -r _CHOICE; then
             echo
@@ -8396,7 +8396,7 @@ client_address_menu() {
     service_restart
     echo "客户端地址已切换为：$_NEW"
     echo "分享链接和订阅已经按新地址重新生成。"
-    echo "请回到 [4] 节点信息‖订阅 查看新的订阅地址。"
+    echo "请回到 [4] 订阅|节点信息 查看新的订阅地址。"
 }
 
 list_link_files_in_protocol_order() {
@@ -8976,7 +8976,7 @@ warp_manage() {
         printf '%b\n' "${C_GREEN}4. 删除自备落地出站${C_RESET}"
         printf '%b\n' "${C_GREEN}5. 设置全局出站${C_RESET}"
         printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
-        printf '%b\n' "==============="
+        printf '%b\n' "＝＝＝＝＝＝＝＝"
         printf '%b' "${C_PURPLE}请输入选择(0-5): ${C_RESET}"
         if ! IFS= read -r _WMENU; then
             echo
@@ -9491,9 +9491,9 @@ kernel_script_menu() {
 
 node_subscription_menu() {
     while :; do
-        ui_title "节点信息 / 订阅"
+        ui_title "订阅|节点信息"
         echo
-        menu_line "$C_GREEN" 1 "节点信息‖订阅"
+        menu_line "$C_GREEN" 1 "订阅|节点信息"
         menu_line "$C_YELLOW" 2 "V4/V6订阅切换"
         echo
         menu_line "$C_RED" 0 "返回"
@@ -9624,18 +9624,18 @@ while :; do
     echo
     menu_line "$C_GREEN" 1 "安装sing-box"
     menu_line "$C_RED" 2 "卸载sing-box"
-    printf '%b\n' "==============="
+    printf '%b\n' "＝＝＝＝＝＝＝＝"
     menu_line "$C_GREEN" 3 "回国流量屏蔽"
-    menu_line "$C_GREEN" 4 "节点信息‖订阅"
-    printf '%b\n' "==============="
+    menu_line "$C_GREEN" 4 "订阅|节点信息"
+    printf '%b\n' "＝＝＝＝＝＝＝＝"
     menu_line "$C_GREEN" 5 "Argo隧道管理"
     menu_line "$C_GREEN" 6 "WARP分流管理"
-    printf '%b\n' "==============="
+    printf '%b\n' "＝＝＝＝＝＝＝＝"
     menu_line "$C_GREEN" 7 "证书管理"
     menu_line "$C_PURPLE" 8 "内核/脚本管理"
-    printf '%b\n' "==============="
+    printf '%b\n' "＝＝＝＝＝＝＝＝"
     menu_line "$C_RED" 0 "退出脚本"
-    printf '%b\n' "==========="
+    printf '%b\n' "＝＝＝＝＝＝＝＝"
     printf '%b' "${C_PURPLE}请输入选择(0-8): ${C_RESET}"
     if ! IFS= read -r MENU; then
         echo
