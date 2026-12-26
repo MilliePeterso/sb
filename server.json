@@ -6,17 +6,60 @@
   "dns": {
     "servers": [
       {
-        "type": "udp",
+        "type": "https",
         "tag": "dns-1",
-        "server": "1.1.1.1"
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "cloudflare-dns.com"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "cloudflare-dns.com"
+        }
       },
       {
-        "type": "udp",
+        "type": "https",
         "tag": "dns-2",
-        "server": "8.8.8.8"
+        "server": "8.8.8.8",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns.google"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "dns.google"
+        }
+      },
+      {
+        "type": "https",
+        "tag": "dns-3",
+        "server": "9.9.9.10",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns10.quad9.net"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "dns10.quad9.net"
+        }
+      },
+      {
+        "type": "fallback",
+        "tag": "dns-fallback",
+        "servers": [
+          "dns-1",
+          "dns-2",
+          "dns-3"
+        ],
+        "strategy": "sequential",
+        "timeout": "10s"
       }
     ],
-    "final": "dns-1",
+    "final": "dns-fallback",
     "optimistic": true,
     "timeout": "5s"
   },

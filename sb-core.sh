@@ -39,7 +39,7 @@
 set -u
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.26.43"
+SCRIPT_VERSION="2026.12.26.44"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2223,31 +2223,93 @@ ensure_default_dns() {
 
     DNS_FILE="$BASE/dns.json"
 
+    # 服务端默认 DNS：DoH 三级自动接管。扩展内核支持 type:fallback
+    # DNS 服务器（sequential：按序查询，失败自动换下一个），故
+    # Cloudflare(dns-1) -> Google(dns-2) -> Quad9 无过滤版(dns-3) 故障自动
+    # 切换，final 指向 dns-fallback。全部 IP 直连免 bootstrap 并校验
+    # TLS 域名；明文 UDP 53 易被 VPS 商家/上游窥探或劫持，NAT 机
+    # 还可能拦截，DoH 走 443 更稳。sequential 平时只问 Cloudflare，
+    # 不增加查询量与泄露面；optimistic 缓存 + store_dns 使握手开销
+    # 可忽略。DNS 不走 WARP（WARP 挂了不连带解析全灭）。
     if [ -s "$DNS_FILE" ]; then
-        # 旧版单 DNS 默认 1.1.1.1 / 8.8.8.8 自动升级为双 DNS；其他自定义配置保留
-        if command_exists jq && jq -e '.dns.servers | type == "array" and length == 1 and (.[0].server == "1.1.1.1" or .[0].server == "8.8.8.8")' "$DNS_FILE" >/dev/null 2>&1; then
-            :
-        elif command_exists jq && jq -e '
-            (.dns.servers | type == "array" and length == 2
-             and .[0].server == "1.1.1.1" and .[1].server == "8.8.8.8")
-            and (.dns.optimistic == null or .dns.timeout == null
-                 or .dns.independent_cache != null)
+        command_exists jq || return 0
+        # 仅迁移出厂默认（旧单/双 UDP、.44 双 DoH、已是新三级默认补
+        # 字段）；其他自定义配置一律保留。保留改过的 optimistic/timeout。
+        if jq -e '
+            (.dns.servers | type == "array") and (
+              ((.dns.servers | length) == 1
+               and ((.dns.servers[0].type // "udp") == "udp")
+               and (.dns.servers[0].server == "1.1.1.1"
+                    or .dns.servers[0].server == "8.8.8.8"))
+              or ((.dns.servers | length) == 2
+               and ((.dns.servers[0].type // "udp") == "udp")
+               and ((.dns.servers[1].type // "udp") == "udp")
+               and .dns.servers[0].server == "1.1.1.1"
+               and .dns.servers[1].server == "8.8.8.8")
+              or ((.dns.servers | length) == 2
+               and .dns.servers[0].type == "https"
+               and .dns.servers[0].server == "1.1.1.1"
+               and .dns.servers[1].type == "https"
+               and .dns.servers[1].server == "8.8.8.8")
+              or ((.dns.servers | length) == 4
+               and .dns.servers[3].type == "fallback"
+               and .dns.servers[3].tag == "dns-fallback")
+            )
         ' "$DNS_FILE" >/dev/null 2>&1; then
-            # 仍是出厂双 DNS 默认：补上 1.14 的 optimistic / timeout，
-            # 并去掉已弃用的 independent_cache（1.16 移除）。
-            if jq '.dns.optimistic = (.dns.optimistic // true)
-                   | .dns.timeout = (.dns.timeout // "5s")
-                   | del(.dns.independent_cache)' \
-                "$DNS_FILE" > "$DNS_FILE.tmp" 2>/dev/null; then
-                mv -f "$DNS_FILE.tmp" "$DNS_FILE"
-                chmod 600 "$DNS_FILE" 2>/dev/null || true
+            if jq '
+                .dns.servers = [
+                  {
+                    "type": "https",
+                    "tag": "dns-1",
+                    "server": "1.1.1.1",
+                    "server_port": 443,
+                    "path": "/dns-query",
+                    "headers": {"Host": "cloudflare-dns.com"},
+                    "tls": {"enabled": true, "server_name": "cloudflare-dns.com"}
+                  },
+                  {
+                    "type": "https",
+                    "tag": "dns-2",
+                    "server": "8.8.8.8",
+                    "server_port": 443,
+                    "path": "/dns-query",
+                    "headers": {"Host": "dns.google"},
+                    "tls": {"enabled": true, "server_name": "dns.google"}
+                  },
+                  {
+                    "type": "https",
+                    "tag": "dns-3",
+                    "server": "9.9.9.10",
+                    "server_port": 443,
+                    "path": "/dns-query",
+                    "headers": {"Host": "dns10.quad9.net"},
+                    "tls": {"enabled": true, "server_name": "dns10.quad9.net"}
+                  },
+                  {
+                    "type": "fallback",
+                    "tag": "dns-fallback",
+                    "servers": ["dns-1", "dns-2", "dns-3"],
+                    "strategy": "sequential",
+                    "timeout": "10s"
+                  }
+                ]
+                | .dns.final = "dns-fallback"
+                | .dns.optimistic = (.dns.optimistic // true)
+                | .dns.timeout = (.dns.timeout // "5s")
+                | del(.dns.independent_cache)
+            ' "$DNS_FILE" > "$DNS_FILE.tmp" 2>/dev/null; then
+                if cmp -s "$DNS_FILE.tmp" "$DNS_FILE"; then
+                    rm -f "$DNS_FILE.tmp"
+                else
+                    mv -f "$DNS_FILE.tmp" "$DNS_FILE"
+                    chmod 600 "$DNS_FILE" 2>/dev/null || true
+                    echo "[+] 服务端 DNS 已升级为 DoH 自动接管（Cloudflare -> Google -> Quad9）。"
+                fi
             else
                 rm -f "$DNS_FILE.tmp"
             fi
-            return 0
-        else
-            return 0
         fi
+        return 0
     fi
 
     cat > "$DNS_FILE" <<'EOF'
@@ -2255,22 +2317,66 @@ ensure_default_dns() {
   "dns": {
     "servers": [
       {
-        "type": "udp",
+        "type": "https",
         "tag": "dns-1",
-        "server": "1.1.1.1"
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "cloudflare-dns.com"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "cloudflare-dns.com"
+        }
       },
       {
-        "type": "udp",
+        "type": "https",
         "tag": "dns-2",
-        "server": "8.8.8.8"
+        "server": "8.8.8.8",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns.google"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "dns.google"
+        }
+      },
+      {
+        "type": "https",
+        "tag": "dns-3",
+        "server": "9.9.9.10",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns10.quad9.net"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "dns10.quad9.net"
+        }
+      },
+      {
+        "type": "fallback",
+        "tag": "dns-fallback",
+        "servers": [
+          "dns-1",
+          "dns-2",
+          "dns-3"
+        ],
+        "strategy": "sequential",
+        "timeout": "10s"
       }
     ],
-    "final": "dns-1",
+    "final": "dns-fallback",
     "optimistic": true,
     "timeout": "5s"
   }
 }
 EOF
+    chmod 600 "$DNS_FILE" 2>/dev/null || true
 }
 
 # ==========================================================
