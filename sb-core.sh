@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.50"
+SCRIPT_VERSION="2026.12.27.51"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2568,6 +2568,54 @@ ensure_default_dns() {
     # 可忽略。DNS 不走 WARP（WARP 挂了不连带解析全灭）。
     if [ -s "$DNS_FILE" ]; then
         command_exists jq || return 0
+        # 先确认整个文件是出厂 DNS 形状：顶层只含 dns，dns 内没有自定义
+        # 规则/额外字段，服务器键集、标签和 final 也匹配默认模板。这样
+        # 即使自定义 DNS 使用 1.1.1.1/8.8.8.8，也不会被下面的默认迁移改写。
+        if ! jq -e '
+            def udp: ((.type // "udp") == "udp")
+                and ((keys_unsorted - ["type", "tag", "server"]) | length == 0);
+            def doh: (.type == "https")
+                and ((keys_unsorted - ["type", "tag", "server", "server_port", "path", "headers", "tls"]) | length == 0);
+            def fallback: (.type == "fallback")
+                and ((keys_unsorted - ["type", "tag", "servers", "strategy", "timeout"]) | length == 0);
+            def tags1: (.dns.servers | length) == 1
+                and .dns.servers[0].tag == "dns-1" and .dns.final == "dns-1";
+            def tags2: (.dns.servers | length) == 2
+                and .dns.servers[0].tag == "dns-1"
+                and .dns.servers[1].tag == "dns-2" and .dns.final == "dns-1";
+            def tags4: (.dns.servers | length) == 4
+                and .dns.servers[0].tag == "dns-1"
+                and .dns.servers[1].tag == "dns-2"
+                and .dns.servers[2].tag == "dns-3"
+                and .dns.servers[3].tag == "dns-fallback"
+                and .dns.final == "dns-fallback";
+            (. | type == "object")
+            and ((keys_unsorted - ["dns"]) | length == 0)
+            and (.dns | type == "object")
+            and ((.dns | keys_unsorted -
+                ["servers", "final", "optimistic", "timeout", "independent_cache"]) | length == 0)
+            and (.dns.servers | type == "array")
+            and all(.dns.servers[]; (udp or doh or fallback))
+            and (
+                tags1
+                or tags2
+                or (
+                    tags4
+                    and .dns.servers[0].type == "https"
+                    and .dns.servers[0].server == "1.1.1.1"
+                    and .dns.servers[1].type == "https"
+                    and .dns.servers[1].server == "8.8.8.8"
+                    and .dns.servers[2].type == "https"
+                    and .dns.servers[2].server == "9.9.9.10"
+                    and .dns.servers[3].type == "fallback"
+                    and .dns.servers[3].servers == ["dns-1", "dns-2", "dns-3"]
+                    and .dns.servers[3].strategy == "sequential"
+                )
+            )
+        ' "$DNS_FILE" >/dev/null 2>&1; then
+            return 0
+        fi
+
         # 仅迁移出厂默认（旧单/双 UDP、.44 双 DoH、已是新三级默认补
         # 字段）；其他自定义配置一律保留。保留改过的 optimistic；timeout
         # 出厂值 5s 迁到 10s 与 fallback 总预算对齐（5s 会把预算三级平分、
@@ -3405,6 +3453,12 @@ rebuild_config() {
     # 规范化规则头：resolve 首条（域名先解析，IP 类规则才命中）+ 私网/
     # 特殊段拒绝在前，存量旧 route.json 靠这里迁移，不必重开屏蔽。
     if [ -f "$BASE/route.json" ]; then
+
+        if ! jq -e '.route | type == "object" and (.rules | type == "array" and length > 0) and (.final | type == "string")' "$BASE/route.json" >/dev/null 2>&1; then
+            rm -f "$TMP"
+            echo "route.json 解析失败。"
+            return 1
+        fi
 
         if jq --slurpfile r "$BASE/route.json" '
             . + {route: ($r[0].route | .rules = (
@@ -7576,10 +7630,21 @@ rebuild() {
     rm -f "$INLIST"
     chmod 600 "$BASE/config.tmp.json" 2>/dev/null || true
 
+    if [ ! -s "$BASE/config.tmp.json" ]; then
+        echo "配置合并失败。"
+        return 1
+    fi
+
     # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）。合并时
     # 规范化规则头：resolve 首条（域名先解析，IP 类规则才命中）+ 私网/
     # 特殊段拒绝在前，存量旧 route.json 靠这里迁移，不必重开屏蔽。
     if [ -f "$BASE/route.json" ]; then
+
+        if ! jq -e '.route | type == "object" and (.rules | type == "array" and length > 0) and (.final | type == "string")' "$BASE/route.json" >/dev/null 2>&1; then
+            rm -f "$BASE/config.tmp.json"
+            echo "route.json 解析失败。"
+            return 1
+        fi
 
         if jq --slurpfile r "$BASE/route.json" '
             . + {route: ($r[0].route | .rules = (
