@@ -43,7 +43,7 @@ mkdir -p "$TMP" "$ACME_DIR"
 echo "[+] 下载证书申请脚本..."
 
 if command_exists curl; then
-    curl -fsSL --max-time 60 "$ACME_URL" -o "$RAW" || die "下载失败：$ACME_URL"
+    curl -fsSL --max-time 60 --max-filesize 2097152 "$ACME_URL" -o "$RAW" || die "下载失败：$ACME_URL"
 elif command_exists wget; then
     wget -q --timeout=60 -O "$RAW" "$ACME_URL" || die "下载失败：$ACME_URL"
 else
@@ -137,6 +137,12 @@ restore_backup() {
     echo "[!] 已恢复申请前的证书与 acme 状态，现有节点不受影响。" >&2
 }
 
+# 记录申请前证书指纹：上游失败但旧证书残留时不再误报成功（.50）
+OLD_CERT_HASH=""
+if [ -s "$ACME_DIR/fullchain.pem" ]; then
+    OLD_CERT_HASH="$(sha256sum "$ACME_DIR/fullchain.pem" 2>/dev/null | awk '{print $1}')"
+fi
+
 echo "[+] 运行证书申请脚本（已清理脚本中的作者标识）..."
 ACME_RC=0
 ( cd "$TMP" && bash "$CLEAN" ) || ACME_RC=$?
@@ -145,6 +151,14 @@ ACME_RC=0
 if [ ! -s "$ACME_DIR/fullchain.pem" ] || [ ! -s "$ACME_DIR/privkey.pem" ]; then
     restore_backup
     die "未生成证书文件：$ACME_DIR/fullchain.pem / privkey.pem（已恢复旧证书）"
+fi
+NEW_CERT_HASH="$(sha256sum "$ACME_DIR/fullchain.pem" 2>/dev/null | awk '{print $1}')"
+if [ "$ACME_RC" -ne 0 ] && [ -n "$OLD_CERT_HASH" ] && [ "$NEW_CERT_HASH" = "$OLD_CERT_HASH" ]; then
+    restore_backup
+    die "证书申请失败且证书未更新（仍是旧证书），已恢复申请前状态，保持旧证书。"
+fi
+if [ "$ACME_RC" -ne 0 ]; then
+    echo "[!] 警告：证书脚本返回非零但证书文件已变化，后续校验（配对/SAN/有效期）通过才应用。" >&2
 fi
 
 echo "[+] 证书文件已生成：$ACME_DIR"

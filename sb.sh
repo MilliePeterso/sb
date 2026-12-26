@@ -6,7 +6,7 @@
 # Compatibility markers for older installed managers:
 # --install --auto-install --add-config --update-components --cert --set-cert-dir --refresh-script
 # Keep SCRIPT_VERSION in sync with sb-core.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.49"
+SCRIPT_VERSION="2026.12.27.50"
 
 _CORE_URL="${SB_CORE_URL:-https://github.com/MilliePeterso/sb/raw/main/sb-core.sh}"
 _TMP=""
@@ -37,16 +37,22 @@ esac
 
 _DL_OK=0
 if command -v wget >/dev/null 2>&1; then
-    wget -qO "$_TMP" "$_CORE_REQ" && _DL_OK=1
+    wget -q -T 60 -O "$_TMP" "$_CORE_REQ" && _DL_OK=1
 fi
 if [ "$_DL_OK" -eq 0 ] && command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$_CORE_REQ" -o "$_TMP" && _DL_OK=1
+    curl -fsSL --max-time 60 --max-filesize 2097152 "$_CORE_REQ" -o "$_TMP" && _DL_OK=1
 fi
 if [ "$_DL_OK" -eq 0 ]; then
     echo "下载完整脚本失败（需要可用的 wget 或 curl）。" >&2
     exit 1
 fi
 
+_TMP_SIZE="$(wc -c < "$_TMP" 2>/dev/null | tr -d ' ')"
+case "$_TMP_SIZE" in ''|*[!0-9]*) _TMP_SIZE=0 ;; esac
+if [ "$_TMP_SIZE" -gt 2097152 ]; then
+    echo "完整脚本超过大小上限，已拒绝。" >&2
+    exit 1
+fi
 if [ ! -s "$_TMP" ] || ! sh -n "$_TMP" || ! grep -q '^# SB_CORE_SCRIPT$' "$_TMP"; then
     echo "完整脚本下载或校验失败。" >&2
     exit 1

@@ -72,7 +72,7 @@
       "users": [
         {
           "name": "user1",
-          "uuid": "00000000-0000-0000-0000-000000000002",
+          "uuid": "CHANGE_ME_UUID_TCP",
           "flow": "xtls-rprx-vision"
         }
       ],
@@ -89,7 +89,7 @@
           },
           "private_key": "CHANGE_ME_REALITY_PRIVATE_KEY_TCP",
           "short_id": [
-            "fedcba9876543210"
+            "CHANGE_ME_SHORT_ID_TCP"
           ]
         }
       }
@@ -102,7 +102,7 @@
       "users": [
         {
           "name": "user1",
-          "uuid": "00000000-0000-0000-0000-000000000001",
+          "uuid": "CHANGE_ME_UUID_XHTTP",
           "flow": "xtls-rprx-vision"
         }
       ],
@@ -119,14 +119,14 @@
           },
           "private_key": "CHANGE_ME_REALITY_PRIVATE_KEY_XHTTP",
           "short_id": [
-            "0123456789abcdef"
+            "CHANGE_ME_SHORT_ID_XHTTP"
           ]
         }
       },
       "transport": {
         "type": "xhttp",
         "mode": "auto",
-        "path": "00000000-0000-0000-0000-000000000001-xh",
+        "path": "CHANGE_ME_XHTTP_PATH",
         "x_padding_bytes": "100-1000"
       }
     },
