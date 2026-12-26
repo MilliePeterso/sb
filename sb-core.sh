@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.52"
+SCRIPT_VERSION="2026.12.27.53"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -6832,12 +6832,25 @@ cleanup_legacy_panel() {
         /usr/local/bin/singbox \
         /usr/local/bin/install-singbox.sh \
         /usr/local/bin/sing-box-edit-config \
-        /usr/local/bin/sb.sh.new.* \
         /tmp/sb-cert.sh \
         /tmp/get-acme.sh \
         /tmp/.sb-cert-issue-marker \
         /tmp/.sb-cert-new.crt \
         /tmp/.sb-cert-new.key
+
+    # 旧版更新脚本会下载到 /usr/local/bin/sb.sh.new.$$ 后运行其
+    # --update-components；不能删除正在执行或父进程仍在等待的临时脚本，
+    # 否则组件更新完成后主脚本无法 mv 替换（.51 反馈的更新循环失败）。
+    for _LC_NEW in /usr/local/bin/sb.sh.new.*; do
+        [ -f "$_LC_NEW" ] || continue
+        [ "$_LC_NEW" = "$0" ] && continue
+        _LC_NPID="${_LC_NEW##*.}"
+        case "$_LC_NPID" in
+            ''|*[!0-9]*) ;;
+            *) kill -0 "$_LC_NPID" 2>/dev/null && continue ;;
+        esac
+        rm -f "$_LC_NEW"
+    done
 
     if [ -e /root/sb-cert-backup ] && ! legacy_cert_path_used /root/sb-cert-backup; then
         rm -rf /root/sb-cert-backup
@@ -9348,7 +9361,8 @@ update_script() {
     check_updates
 
     echo "下载最新脚本..."
-    NEW_SCRIPT="/usr/local/bin/sb.sh.new.$$"
+    # 不再使用会被 cleanup_legacy_panel 清理的 sb.sh.new.* 名称。
+    NEW_SCRIPT="/usr/local/bin/sb.sh.update.$$"
     if ! curl -fsSL --max-time 30 --max-filesize 2097152 --retry 2 --retry-delay 2 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb-core.sh?ref=main&_=$(date +%s)" -o "$NEW_SCRIPT"; then
         rm -f "$NEW_SCRIPT"
         echo "下载失败，保留当前版本 $OLD_SV。"
