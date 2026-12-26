@@ -16,7 +16,9 @@
         "server": "8.8.8.8"
       }
     ],
-    "final": "dns-1"
+    "final": "dns-1",
+    "optimistic": true,
+    "timeout": "5s"
   },
   "inbounds": [
     {
@@ -128,6 +130,7 @@
       "listen": "::",
       "listen_port": 40447,
       "ignore_client_bandwidth": false,
+      "bbr_profile": "standard",
       "users": [
         {
           "name": "user1",

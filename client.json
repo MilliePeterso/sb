@@ -127,7 +127,8 @@
           "h3"
         ],
         "insecure": false
-      }
+      },
+      "bbr_profile": "standard"
     },
     {
       "type": "direct",
@@ -160,7 +161,8 @@
   },
   "experimental": {
     "cache_file": {
-      "enabled": true
+      "enabled": true,
+      "store_dns": true
     }
   }
 }

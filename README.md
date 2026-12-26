@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.22.39`；`acme.sh` 为 `2026.12.19.9`
+当前 `sb.sh` 版本：`2026.12.26.41`；`acme.sh` 为 `2026.12.26.11`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -62,13 +62,15 @@ sb
 
 - `5. Argo隧道管理`：启动、停止、重启、添加固定隧道、切换回临时隧道、自动扫描可用临时域名。
 - 安装时自动准备 `cloudflared` 和本机 `VMess + WebSocket` 入站（仅监听 `127.0.0.1:8001`，由 Cloudflare Tunnel 回源）。低内存模式准备组件但不自动启动、不设置开机自启；完整模式自动启动。
-- 临时隧道由后台守护循环自动创建并扫描：优先使用 cloudflared `auto` 协议，失败时在 `auto / http2 / quic` 之间轮换；只有日志出现隧道域名且连接已注册后才写入节点。失败会自动重建重试；启动、重启、开机或断线后都会自动刷新 `VMess-Argo` 节点和订阅。
+- 临时隧道由后台守护循环自动创建并扫描：优先使用 cloudflared `auto` 协议，失败时在 `auto / http2 / quic` 之间轮换；只有日志出现隧道域名、连接已注册且域名 DNS 已发布后才写入节点。失败会自动重建重试；启动、重启、开机或断线后都会自动刷新 `VMess-Argo` 节点和订阅。
+- 固定隧道 token 可直接粘贴 Cloudflare 安装命令自动提取；切换前会验证隧道就绪（Registered + 域名可解析），失败恢复旧配置不发布节点。Cloudflare 后台 Public Hostname 请指向 `http://127.0.0.1:8001`（实际回源端口以菜单提示为准）。
+- Argo 菜单 `7` 可设置优选域名/IP（CFIP/CFPORT，默认关闭）：节点 server 改用优选值，host/sni 仍为隧道域名，链接与 Clash 订阅同步生效。
 - 固定隧道支持 token 或 JSON 凭据；需要先在 Cloudflare 把对应域名指向该隧道。
 - 没有可用的 Argo 域名时不会生成 `VMess-Argo` 节点。
 
 ## WARP 分流
 
-- `7. WARP分流管理`：按服务添加或删除 WARP 分流规则。
+- `7. WARP分流管理`：按服务添加或删除 WARP 分流规则；也可添加自备 socks5/http 落地出站并设置全局出站（route.final，默认直连，不改 WARP 规则；低内存模式下自备出站仍可用）。
 - 需要完整模式 `sing-box-extended`（含 gVisor 和内置 WARP endpoint）；请先在面板选 `9. 更新/切换内核` 切换为完整模式。
 - WARP 配置由内核自动向 Cloudflare 注册，首次启用需访问 Cloudflare API；配置缓存到 `/etc/sing-box/cache.db`。
 - 支持 OpenAI、Claude、Gemini、Google、TikTok、Twitter、YouTube、Netflix、Telegram。
@@ -129,6 +131,26 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 - 服务端默认拒绝访问私网和保留地址；默认伪装域 `www.analog.com`，可在 `8. 证书管理` 修改。
 - Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
 - `server.json` / `client.json` 仅是手动部署示例。
+
+## 本版升级要点（2026.12.26.41）
+
+- Reality dest/SNI 与证书 SNI 解耦（独立保存于 `/etc/sing-box/reality-sni`）：切 acme/外部真证书不再污染 Reality；已被污染的存量机器更新脚本时自动恢复。IP 证书按 IP SAN 解析 SNI，泛域名证书要求填写具体主机名，外部证书应用前校验有效期/配对/SAN 覆盖。
+- Hysteria2 链接的 `pinSHA256` 只用于自签证书，真证书续期不再使链接失效；AnyTLS/Hy2 链接 `insecure` 与 `allowInsecure` 双写。存量自签证书更新时一次性轮换为本机 ECDSA P-384（旧证书有备份），请更新订阅。
+- acme 申请失败自动恢复旧证书与 acme 状态；内层 acme.sh 客户端固定 3.1.8 并关闭自动升级。
+- Argo：隧道域名 DNS 就绪才发布节点；固定隧道失败回滚；`max_early_data=2560` 服务端与 Clash 订阅补齐（含存量修复）；Argo 改用独立 UUID（更新后请更新订阅）；cloudflared 无校验下载默认拒绝（`SB_ALLOW_UNVERIFIED_CLOUDFLARED=1` 可放行）。
+- 回国屏蔽 geoip-cn 规则集每周自动刷新（周一 04:17 cron，维护期间跳过）。
+- 新增可选优选域名/IP（Argo 菜单 7，默认关闭）与自备 socks5/http 落地出站（分流菜单 3-5，默认不启用）。
+
+## 上一版升级要点（2026.12.26.40）
+
+- 内核 / cloudflared / jq 下载均按 GitHub Release 的 SHA-256 digest（或上游 `sha256sum.txt`）校验后才安装；校验失败保留原有组件。`cloudflared` 在更新脚本时会自动检查并升级到最新正式版。
+- WARP 远程规则集由已弃用的 `download_detour` 迁移到 sing-box 1.14 的 `http_clients` / `route.default_http_client`（旧字段将于 1.16 移除）；已有 `warp-route.json` 会自动迁移。
+- 默认 DNS 增加 1.14 的 `optimistic` 缓存与 `timeout: 5s`；WARP 的 cache file 增加 `store_dns`。自定义 `dns.json` 不会被改动。
+- Hysteria2 显式写入 `bbr_profile: standard`（上游默认值）；Mihomo 订阅的 XHTTP 显式写入 `x-padding-bytes: "100-1000"`。
+- 自签证书改为本机 openssl 生成 ECDSA P-384 私钥，远程证书服务仅在 openssl 不可用时兜底（其私钥由远程生成，存在留存风险）。
+- `acme.sh` 的上游脚本固定到已审阅提交，不再跟随浮动的 `main` 分支执行。
+- 系统依赖默认只补缺不升级；需要把依赖升到发行版仓库最新版时，运行前设置 `SB_UPGRADE_DEPS=1`。
+- 内核仍按内存自动选择扩展版 / 裁剪版并动态获取最新正式版（截至 2026-12-26 为 `v1.14.10-extended-2.7.6`）；官方 sing-box 最新正式版为 `v1.14.11`，但官方内核不支持本脚本的 XHTTP / VLESS Encryption / Snell v6，故不切换。
 
 ## 订阅导入失败排查
 

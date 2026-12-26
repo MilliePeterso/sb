@@ -6,7 +6,7 @@
 # Compatibility markers for older installed managers:
 # --install --auto-install --add-config --update-components --cert --set-cert-dir --refresh-script
 # Keep SCRIPT_VERSION in sync with sb-core.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.22.39"
+SCRIPT_VERSION="2026.12.26.41"
 
 _CORE_URL="${SB_CORE_URL:-https://github.com/MilliePeterso/sb/raw/main/sb-core.sh}"
 _TMP=""
@@ -50,6 +50,18 @@ fi
 if [ ! -s "$_TMP" ] || ! sh -n "$_TMP" || ! grep -q '^# SB_CORE_SCRIPT$' "$_TMP"; then
     echo "完整脚本下载或校验失败。" >&2
     exit 1
+fi
+
+# 入口与完整脚本的 SCRIPT_VERSION 按约定保持同步；不一致通常是 CDN 缓存
+# 尚未刷新或仓库推送未完成，拒绝运行错配组合，避免旧入口配新 core 出问题。
+# 自定义 SB_CORE_URL 时不强制（允许指向自维护的 core）。
+if [ -z "${SB_CORE_URL:-}" ]; then
+    _CORE_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$_TMP" 2>/dev/null | head -n 1)"
+    if [ -n "$_CORE_SV" ] && [ "$_CORE_SV" != "$SCRIPT_VERSION" ]; then
+        echo "脚本版本不一致：入口 $SCRIPT_VERSION，完整脚本 $_CORE_SV。" >&2
+        echo "多为缓存未刷新，请稍后重新运行安装命令。" >&2
+        exit 1
+    fi
 fi
 
 sh "$_TMP" "$@"
