@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.59"
+SCRIPT_VERSION="2026.12.27.60"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -68,12 +68,13 @@ SERVER_IP_FILE="$BASE/server-ip"
 ARGO_BIN="$BASE/argo"
 ARGO_CTL="$BASE/argo-ctl.sh"
 ARGO_MODE_FILE="$BASE/argo-mode"
-# 内部 tag/文件名/WS path 保留 vmess-argo 字样：存量入站文件、链接文件
-# 与 Cloudflare 固定隧道 Public Hostname 配置均按此识别，改名会断存量；
-# 对外节点名与协议已升级为 VLESS-Argo / VLESS-WS（.42）。
-ARGO_INBOUND_FILE="$INBOUND_DIR/vmess-argo.json"
-ARGO_TAG="vmess-argo"
-ARGO_WS_PATH="/vmess-argo"
+# Argo 使用新的 vless-argo 标识；ensure_argo_inbound 会把存量
+# vmess-argo 入站文件迁移过来，避免旧配置丢失。
+ARGO_LEGACY_INBOUND_FILE="$INBOUND_DIR/vmess-argo.json"
+ARGO_LEGACY_WS_PATH="/vmess-argo"
+ARGO_INBOUND_FILE="$INBOUND_DIR/vless-argo.json"
+ARGO_TAG="vless-argo"
+ARGO_WS_PATH="/vless-argo"
 ARGO_PORT="${ARGO_PORT:-8001}"
 
 WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
@@ -3771,7 +3772,7 @@ FOUND=0
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
     FOUND=1
-    [ "$F" = "$BASE/inbounds/vmess-argo.json" ] && continue
+    [ "$F" = "$BASE/inbounds/vless-argo.json" ] && continue
     P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
     case "$P" in
         ''|*[!0-9]*) continue ;;
@@ -3893,13 +3894,13 @@ YAMLEOF
 
 # 故障切换顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VLESS-Argo
 INBOUND_FILES=""
-for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vmess-argo; do
+for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vless-argo; do
     [ -f "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
 done
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
     case "$F" in
-        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json"|"$BASE/inbounds/vmess-argo.json") continue ;;
+        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json"|"$BASE/inbounds/vless-argo.json") continue ;;
     esac
     INBOUND_FILES="$INBOUND_FILES $F"
 done
@@ -3933,14 +3934,14 @@ for F in $INBOUND_FILES; do
         snell) NAME="snell" ;;
         anytls) NAME="anytls" ;;
         hysteria2) NAME="hysteria2" ;;
-        vmess-argo) NAME="VLESS-Argo" ;;
+        vless-argo|vmess-argo) NAME="VLESS-Argo" ;;
         *) NAME="$TAG" ;;
     esac
     REMARK="${COUNTRY}-${NAME}"
 
     # Argo 入站已升级为 VLESS-WS，但与 Reality 入站结构完全不同，
     # 单独分发；尚未迁移的旧 VMess 入站不生成节点，避免发布错协议节点。
-    if [ "$TAG" = "vmess-argo" ] && [ "$TYPE" = "vless" ]; then
+    if [ "$TYPE" = "vless" ] && { [ "$TAG" = "vmess-argo" ] || [ "$TAG" = "vless-argo" ]; }; then
         TYPE="vless-argo"
     fi
 
@@ -4169,9 +4170,9 @@ EOF
                 gen_skip "Argo UUID"
                 continue
             fi
-            # WS path/early-data 读入站（.49），缺失回退 /vmess-argo + 2560
+            # WS path/early-data 读入站（.49），缺失回退 /vless-argo + 2560
             WS_PATH="$(jq -r '.transport.path // empty' "$F" 2>/dev/null)"
-            if gen_missing "$WS_PATH"; then WS_PATH="/vmess-argo"; gen_warn_default "Argo WS path" "$WS_PATH"; fi
+            if gen_missing "$WS_PATH"; then WS_PATH="/vless-argo"; gen_warn_default "Argo WS path" "$WS_PATH"; fi
             WS_ED="$(jq -r '.transport.max_early_data // empty' "$F" 2>/dev/null)"
             case "$WS_ED" in ''|*[!0-9]*) WS_ED=2560 ;; esac
             case "$WS_PATH" in
@@ -4231,13 +4232,13 @@ for _G in hysteria2 vless-tcp-reality-enc xhttp snell anytls; do
 done
 
 # Argo 域名可用时把 VLESS-Argo 作为影音社交分组的后备节点
-if [ -f "$BASE/inbounds/vmess-argo.json" ] &&
+if [ -f "$BASE/inbounds/vless-argo.json" ] &&
    [ -n "$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')" ] &&
-   [ "$(jq -r '.type // empty' "$BASE/inbounds/vmess-argo.json" 2>/dev/null)" = "vless" ] &&
-   case "$GENERATED_TAGS" in *" vmess-argo "*) true ;; *) false ;; esac; then
-    _VIDEO_ARGO_TAG="$(jq -r '.tag' "$BASE/inbounds/vmess-argo.json" 2>/dev/null)"
+   [ "$(jq -r '.type // empty' "$BASE/inbounds/vless-argo.json" 2>/dev/null)" = "vless" ] &&
+   case "$GENERATED_TAGS" in *" vless-argo "*) true ;; *) false ;; esac; then
+    _VIDEO_ARGO_TAG="$(jq -r '.tag' "$BASE/inbounds/vless-argo.json" 2>/dev/null)"
     case "$_VIDEO_ARGO_TAG" in
-        vmess-argo) _VIDEO_ARGO_NAME="VLESS-Argo" ;;
+        vless-argo|vmess-argo) _VIDEO_ARGO_NAME="VLESS-Argo" ;;
         *) _VIDEO_ARGO_NAME="$_VIDEO_ARGO_TAG" ;;
     esac
     printf '      - "%s-%s"\n' "$(ye "$COUNTRY")" "$(ye "$_VIDEO_ARGO_NAME")" >> "$VIDEO_GROUP_TMP"
@@ -4953,14 +4954,14 @@ init_client_address() {
 }
 
 list_link_files_in_protocol_order() {
-    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vmess-argo; do
+    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vless-argo; do
         [ -f "$LINK_DIR/$_LINK_TAG.txt" ] && printf '%s\n' "$LINK_DIR/$_LINK_TAG.txt"
     done
 
     for _LINK_FILE in "$LINK_DIR"/*.txt; do
         [ -f "$_LINK_FILE" ] || continue
         case "$_LINK_FILE" in
-            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/snell.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt"|"$LINK_DIR/vmess-argo.txt") continue ;;
+            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/snell.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt"|"$LINK_DIR/vless-argo.txt"|"$LINK_DIR/vmess-argo.txt") continue ;;
         esac
         printf '%s\n' "$_LINK_FILE"
     done
@@ -4974,7 +4975,7 @@ link_file_display_name() {
         snell.txt) printf '%s\n' "Snell v6" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
-        vmess-argo.txt) printf '%s\n' "VLESS-Argo" ;;
+        vless-argo.txt|vmess-argo.txt) printf '%s\n' "VLESS-Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -5595,6 +5596,27 @@ install_argo_binary() {
 }
 
 ensure_argo_inbound() {
+    # 旧 vmess-argo 文件迁移为 vless-argo；已有新文件时保留新文件，
+    # 旧文件只留 .bak，避免订阅生成器同时读到两个 Argo 入站。
+    if [ ! -s "$ARGO_INBOUND_FILE" ] && [ -s "$ARGO_LEGACY_INBOUND_FILE" ]; then
+        if mv -f "$ARGO_LEGACY_INBOUND_FILE" "$ARGO_INBOUND_FILE"; then
+            if [ -f "$BASE/order" ]; then
+                _ARGO_ORD_TMP="$BASE/order.tmp.$$"
+                grep -vxF "vmess-argo.json" "$BASE/order" > "$_ARGO_ORD_TMP" 2>/dev/null || true
+                mv -f "$_ARGO_ORD_TMP" "$BASE/order" 2>/dev/null || rm -f "$_ARGO_ORD_TMP"
+            fi
+            append_order "vless-argo.json"
+            rm -f "$BASE/links/vmess-argo.txt"
+            echo "[+] Argo 入站已迁移为 vless-argo.json。"
+        else
+            echo "[!] Argo 入站迁移失败：$ARGO_LEGACY_INBOUND_FILE" >&2
+            return 1
+        fi
+    elif [ -s "$ARGO_INBOUND_FILE" ] && [ -s "$ARGO_LEGACY_INBOUND_FILE" ]; then
+        mv -f "$ARGO_LEGACY_INBOUND_FILE" "$ARGO_LEGACY_INBOUND_FILE.bak" 2>/dev/null || true
+        rm -f "$BASE/links/vmess-argo.txt"
+    fi
+
     if [ -s "$ARGO_INBOUND_FILE" ]; then
         # 存量修复/迁移：协议由 VMess-WS 升级为 VLESS-WS（.42，端口/
         # WS path/UUID 不变，Cloudflare 后台配置不用改；VLESS 本身不
@@ -5618,19 +5640,25 @@ ensure_argo_inbound() {
             done
         fi
         [ -n "$_AU" ] || _NEW_UUID="$(generate_uuid)"
-        if jq --arg uuid "${_NEW_UUID:-$_AU}" '
+        if jq --arg uuid "${_NEW_UUID:-$_AU}" \
+              --arg tag "$ARGO_TAG" \
+              --arg path "$ARGO_WS_PATH" \
+              --arg oldpath "$ARGO_LEGACY_WS_PATH" '
             .type = "vless"
+            | .tag = $tag
             | .users[0].uuid = $uuid
             | .users |= map(del(.alterId) | del(.flow))
             | .transport.type = "ws"
-            | .transport.path = (.transport.path // "/vmess-argo")
+            | .transport.path = (
+                if (.transport.path // "") == "" or (.transport.path // "") == $oldpath
+                then $path else .transport.path end)
             | .transport.max_early_data = 2560
             | .transport.early_data_header_name = "Sec-WebSocket-Protocol"
         ' "$ARGO_INBOUND_FILE" > "$ARGO_INBOUND_FILE.tmp" 2>/dev/null; then
             if ! cmp -s "$ARGO_INBOUND_FILE.tmp" "$ARGO_INBOUND_FILE"; then
                 mv -f "$ARGO_INBOUND_FILE.tmp" "$ARGO_INBOUND_FILE"
                 chmod 600 "$ARGO_INBOUND_FILE" 2>/dev/null || true
-                echo "[+] Argo 入站已升级为 VLESS-WS 并补齐 max_early_data=2560$([ -n "$_NEW_UUID" ] && echo '，且换用独立 UUID')，请更新订阅。"
+                echo "[+] Argo 入站已迁移为 VLESS-WS（vless-argo）并补齐 max_early_data=2560$([ -n "$_NEW_UUID" ] && echo '，且换用独立 UUID')，请更新订阅。"
             else
                 rm -f "$ARGO_INBOUND_FILE.tmp"
             fi
@@ -5734,7 +5762,7 @@ CFPORT_FILE="$BASE/argo-cfport"
 TUNNEL_YML="$BASE/argo-tunnel.yml"
 TUNNEL_JSON="$BASE/argo-tunnel.json"
 PIDFILE="$BASE/argo.pid"
-INBOUND="$BASE/inbounds/vmess-argo.json"
+INBOUND="$BASE/inbounds/vless-argo.json"
 UNIT="/etc/systemd/system/sing-box-argo.service"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
@@ -8371,14 +8399,14 @@ client_address_menu() {
 }
 
 list_link_files_in_protocol_order() {
-    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vmess-argo; do
+    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vless-argo; do
         [ -f "$BASE/links/$_LINK_TAG.txt" ] && printf '%s\n' "$BASE/links/$_LINK_TAG.txt"
     done
 
     for _LINK_FILE in "$BASE/links"/*.txt; do
         [ -f "$_LINK_FILE" ] || continue
         case "$_LINK_FILE" in
-            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/snell.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt"|"$BASE/links/vmess-argo.txt") continue ;;
+            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/snell.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt"|"$BASE/links/vless-argo.txt"|"$BASE/links/vmess-argo.txt") continue ;;
         esac
         printf '%s\n' "$_LINK_FILE"
     done
@@ -8392,7 +8420,7 @@ link_file_display_name() {
         snell.txt) printf '%s\n' "Snell v6" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
-        vmess-argo.txt) printf '%s\n' "VLESS-Argo" ;;
+        vless-argo.txt|vmess-argo.txt) printf '%s\n' "VLESS-Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -9996,7 +10024,7 @@ for FILE in "$BASE/inbounds"/*.json; do
         snell) NAME="snell" ;;
         anytls) NAME="anytls" ;;
         hysteria2) NAME="hysteria2" ;;
-        vmess-argo) NAME="VLESS-Argo" ;;
+        vless-argo|vmess-argo) NAME="VLESS-Argo" ;;
         *) NAME="$TAG" ;;
     esac
 
@@ -10061,9 +10089,9 @@ for FILE in "$BASE/inbounds"/*.json; do
                         > "$LINK_DIR/$TAG.txt"
                 fi
             fi
-        elif [ "$TAG" = "vmess-argo" ]; then
+        elif [ "$TAG" = "vmess-argo" ] || [ "$TAG" = "vless-argo" ]; then
             # Argo VLESS-WS（.42 起由 VMess-WS 升级）：encryption=none，
-            # 靠 Cloudflare 边缘 TLS；WS path 保持 /vmess-argo 不变。
+            # 靠 Cloudflare 边缘 TLS；WS path 为 /vless-argo。
             # 无可用隧道域名时不生成链接（与旧 VMess 行为一致）。
             # 优选域名/IP（默认关闭）：server/port 用优选值，host/sni 不变。
             ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
@@ -10072,9 +10100,9 @@ for FILE in "$BASE/inbounds"/*.json; do
             elif gen_missing "$UUID"; then
                 gen_skip "Argo UUID"
             else
-                # WS path/early-data 读入站（.49），缺失回退 /vmess-argo + 2560
+                # WS path/early-data 读入站（.49），缺失回退 /vless-argo + 2560
                 WS_PATH="$(jq -r '.transport.path // empty' "$FILE" 2>/dev/null)"
-                if gen_missing "$WS_PATH"; then WS_PATH="/vmess-argo"; gen_warn_default "Argo WS path" "$WS_PATH"; fi
+                if gen_missing "$WS_PATH"; then WS_PATH="/vless-argo"; gen_warn_default "Argo WS path" "$WS_PATH"; fi
                 WS_ED="$(jq -r '.transport.max_early_data // empty' "$FILE" 2>/dev/null)"
                 case "$WS_ED" in ''|*[!0-9]*) WS_ED=2560 ;; esac
                 case "$WS_PATH" in
