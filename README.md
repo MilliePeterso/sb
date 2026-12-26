@@ -2,7 +2,7 @@
 
 附加功能：Argo 隧道（VLESS-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
 
-当前 `sb.sh` 版本：`2026.12.26.42`；`acme.sh` 为 `2026.12.26.11`
+当前 `sb.sh` 版本：`2026.12.26.43`；`acme.sh` 为 `2026.12.26.11`
 
 | 文件 | 用途 |
 | --- | --- |
@@ -133,7 +133,11 @@ LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
 - Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
 - `server.json` / `client.json` 仅是手动部署示例。
 
-## 本版升级要点（2026.12.26.42）
+## 本版升级要点（2026.12.26.43）
+
+- Clash/Mihomo 订阅的「🛡️故障切换」与「🖥️影音社交」两个 fallback 组健康检查间隔由 5 秒改为 15 秒：兼顾故障切换速度与客户端耗电/探测流量，Argo 仅作备用时不必每 5 秒测一遍。存量机器更新脚本后客户端更新一次订阅生效。
+
+## 上一版升级要点（2026.12.26.42）
 
 - Argo 协议纯升级：VMess-WS → VLESS-WS。去双层加密（VLESS `encryption=none`，靠 Cloudflare 边缘 TLS）、不依赖客户端时间同步、与核心协议统一为 VLESS 族。回源端口 `127.0.0.1:8001`、WS path `/vmess-argo?ed=2560`、Argo 独立 UUID 全部不变，固定隧道 Public Hostname 与临时隧道配置均不用改。节点改名 `VLESS-Argo`，v2ray 链接改为 `vless://` 格式，Clash/Mihomo 改为 `type: vless` + `ws-opts`（含 `max-early-data: 2560`）；手动优选 CFIP/CFPORT 行为不变。存量机器面板选 `10` 更新脚本时入站自动迁移并刷新订阅，客户端请更新一次订阅。本版未改 WARP、自动扫描、订阅分发与五个核心协议。
 
