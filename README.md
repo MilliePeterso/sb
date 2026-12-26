@@ -1,147 +1,79 @@
-# sing-box 五协议部署：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2
+# sb — sing-box 五协议部署（自用融合脚本）
 
-附加功能：Argo 隧道（VMess-WS）与 WARP 分流。内存低于 128MB 自动使用低内存裁剪内核，128MB 及以上使用完整版内核。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.50`（定版）。
 
-当前 `sb.sh` 版本：`2026.12.22.40`；`acme.sh` 为 `2026.12.19.9`
+## 安装
 
-| 文件 | 用途 |
-| --- | --- |
-| `sb.sh` | 轻量入口，供 `sh -c "$(wget -qO- ...)"` 下载并执行完整脚本 |
-| `sb-core.sh` | 完整安装 / 管理脚本（安装后保存为 `/usr/local/bin/sb.sh`） |
-| `acme.sh` | 可选的真实证书工具 |
-| `server.json` | 手动部署示例：服务端完整配置，五个入站同时启用 |
-| `client.json` | 手动部署示例：sing-box 客户端配置（不参与订阅输出） |
-| `README.md` | 本说明 |
-
-## 一键安装
-
-在 Alpine / Debian / Ubuntu 上以 root 运行（使用系统自带 `sh` 与 `wget`，不需要 bash）：
+Alpine / Debian / Ubuntu，root 运行：
 
 ```bash
 SB_AUTO_INSTALL=1 sh -c "$(wget -qO- 'https://github.com/MilliePeterso/sb/raw/main/sb.sh')"
-```
-
-如果系统只有 curl：
-
-```bash
+# 只有 curl 时：
 SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/main/sb.sh')"
 ```
 
-> 上述命令始终按自动安装流程运行：`SB_AUTO_INSTALL=1` 会强制自动安装/补齐，按内存自动选择内核，采用自签证书、默认 SNI、Hysteria2 不限速；只有需要新增协议时手动输入端口，其余保持默认。首次安装或已有安装都会走该流程；已有 `/etc/sing-box/config.json` 时会先备份到 `/etc/sing-box.backup.<时间>.<pid>`，已有协议文件会跳过而不是删除。需要逐项选择时，去掉 `SB_AUTO_INSTALL=1` 并改用 `SB_INTERACTIVE=1` 重跑。管理面板请使用 `sb`，不要再次粘贴安装命令。安装完成或组件更新后会自动重启服务，使回国流量屏蔽等配置立即生效。
->
-> `sb.sh` 是轻量入口：它会先下载完整脚本 `sb-core.sh` 到临时文件后执行，安装完成后完整脚本保存为 `/usr/local/bin/sb.sh`。使用 `sh -c "$(wget ...)"` 可兼容 Alpine 的 busybox ash 并保留端口输入；不要改成 `curl | sh`，否则端口提问会读取脚本内容而不是终端。
+- 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有协议。
+- 逐项选择：去掉 `SB_AUTO_INSTALL=1`，改用 `SB_INTERACTIVE=1`。强制内核：`SB_KERNEL=lite|full`。
+- 不要用 `curl | sh`（端口提问会读脚本内容）；管理用 `sb` 命令，不要重跑安装命令。
 
-之后也可输入 `sb` 进入管理面板：
+## 升级
 
-```bash
-sb
-```
+面板 `sb` → `10. 更新脚本`（自动迁移参数、刷新订阅）→ 需要时 `9. 更新/切换内核`。参数变化后客户端更新一次订阅。升级前建议备份 `/etc/sing-box`。
 
-脚本会创建 `sb` 命令；安装时按内存自动选择内核：低于 128MB 下载 [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite)，128MB 及以上下载 [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)，并部署 Vless-tcp-reality-enc、Vless-xhttp-reality-enc、Snell v6、AnyTLS、Hysteria2；同时准备 Argo 隧道组件（VMess-WS）。
+## 内存分档
 
-自动化安装可用 `SB_KERNEL=lite` 或 `SB_KERNEL=full` 强制指定内核模式；不设置时按内存自动识别（NAT 内存读数异常时也可强制指定）。
+按有效内存（MemTotal 与 cgroup 上限取小）自动分档：
 
-## 管理面板
+| 内存 | 内核 | GOMEMLIMIT | 说明 |
+| --- | --- | --- | --- |
+| <128MB | extended-lite | 24MiB | 五协议保留；无 WARP；Argo 不自动启动 |
+| 128MB | extended | 48MiB | 完整模式，WARP + Argo 自动启动 |
+| 256MB 及以上 | extended | 96MiB | 分档封顶（以 NAT 机为主） |
 
-上述带 `SB_AUTO_INSTALL=1` 的安装命令始终按自动流程安装/补齐；管理面板使用 `sb` 进入。顶部显示系统与虚拟化、内核/模式、本地 IPv4/IPv6、服务器地区、回国流量屏蔽、节点数、Argo 状态和 WARP 分流状态；完整模式下本地 IP 与服务器地区在后台刷新，低内存模式使用本地/缓存信息避免额外网络进程。菜单：
-`1. 安装sing-box`、`2. 卸载sing-box`、`3. 节点信息｜订阅`、`4. V4/V6订阅切换`、`5. Argo隧道管理`、`6. 回国流量屏蔽`、`7. WARP分流管理`、`8. 证书管理`、`9. 更新/切换内核`、`10. 更新脚本`。
+128MB 起 OOM 优先保 sing-box 主力，cloudflared 等次要进程先被回收。菜单 `9` 可手动切换内核。
 
-安装时会保存检测到的完整地区；面板优先保留最近一次完整的国家/地区/城市结果；网络探测失败时不会用国家代码覆盖，而会显示完整英文国名。
+## 协议与端口
 
-配置更新仅迁移完整匹配的旧版默认单 DNS；含自定义规则、标签或额外字段的 DNS 配置会原样保留。
+| 协议 | 默认端口 |
+| --- | --- |
+| Vless-tcp-reality-enc | TCP 40443 |
+| Vless-xhttp-reality-enc | TCP 40444 |
+| Snell v6 | TCP 40445 |
+| AnyTLS | TCP 40446 |
+| Hysteria2 | UDP 40447 |
+| VLESS-Argo | 本机 127.0.0.1:8001（隧道回源） |
+| 订阅 | TCP 40442（首个节点端口前一位） |
 
-自动安装会安装全部五个核心协议：自签证书、默认 SNI、Hysteria2 不限速、需要新增协议时端口手动填写；确认非 CN 出口时开启回国流量屏蔽（检测失败默认关闭）。需要逐项确认时，去掉 `SB_AUTO_INSTALL=1` 并使用 `SB_INTERACTIVE=1`。IPv4/IPv6 自动选择（默认 IPv4）。安装完成后还会准备 Argo 隧道组件；低内存模式不会自动启动它。
+客户端要求：Mihomo 1.19.34+；v2rayN 用 Xray-core 25.9.5+。官方 sing-box 不支持 XHTTP / VLESS Encryption / Snell v6，必须用扩展内核。
 
-## 低内存模式（低于 128MB）
+## 订阅
 
-- 安装时内存低于 128MB 会自动使用 `sing-box-extended-lite`，当前五个核心协议全部保留；它不含 gVisor，因此 WARP 不可用。128MB 及以上自动使用 `sing-box-extended` 完整模式，也可在菜单 `9` 手动切换。
-- 内存识别会参考容器 cgroup 与 OpenVZ 内存上限；cgroup/OpenVZ 以 128MB 为界，等于或大于使用完整版；MemTotal 不含内核/固件保留，仍以 112MiB 作为名义 128MB 的下界。
-- 低内存模式下 Argo 的 `cloudflared` 组件和 `VMess-Argo` 入站仍会安装，但不会自动启动，也不会设置为开机自启；需要时可在菜单 `5` 手动启动（低内存机器不建议启动）。
-- 内存设置：`GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800、watchdog；低内存模式不后台联网探测，也不为检测 WARP 启动 `sing-box version`。
-- 菜单 `9` 可在 `sing-box-extended-lite` 与 `sing-box-extended` 之间更新/切换；切换到低内存模式时会停止 Argo 并关闭其开机自启（之后可在菜单 `5` 手动启动）；切回完整模式后可手动启动 Argo。存在 WARP 配置时会先确认并移除。
+- Clash/Mihomo：`http://<IP>:<订阅端口>/<token>/clash.yaml`；v2ray：同路径 `/v2ray`（无 Snell）。
+- 节点顺序：tcp-reality → xhttp-reality → Snell → AnyTLS → Hy2 → VLESS-Argo（域名可用时）。
+- 故障切换组每 15 秒健康检查，连接失败立即触发切换。订阅默认只监听本机（`allow-lan: false`）。
+- 手机主用建议开订阅自动更新：Argo 临时隧道换域名后靠它同步。
 
-## Argo 隧道
+## Argo（备用）
 
-- `5. Argo隧道管理`：启动、停止、重启、添加固定隧道、切换回临时隧道、自动扫描可用临时域名。
-- 安装时自动准备 `cloudflared` 和本机 `VMess + WebSocket` 入站（仅监听 `127.0.0.1:8001`，由 Cloudflare Tunnel 回源）。低内存模式准备组件但不自动启动、不设置开机自启；完整模式自动启动。
-- 临时隧道由后台守护循环自动创建并扫描：优先使用 cloudflared `auto` 协议，失败时在 `auto / http2 / quic` 之间轮换；只有日志出现隧道域名且连接已注册后才写入节点。失败会自动重建重试；启动、重启、开机或断线后都会自动刷新 `VMess-Argo` 节点和订阅。
-- 固定隧道支持 token 或 JSON 凭据；需要先在 Cloudflare 把对应域名指向该隧道。
-- 没有可用的 Argo 域名时不会生成 `VMess-Argo` 节点。
+- 临时隧道自动创建、扫描域名，DNS 就绪才发布节点，失败自动重建；换域名后客户端需更新订阅。
+- 固定隧道：菜单 `5` 添加，token 可粘贴 Cloudflare 安装命令自动提取；Public Hostname 指向 `http://127.0.0.1:8001`。域名不变，免更新订阅；128MB 及以上完整模式下固定隧道进程退出会自动重启、就绪才发布节点。
+- 菜单 `5→7` 可设优选域名/IP（CFIP/CFPORT，默认关），host/sni 仍为隧道域名。
+- 无可用域名时不生成 Argo 节点。低内存机不建议启动 Argo。
 
-## WARP 分流
+## WARP 与其他
 
-- `7. WARP分流管理`：按服务添加或删除 WARP 分流规则。
-- 需要完整模式 `sing-box-extended`（含 gVisor 和内置 WARP endpoint）；请先在面板选 `9. 更新/切换内核` 切换为完整模式。
-- WARP 配置由内核自动向 Cloudflare 注册，首次启用需访问 Cloudflare API；配置缓存到 `/etc/sing-box/cache.db`。
-- 支持 OpenAI、Claude、Gemini、Google、TikTok、Twitter、YouTube、Netflix、Telegram。
-- 命中的流量经 `wireguard-out`（Cloudflare WARP WireGuard）发出，其他流量继续直连。
-- 配置保存在 `/etc/sing-box/warp-endpoints.json` 与 `/etc/sing-box/warp-route.json`。
+- WARP 分流（菜单 `7`，需完整模式）：OpenAI / Claude / Gemini / Google / TikTok / Twitter / YouTube / Netflix / Telegram，只声明已启用服务的规则集；也可加自备 socks5/http 落地出站。
+- 服务端 DNS：DoH 三级自动接管 Cloudflare → Google → Quad9 无过滤版，故障自动切换（总超时 10s）；自定义 `dns.json` 不会被迁移覆盖。
+- 证书：自签（本机生成 ECDSA P-384）/ 外部目录 / acme 真证书（菜单 `8`）；Reality SNI 与证书 SNI 独立，换证书不影响 Reality。外部目录扫描跟随 symlink，可直接指定 Let's Encrypt 的 `live/`；证书来源记在 `cert-origin`，远程兜底生成的证书在更新脚本时自动轮换为本机生成，本机生成的不轮换。
+- 回国屏蔽：非 CN 出口时自动开启，规则集每周刷新，更新先经内核校验、失败自动保留旧版；私网/特殊段拒绝与回国屏蔽均先解析域名再匹配，域名形态也生效。
+- 下载的内核 / cloudflared / jq 均做 SHA-256 校验并带大小上限，失败保留原组件；脚本自更新先验证、拒绝降级，失败自动回滚旧版。
+- 面板首屏显示 sing-box / 订阅服务运行状态；启动失败会明确报错。订阅/链接生成失败时保留旧版，不会生成空订阅。
 
-## 端口与订阅
+## 文件
 
-核心协议默认端口见下表；订阅端口固定为第一个核心协议节点端口的前一位（默认 TCP 40442），升级时已有节点端口不变。Argo 的本地 8001 端口不参与订阅端口计算。
+`sb.sh` 入口 · `sb-core.sh` 完整脚本 · `acme.sh` 真证书工具 · `server.json`/`client.json` 手动部署示例（`CHANGE_ME_*` 占位符需全部替换；`client.json` 的 AnyTLS/Hy2 `insecure: true` 对应默认自签证书，换真证书后改 `false` 并填证书真实 SNI）· `UPSTREAM.md` 上游对照
 
-`3. 节点信息｜订阅` 显示：
+## 订阅拉不到时
 
-- Clash/Mihomo：`http://<服务器IP>:<订阅端口>/<token>/clash.yaml`（五个核心协议；Argo 可用时含 `VMess-Argo`）
-- v2ray：`http://<服务器IP>:<订阅端口>/<token>/v2ray`（Base64，不含 Snell v6；Argo 可用时含 `VMess-Argo`）
-
-节点顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VMess-Argo（Argo 域名可用时）。Clash 的 `🖥️影音社交` 分组在 Argo 域名可用时也会包含 VMess-Argo（排在核心协议之后）。订阅路径带随机 token，IPv6 地址自动加方括号。Clash 订阅另含 fake-ip DNS、GEOSITE/GEOIP/anti-AD 规则和故障切换组；故障切换组与 `🖥️影音社交` 组每 5 秒后台测速，并设 `max-failed-times: 1`，实际连接失败会更快触发健康检查，随后只在节点探测失败时按顺序切换，不按延迟高低改选。客户端需加载 GeoIP/GeoSite 数据库。客户端要求：Mihomo 1.19.34+；v2rayN 使用 Xray-core 25.9.5+（均需支持 XHTTP / VLESS Encryption）。
-
-## 协议与混淆
-
-| 协议 | 默认端口 | 混淆 / 伪装 |
-| --- | --- | --- |
-| Vless-tcp-reality-enc | TCP 40443 | REALITY + VLESS Encryption + Vision（`flow=xtls-rprx-vision`）；TCP 直连 |
-| Vless-xhttp-reality-enc | TCP 40444 | REALITY + VLESS Encryption + Vision + XHTTP（`mode=auto`，path=`<UUID>-xh`） |
-| Snell v6 | TCP 40445 | `mode: default` 流量塑形 |
-| AnyTLS | TCP 40446 | TLS + AnyTLS 填充方案 |
-| Hysteria2 | UDP 40447 | TLS + Salamander 混淆 |
-| VMess-Argo（附加） | 本机 TCP 8001（Cloudflare Tunnel 回源） | VMess + WebSocket + TLS（Cloudflare 边缘） |
-
-节点备注格式：`<出口国家简称>-<协议名>`。
-
-## 内核要求
-
-当前五个协议依赖扩展内核的 XHTTP、VLESS Encryption、Snell v6 等能力，官方 `sing-box` 不支持。内存低于 128MB 使用 `sing-box-extended-lite` 1.14.0+（当前五协议均支持，但不含 WARP/gVisor）；128MB 及以上使用完整版 `sing-box-extended` 1.14.0+。`sing-box version` 输出需包含 `extended`。
-
-参考：[sing-box-extended](https://github.com/shtorm-7/sing-box-extended) · [sing-box-extended-lite](https://github.com/MANCrimSon/sing-box-extended-lite) · [Xray VLESS Encryption](https://xtls.github.io/config/inbounds/vless.html) · [Mihomo VLESS](https://wiki.metacubex.one/config/proxies/vless/)。
-
-## 手动部署配置（可选）
-
-`server.json` / `client.json` 仅作手动部署参考；使用 `sb.sh` 时凭据、证书、配置和服务会自动生成。手动使用时替换 `CHANGE_ME_*`、`YOUR_SERVER_IP`、UUID、路径和证书路径，并将 AnyTLS/Hysteria2 的 `server_name` 改为证书域名（示例为 `example.com`），保持服务端与客户端一致。
-
-```bash
-sing-box generate uuid                      # UUID
-sing-box generate reality-keypair           # REALITY / VLESS Encryption 密钥对，各节点分别生成
-openssl rand -hex 8                         # ShortID
-LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo  # PSK / 密码
-```
-
-- XHTTP 路径：`<UUID>-xh`；VLESS Encryption 服务端 `decryption` 用私钥，客户端 `encryption` 用公钥。
-- 证书：支持自签、已有证书目录或 acme.sh 真实证书；自签时客户端 AnyTLS/Hysteria2 设 `insecure=true` 或固定证书。
-- 校验/运行（需使用 `sing-box-extended` 内核）：`sing-box check -c server.json`、`sing-box run -c server.json`；客户端同理。
-- `CHANGE_ME_*` 与证书路径是占位符；未替换前 `sing-box check` 会因密钥或证书无效报错。
-- 放行 TCP 40443-40446、UDP 40447；NAT 主机需映射订阅端口（默认 TCP 40442）。
-
-## 说明
-
-- 安装时内存低于 128MB 自动使用低内存模式：`sing-box-extended-lite`，保留五协议；Argo 不自动启动，WARP 需完整模式。
-- 内存 128MB 及以上自动使用完整模式：`sing-box-extended`，支持 WARP 和自动启动 Argo；菜单 `9` 可手动切换内核。
-- 内存使用 `GOMEMLIMIT=24MiB`、下载限速 2m、OOM score 800 和 watchdog；低内存机器不建议启动 Argo。
-- 服务端默认拒绝访问私网和保留地址；默认伪装域 `www.analog.com`，可在 `8. 证书管理` 修改。
-- Hysteria2 带宽默认留空不限速；更新脚本不会改变内核；参数变化后客户端需更新订阅。
-- `server.json` / `client.json` 仅是手动部署示例。
-
-## 订阅导入失败排查
-
-1. 订阅端口需要单独放行：第一个节点端口的前一位（默认 TCP 40442）；NAT 主机要在服务商面板额外映射。
-2. 确认订阅服务正在监听：
-
-```bash
-cat /etc/sing-box/subscription.info
-ss -lntp | grep "$(cat /etc/sing-box/sub-port)"
-```
-
-3. Clash/Mihomo 使用 `/clash.yaml`（Mihomo 1.19.34+）；v2rayN 使用 `/v2ray`（Xray-core 25.9.5+）。版本过低会无法识别 XHTTP / VLESS Encryption 参数。
-4. 如果 `subscription.info` 里的 IP 是 `10.x`、`172.16-31.x`、`192.168.x` 或 `127.x`，说明公网 IP 检测失败；把实际 IP 写入 `/etc/sing-box/server-ip` 后重新生成链接并重启订阅。仅有 IPv6 或被墙时，用 `4. V4/V6订阅切换` 切换。
+1. `cat /etc/sing-box/subscription.info` 看地址；IP 是内网段说明公网 IP 检测失败，把实际 IP 写入 `/etc/sing-box/server-ip` 后重新生成。
+2. 客户端版本是否达标（Mihomo 1.19.34+ / Xray-core 25.9.5+）。

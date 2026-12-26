@@ -6,17 +6,62 @@
   "dns": {
     "servers": [
       {
-        "type": "udp",
+        "type": "https",
         "tag": "dns-1",
-        "server": "1.1.1.1"
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "cloudflare-dns.com"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "cloudflare-dns.com"
+        }
       },
       {
-        "type": "udp",
+        "type": "https",
         "tag": "dns-2",
-        "server": "8.8.8.8"
+        "server": "8.8.8.8",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns.google"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "dns.google"
+        }
+      },
+      {
+        "type": "https",
+        "tag": "dns-3",
+        "server": "9.9.9.10",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns10.quad9.net"
+        },
+        "tls": {
+          "enabled": true,
+          "server_name": "dns10.quad9.net"
+        }
+      },
+      {
+        "type": "fallback",
+        "tag": "dns-fallback",
+        "servers": [
+          "dns-1",
+          "dns-2",
+          "dns-3"
+        ],
+        "strategy": "sequential",
+        "timeout": "10s"
       }
     ],
-    "final": "dns-1"
+    "final": "dns-fallback",
+    "optimistic": true,
+    "timeout": "10s"
   },
   "inbounds": [
     {
@@ -27,7 +72,7 @@
       "users": [
         {
           "name": "user1",
-          "uuid": "00000000-0000-0000-0000-000000000002",
+          "uuid": "CHANGE_ME_UUID_TCP",
           "flow": "xtls-rprx-vision"
         }
       ],
@@ -44,7 +89,7 @@
           },
           "private_key": "CHANGE_ME_REALITY_PRIVATE_KEY_TCP",
           "short_id": [
-            "fedcba9876543210"
+            "CHANGE_ME_SHORT_ID_TCP"
           ]
         }
       }
@@ -57,7 +102,7 @@
       "users": [
         {
           "name": "user1",
-          "uuid": "00000000-0000-0000-0000-000000000001",
+          "uuid": "CHANGE_ME_UUID_XHTTP",
           "flow": "xtls-rprx-vision"
         }
       ],
@@ -74,14 +119,14 @@
           },
           "private_key": "CHANGE_ME_REALITY_PRIVATE_KEY_XHTTP",
           "short_id": [
-            "0123456789abcdef"
+            "CHANGE_ME_SHORT_ID_XHTTP"
           ]
         }
       },
       "transport": {
         "type": "xhttp",
         "mode": "auto",
-        "path": "00000000-0000-0000-0000-000000000001-xh",
+        "path": "CHANGE_ME_XHTTP_PATH",
         "x_padding_bytes": "100-1000"
       }
     },
@@ -128,6 +173,7 @@
       "listen": "::",
       "listen_port": 40447,
       "ignore_client_bandwidth": false,
+      "bbr_profile": "standard",
       "users": [
         {
           "name": "user1",
@@ -159,11 +205,18 @@
   "route": {
     "rules": [
       {
+        "action": "resolve"
+      },
+      {
         "action": "reject",
         "ip_is_private": true
+      },
+      {
+        "action": "reject",
+        "ip_cidr": ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
       }
     ],
     "final": "direct",
-    "default_domain_resolver": "dns-1"
+    "default_domain_resolver": "dns-fallback"
   }
 }

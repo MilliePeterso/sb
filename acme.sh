@@ -7,12 +7,15 @@
 # ==========================================================
 set -eu
 
-SCRIPT_VERSION="2026.12.19.9"
+SCRIPT_VERSION="2026.12.26.11"
 BASE="${SB_BASE:-/etc/sing-box}"
 ACME_DIR="${ACME_CERT_DIR:-$BASE/acme}"
 UPSTREAM_OWNER="$(printf '\171\157\156\147\147\145\153\153\153')"
 NAME_PAIR="$(printf '\171\147')"
-ACME_URL="${ACME_URL:-https://raw.githubusercontent.com/${UPSTREAM_OWNER}/acme-${NAME_PAIR}/main/acme.sh}"
+# 固定到已审阅的上游提交（2026-12-08，含 ec-384 默认密钥改动），
+# 不再跟随浮动的 main 分支直接执行；升级时更新此提交号并重新审阅。
+UPSTREAM_REF="${ACME_UPSTREAM_REF:-bf19937200bf45625a84dfa4c0748be6b401a059}"
+ACME_URL="${ACME_URL:-https://raw.githubusercontent.com/${UPSTREAM_OWNER}/acme-${NAME_PAIR}/${UPSTREAM_REF}/acme.sh}"
 
 die() { echo "[!] $*" >&2; exit 1; }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
@@ -40,7 +43,7 @@ mkdir -p "$TMP" "$ACME_DIR"
 echo "[+] 下载证书申请脚本..."
 
 if command_exists curl; then
-    curl -fsSL --max-time 60 "$ACME_URL" -o "$RAW" || die "下载失败：$ACME_URL"
+    curl -fsSL --max-time 60 --max-filesize 2097152 "$ACME_URL" -o "$RAW" || die "下载失败：$ACME_URL"
 elif command_exists wget; then
     wget -q --timeout=60 -O "$RAW" "$ACME_URL" || die "下载失败：$ACME_URL"
 else
@@ -67,7 +70,8 @@ awk \
     -v art1="$ART_ONE" \
     -v art2="$ART_TWO" \
     -v marker="$UPDATE_MARK" \
-    -v branded="$BRANDED_NAME" '
+    -v branded="$BRANDED_NAME" \
+    -v base="$BASE" '
     {
         line = $0
         gsub(old, out, line)
@@ -75,8 +79,21 @@ awk \
         gsub(/private\.key/, "privkey.pem", line)
         gsub(marker, out "/.installed", line)
         gsub(branded, "ACME", line)
+        # 内层 acme.sh 客户端固定发布版并关闭自动升级，避免架空包装器的
+        # 固定提交（上游默认跟 master + --auto-upgrade）。
+        gsub(/acmesh-official\/acme\.sh\/master/, "acmesh-official/acme.sh/3.1.8", line)
+        gsub(/Neilpang\/acme\.sh\/master/, "acmesh-official/acme.sh/3.1.8", line)
+        gsub(/get\.acme\.sh/, "raw.githubusercontent.com/acmesh-official/acme.sh/3.1.8/acme.sh", line)
+        gsub(/--auto-upgrade/, "", line)
+        # 80 端口占用时上游 kill -9 全部进程过于粗暴，改为 TERM
+        gsub(/kill -9/, "kill", line)
         if (line ~ /--install-cert/ && line !~ /--reloadcmd/) {
-            line = line " --reloadcmd \"command -v systemctl >/dev/null 2>&1 && systemctl restart sing-box || { pkill -f ^/usr/local/bin/sing-box 2>/dev/null; sleep 1; GOMEMLIMIT=24MiB nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json >/dev/null 2>&1 & }\""
+            # reloadcmd 按实际 BASE 路径生成；systemd 优先，Alpine/无
+            # systemd 时写维护锁后杀旧进程并拉起。GOMEMLIMIT/OOM adj
+            # 运行时读 gomemlimit/oom-score 落盘，不烘焙固定值；
+            # \$(...) 在生成行中转义 $，保存 reloadcmd 时不展开，
+            # 续期执行时才求值（$$/pgrep 同理）。
+            line = line " --reloadcmd \"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \\$\\$ > " base "/.maintenance; kill \\$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\\$(cat " base "/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c " base "/config.json >/dev/null 2>&1 & sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f " base "/.maintenance; fi\""
         }
         low = tolower(line)
         if (index(line, art1) > 0 ||
@@ -100,11 +117,49 @@ fi
 
 bash -n "$CLEAN" || die "证书脚本语法检查失败，已中止。"
 
-echo "[+] 运行证书申请脚本（已清理脚本中的作者标识）..."
-( cd "$TMP" && bash "$CLEAN" ) || echo "[!] 证书脚本返回非零，继续检查证书文件。"
+# 上游脚本每次申请会 rm -rf ~/.acme.sh 重装、失败时删证书目录；
+# 运行前备份现有证书与 ~/.acme.sh，失败原样恢复，避免现有节点
+# 指向已删的 fullchain.pem 导致下次重启全断。
+BACKUP="$TMP/backup"
+mkdir -p "$BACKUP"
+[ -d "$ACME_DIR" ] && cp -a "$ACME_DIR" "$BACKUP/acme-dir" 2>/dev/null || true
+[ -d "$HOME/.acme.sh" ] && cp -a "$HOME/.acme.sh" "$BACKUP/dot-acme" 2>/dev/null || true
 
-[ -s "$ACME_DIR/fullchain.pem" ] && [ -s "$ACME_DIR/privkey.pem" ] || \
-    die "未生成证书文件：$ACME_DIR/fullchain.pem / privkey.pem"
+restore_backup() {
+    if [ -d "$BACKUP/acme-dir" ]; then
+        rm -rf "$ACME_DIR"
+        cp -a "$BACKUP/acme-dir" "$ACME_DIR" 2>/dev/null || true
+    fi
+    if [ -d "$BACKUP/dot-acme" ]; then
+        rm -rf "$HOME/.acme.sh"
+        cp -a "$BACKUP/dot-acme" "$HOME/.acme.sh" 2>/dev/null || true
+    fi
+    echo "[!] 已恢复申请前的证书与 acme 状态，现有节点不受影响。" >&2
+}
+
+# 记录申请前证书指纹：上游失败但旧证书残留时不再误报成功（.50）
+OLD_CERT_HASH=""
+if [ -s "$ACME_DIR/fullchain.pem" ]; then
+    OLD_CERT_HASH="$(sha256sum "$ACME_DIR/fullchain.pem" 2>/dev/null | awk '{print $1}')"
+fi
+
+echo "[+] 运行证书申请脚本（已清理脚本中的作者标识）..."
+ACME_RC=0
+( cd "$TMP" && bash "$CLEAN" ) || ACME_RC=$?
+[ "$ACME_RC" -eq 0 ] || echo "[!] 证书脚本返回非零（$ACME_RC），检查证书文件。"
+
+if [ ! -s "$ACME_DIR/fullchain.pem" ] || [ ! -s "$ACME_DIR/privkey.pem" ]; then
+    restore_backup
+    die "未生成证书文件：$ACME_DIR/fullchain.pem / privkey.pem（已恢复旧证书）"
+fi
+NEW_CERT_HASH="$(sha256sum "$ACME_DIR/fullchain.pem" 2>/dev/null | awk '{print $1}')"
+if [ "$ACME_RC" -ne 0 ] && [ -n "$OLD_CERT_HASH" ] && [ "$NEW_CERT_HASH" = "$OLD_CERT_HASH" ]; then
+    restore_backup
+    die "证书申请失败且证书未更新（仍是旧证书），已恢复申请前状态，保持旧证书。"
+fi
+if [ "$ACME_RC" -ne 0 ]; then
+    echo "[!] 警告：证书脚本返回非零但证书文件已变化，后续校验（配对/SAN/有效期）通过才应用。" >&2
+fi
 
 echo "[+] 证书文件已生成：$ACME_DIR"
 
