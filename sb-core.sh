@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.55"
+SCRIPT_VERSION="2026.12.27.56"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -8396,7 +8396,7 @@ client_address_menu() {
     service_restart
     echo "客户端地址已切换为：$_NEW"
     echo "分享链接和订阅已经按新地址重新生成。"
-    echo "请回到 [3] 节点信息｜订阅 查看新的订阅地址。"
+    echo "请回到 [4] 节点信息｜订阅 查看新的订阅地址。"
 }
 
 list_link_files_in_protocol_order() {
@@ -9625,9 +9625,10 @@ while :; do
     menu_line "$C_GREEN" 1 "安装sing-box"
     menu_line "$C_RED" 2 "卸载sing-box"
     printf '%b\n' "==============="
-    menu_line "$C_GREEN" 3 "节点信息｜订阅"
-    menu_line "$C_GREEN" 4 "Argo隧道管理"
-    menu_line "$C_GREEN" 5 "回国流量屏蔽"
+    menu_line "$C_GREEN" 3 "回国流量屏蔽"
+    menu_line "$C_GREEN" 4 "节点信息｜订阅"
+    printf '%b\n' "==============="
+    menu_line "$C_GREEN" 5 "Argo隧道管理"
     menu_line "$C_GREEN" 6 "WARP分流管理"
     printf '%b\n' "==============="
     menu_line "$C_GREEN" 7 "证书管理"
@@ -9690,19 +9691,6 @@ while :; do
             ;;
 
         3)
-            node_subscription_menu
-            ;;
-
-        4)
-            if [ -x "$ARGO_CTL" ]; then
-                sh "$ARGO_CTL" menu
-            else
-                echo "Argo 隧道管理组件不存在，请先更新脚本。"
-                pause
-            fi
-            ;;
-
-        5)
             _CN_SRS_BEFORE="$(sb_srs_fingerprint)"
             SB_BLOCK_CN_AUTO_RESTART=1 sh "$BASE/block-cn.sh" menu
             CN_RC=$?
@@ -9725,6 +9713,19 @@ while :; do
             fi
 
             pause
+            ;;
+
+        4)
+            node_subscription_menu
+            ;;
+
+        5)
+            if [ -x "$ARGO_CTL" ]; then
+                sh "$ARGO_CTL" menu
+            else
+                echo "Argo 隧道管理组件不存在，请先更新脚本。"
+                pause
+            fi
             ;;
 
         6)
