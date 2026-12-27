@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.65"
+SCRIPT_VERSION="2026.12.27.66"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -1815,13 +1815,15 @@ write_cert_source() {
 
     mkdir -p "$BASE"
 
-    {
+    if ! {
         printf "CERT_CRT='%s'\n" "$CERT_CRT"
         printf "CERT_KEY='%s'\n" "$CERT_KEY"
         printf "CERT_SNI='%s'\n" "$CERT_SNI"
         printf "CERT_INSECURE='%s'\n" "$CERT_INSECURE"
-    } > "$CERT_SRC_CONF"
-
+    } > "$CERT_SRC_CONF"; then
+        echo "[!] 无法写入证书来源配置：$CERT_SRC_CONF" >&2
+        return 1
+    fi
     chmod 600 "$CERT_SRC_CONF"
 }
 
@@ -1835,43 +1837,72 @@ cert_using_external() {
 CERT_STATE_BK=""
 cert_state_backup() {
     _CSB="$BASE/.cert-state-backup.$$"
-    rm -rf "$_CSB"
+    rm -rf "$_CSB" || return 1
     mkdir -p "$_CSB/inbounds" "$_CSB/info" || return 1
-    cp -a "$INBOUND_DIR"/. "$_CSB/inbounds/" 2>/dev/null || true
-    cp -a "$BASE/info"/. "$_CSB/info/" 2>/dev/null || true
-    if [ -f "$CONFIG" ]; then
-        cp -p "$CONFIG" "$_CSB/config.json" 2>/dev/null || true
+    if ! cp -a "$INBOUND_DIR"/. "$_CSB/inbounds/" 2>/dev/null; then
+        echo "[!] 无法备份证书切换前的入站配置。" >&2
+        rm -rf "$_CSB"
+        return 1
+    fi
+    if ! cp -a "$BASE/info"/. "$_CSB/info/" 2>/dev/null; then
+        echo "[!] 无法备份证书切换前的节点信息。" >&2
+        rm -rf "$_CSB"
+        return 1
+    fi
+    if [ -f "$CONFIG" ] && ! cp -p "$CONFIG" "$_CSB/config.json" 2>/dev/null; then
+        echo "[!] 无法备份证书切换前的 config.json。" >&2
+        rm -rf "$_CSB"
+        return 1
     fi
     for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE"; do
         if [ -f "$_CSF" ]; then
-            cp -p "$_CSF" "$_CSB/$(basename "$_CSF")" 2>/dev/null || true
-        else
-            : > "$_CSB/$(basename "$_CSF").absent"
+            if ! cp -p "$_CSF" "$_CSB/$(basename "$_CSF")" 2>/dev/null; then
+                echo "[!] 无法备份证书状态文件：$_CSF" >&2
+                rm -rf "$_CSB"
+                return 1
+            fi
+        elif ! : > "$_CSB/$(basename "$_CSF").absent"; then
+            echo "[!] 无法记录缺失的证书状态文件：$_CSF" >&2
+            rm -rf "$_CSB"
+            return 1
         fi
     done
     printf '%s' "$_CSB"
 }
 cert_state_restore() {
-    [ -n "${CERT_STATE_BK:-}" ] && [ -d "$CERT_STATE_BK" ] || return 0
-    rm -rf "$INBOUND_DIR" "$BASE/info"
-    mkdir -p "$INBOUND_DIR" "$BASE/info"
-    cp -a "$CERT_STATE_BK/inbounds"/. "$INBOUND_DIR/" 2>/dev/null || true
-    cp -a "$CERT_STATE_BK/info"/. "$BASE/info/" 2>/dev/null || true
+    if [ -z "${CERT_STATE_BK:-}" ] || [ ! -d "$CERT_STATE_BK" ]; then
+        echo "[!] 没有可用的证书状态备份，无法恢复。" >&2
+        return 1
+    fi
+    _CSR_FAIL=0
+    rm -rf "$INBOUND_DIR" "$BASE/info" || _CSR_FAIL=1
+    mkdir -p "$INBOUND_DIR" "$BASE/info" || _CSR_FAIL=1
+    cp -a "$CERT_STATE_BK/inbounds"/. "$INBOUND_DIR/" 2>/dev/null || _CSR_FAIL=1
+    cp -a "$CERT_STATE_BK/info"/. "$BASE/info/" 2>/dev/null || _CSR_FAIL=1
     if [ -f "$CERT_STATE_BK/config.json" ]; then
-        cp -p "$CERT_STATE_BK/config.json" "$CONFIG" 2>/dev/null || true
+        cp -p "$CERT_STATE_BK/config.json" "$CONFIG" 2>/dev/null || _CSR_FAIL=1
         chmod 600 "$CONFIG" 2>/dev/null || true
     fi
     for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE"; do
         if [ -f "$CERT_STATE_BK/$(basename "$_CSF")" ]; then
-            cp -p "$CERT_STATE_BK/$(basename "$_CSF")" "$_CSF" 2>/dev/null || true
+            cp -p "$CERT_STATE_BK/$(basename "$_CSF")" "$_CSF" 2>/dev/null || _CSR_FAIL=1
         elif [ -f "$CERT_STATE_BK/$(basename "$_CSF").absent" ]; then
-            rm -f "$_CSF"
+            rm -f "$_CSF" 2>/dev/null || _CSR_FAIL=1
         fi
     done
-    rm -rf "$CERT_STATE_BK"
+    if [ "$_CSR_FAIL" != "0" ]; then
+        echo "[!] 证书状态恢复不完整，备份保留在 $CERT_STATE_BK，请手动检查。" >&2
+        return 1
+    fi
+    rm -rf "$CERT_STATE_BK" || _CSR_FAIL=1
+    if [ "$_CSR_FAIL" != "0" ]; then
+        echo "[!] 证书状态已恢复但清理备份失败：$CERT_STATE_BK" >&2
+        return 1
+    fi
     CERT_STATE_BK=""
     load_cert_source
     echo "[!] 证书切换失败，已恢复切换前的证书状态与节点配置。" >&2
+    return 0
 }
 cert_state_discard() {
     [ -n "${CERT_STATE_BK:-}" ] && rm -rf "$CERT_STATE_BK"
@@ -1945,13 +1976,19 @@ apply_cert_paths() {
     if rebuild_config; then
         if ! start_service; then
             echo "[!] 证书已应用但 sing-box 启动失败，正在恢复旧配置。" >&2
-            cert_state_restore
+            if ! cert_state_restore; then
+                echo "[!] 旧证书状态恢复失败，未继续启动服务。" >&2
+                return 1
+            fi
             start_service >/dev/null 2>&1 || true
             return 1
         fi
         cert_state_discard
     else
-        cert_state_restore
+        if ! cert_state_restore; then
+            echo "[!] 旧证书状态恢复失败，未继续启动服务。" >&2
+            return 1
+        fi
         start_service >/dev/null 2>&1 || true
         return 1
     fi
@@ -2033,7 +2070,10 @@ set_cert_dir() {
         return 1
     }
 
-    CERT_STATE_BK="$(cert_state_backup)" || CERT_STATE_BK=""
+    if ! CERT_STATE_BK="$(cert_state_backup)"; then
+        echo "[!] 证书状态备份失败，已取消切换，保持旧证书。" >&2
+        return 1
+    fi
     CERT_CRT="$NEW_CRT"
     CERT_KEY="$NEW_KEY"
     CERT_SNI="$NEW_SNI"
@@ -2044,10 +2084,18 @@ set_cert_dir() {
     if cert_is_selfsigned "$CERT_CRT"; then
         CERT_INSECURE="1"
     fi
-    printf '%s\n' "external" > "$CERT_ORIGIN_FILE" 2>/dev/null || true
+    if ! printf '%s\n' "external" > "$CERT_ORIGIN_FILE" 2>/dev/null; then
+        echo "[!] 无法写入证书来源标记，正在恢复旧证书状态。" >&2
+        cert_state_restore
+        return 1
+    fi
     chmod 600 "$CERT_ORIGIN_FILE" 2>/dev/null || true
 
-    write_cert_source
+    if ! write_cert_source; then
+        echo "[!] 证书来源配置写入失败，正在恢复旧证书状态。" >&2
+        cert_state_restore
+        return 1
+    fi
 
     echo
     echo "[+] 证书：$CERT_CRT"
@@ -2065,16 +2113,28 @@ set_cert_dir() {
 
 cert_use_selfsigned() {
 
-    CERT_STATE_BK="$(cert_state_backup)" || CERT_STATE_BK=""
+    if ! CERT_STATE_BK="$(cert_state_backup)"; then
+        echo "[!] 证书状态备份失败，已取消切换，保持旧证书。" >&2
+        return 1
+    fi
     rm -f "$CERT_SRC_CONF"
 
     load_cert_source
 
-    ask_cert_domain || return 1
+    if ! ask_cert_domain; then
+        cert_state_restore
+        return 1
+    fi
 
-    generate_certificate || return 1
+    if ! generate_certificate; then
+        cert_state_restore
+        return 1
+    fi
 
-    apply_cert_paths
+    if ! apply_cert_paths; then
+        [ -n "${CERT_STATE_BK:-}" ] && cert_state_restore
+        return 1
+    fi
 
     echo "[+] 已切回脚本自签证书（SNI $CERT_SNI）。"
 }
@@ -3834,15 +3894,52 @@ if [ "$CERT_INSECURE" = "1" ] && command -v openssl >/dev/null 2>&1 && [ -s "$CE
     CERT_PIN="$(openssl x509 -in "$CERT_CRT" -noout -fingerprint -sha256 2>/dev/null |
         awk -F= 'NR==1 { gsub(":", "", $2); print tolower($2) }')"
 fi
-# 只有受信任真证书才自动切 HTTPS；自签证书客户端无法直接验证，
-# 继续使用 HTTP。HTTPS URL 使用证书域名，不能用 IP 去验证域名证书。
+https_cert_ok() {
+    [ "${CERT_INSECURE:-1}" = "0" ] || return 1
+    case "${CERT_SNI:-}" in ''|\*.*) return 1 ;; esac
+    [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] || return 1
+    command -v openssl >/dev/null 2>&1 || return 1
+    _HCO_ISS="$(openssl x509 -in "$CERT_CRT" -noout -issuer 2>/dev/null | sed 's/^issuer=//')"
+    _HCO_SUB="$(openssl x509 -in "$CERT_CRT" -noout -subject 2>/dev/null | sed 's/^subject=//')"
+    [ -n "$_HCO_ISS" ] && [ -n "$_HCO_SUB" ] && [ "$_HCO_ISS" != "$_HCO_SUB" ] || return 1
+    openssl x509 -in "$CERT_CRT" -noout -checkend 0 >/dev/null 2>&1 || return 1
+    _HCO_CPUB="$(openssl x509 -in "$CERT_CRT" -noout -pubkey 2>/dev/null | openssl dgst -sha256 2>/dev/null | sed 's/.*= //')"
+    _HCO_KPUB="$(openssl pkey -in "$CERT_KEY" -pubout 2>/dev/null | openssl dgst -sha256 2>/dev/null | sed 's/.*= //')"
+    [ -n "$_HCO_CPUB" ] && [ "$_HCO_CPUB" = "$_HCO_KPUB" ] || return 1
+    _HCO_CA=""
+    for _HCO_F in "${SSL_CERT_FILE:-}" /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
+        [ -n "$_HCO_F" ] && [ -s "$_HCO_F" ] && { _HCO_CA="$_HCO_F"; break; }
+    done
+    [ -n "$_HCO_CA" ] || return 1
+    _HCO_BLOCKS="$(grep -c 'BEGIN CERTIFICATE' "$CERT_CRT" 2>/dev/null)"
+    case "$_HCO_BLOCKS" in ''|*[!0-9]*) _HCO_BLOCKS=1 ;; esac
+    case "$CERT_SNI" in
+        *:*) _HCO_KIND="ip" ;;
+        *[!0-9.]*) _HCO_KIND="host" ;;
+        *) _HCO_KIND="ip" ;;
+    esac
+    if [ "$_HCO_KIND" = "host" ]; then
+        if [ "$_HCO_BLOCKS" -ge 2 ]; then
+            openssl verify -CAfile "$_HCO_CA" -purpose sslserver -verify_hostname "$CERT_SNI" -untrusted "$CERT_CRT" "$CERT_CRT" >/dev/null 2>&1 || return 1
+        else
+            openssl verify -CAfile "$_HCO_CA" -purpose sslserver -verify_hostname "$CERT_SNI" "$CERT_CRT" >/dev/null 2>&1 || return 1
+        fi
+    else
+        if [ "$_HCO_BLOCKS" -ge 2 ]; then
+            openssl verify -CAfile "$_HCO_CA" -purpose sslserver -verify_ip "$CERT_SNI" -untrusted "$CERT_CRT" "$CERT_CRT" >/dev/null 2>&1 || return 1
+        else
+            openssl verify -CAfile "$_HCO_CA" -purpose sslserver -verify_ip "$CERT_SNI" "$CERT_CRT" >/dev/null 2>&1 || return 1
+        fi
+    fi
+    return 0
+}
+
+# 只有通过完整链、serverAuth 和主机名校验的真证书才切 HTTPS；
+# 自签证书客户端无法直接验证，继续使用 HTTP。
 SUB_SCHEME="http"
 SUB_HOST=""
-if [ -f "$BASE/sub-https" ] && [ "$CERT_INSECURE" = "0" ] && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] &&
-   command -v openssl >/dev/null 2>&1 &&
-   openssl x509 -in "$CERT_CRT" -noout -checkend 0 >/dev/null 2>&1; then
+if [ -f "$BASE/sub-https" ] && https_cert_ok; then
     case "$CERT_SNI" in
-        ''|\*.*) ;;
         *:* ) SUB_HOST="[$CERT_SNI]"; SUB_SCHEME="https" ;;
         * ) SUB_HOST="$CERT_SNI"; SUB_SCHEME="https" ;;
     esac
@@ -3950,6 +4047,10 @@ if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
         printf '%s\n' "$IP" > "$SERVER_IP_FILE"
         chmod 644 "$SERVER_IP_FILE" 2>/dev/null || true
     fi
+fi
+if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
+    echo "[!] 无法确定服务器公网地址，保留旧订阅。" >&2
+    exit 1
 fi
 case "$IP" in
     *:*) HOST="[$IP]" ;;
@@ -4109,6 +4210,12 @@ for F in $INBOUND_FILES; do
         echo "[!] 跳过入站文件 $F：type/tag 缺失或为 null。" >&2
         continue
     fi
+    case "$TAG" in
+        ''|.*|*[!A-Za-z0-9._-]*)
+            echo "[!] 跳过入站文件 $F：tag 含路径或非法字符。" >&2
+            continue
+            ;;
+    esac
     case "$PORT" in
         ''|*[!0-9]*)
             echo "[!] 跳过节点 $TAG：listen_port 缺失或非数字（${PORT:-空}）。" >&2
@@ -4414,7 +4521,13 @@ EOF
 done
 
 if [ -s "$LINK_TMP" ]; then
-    base64 < "$LINK_TMP" | tr -d '\r\n' > "$ENDPOINT/v2ray"
+    _V2_TMP="$ENDPOINT/.v2ray.b64.$$"
+    if ! base64 < "$LINK_TMP" > "$_V2_TMP" 2>/dev/null || ! tr -d '\r\n' < "$_V2_TMP" > "$ENDPOINT/v2ray"; then
+        rm -f "$_V2_TMP"
+        echo "[!] 写入 v2ray 订阅失败，保留旧订阅。" >&2
+        exit 1
+    fi
+    rm -f "$_V2_TMP"
 fi
 
 # 影音社交优先使用 Hysteria2
@@ -4511,7 +4624,10 @@ rules:
   # 其他流量走故障切换
   - "MATCH,🛡️故障切换"
 YAMLEOF
-    mv "$YAML_TMP" "$ENDPOINT/clash.yaml"
+    if ! mv "$YAML_TMP" "$ENDPOINT/clash.yaml"; then
+        echo "[!] 写入 clash.yaml 失败，保留旧订阅。" >&2
+        exit 1
+    fi
 fi
 
 # 至少一个节点成功才原子替换现行订阅；全失败保留旧版并返回非零
@@ -4525,6 +4641,7 @@ chmod 600 "$ENDPOINT"/* 2>/dev/null || true
 # 逐个替换文件前先备份旧端点；中途失败时恢复完整旧版，避免新旧混合。
 _SUB_BAK="$BASE/.sub-endpoint.bak.$$"
 _SUB_HAVE_OLD=0
+_SUB_OLD_PORT="$(cat "$BASE/sub-port" 2>/dev/null | tr -d ' \r\n' || true)"
 rm -rf "$_SUB_BAK"
 if [ -d "$ENDPOINT_FINAL" ]; then
     if ! cp -a "$ENDPOINT_FINAL" "$_SUB_BAK"; then
@@ -4573,27 +4690,61 @@ for _SUB_OLD in "$ENDPOINT_FINAL"/*; do
     grep -qxF "$_SUB_OLD_NAME" "$_SUB_NEW_LIST" 2>/dev/null || rm -f "$_SUB_OLD"
 done
 rm -f "$_SUB_NEW_LIST"
-rm -rf "$_SUB_BAK" "$ENDPOINT"
-# 新端点就绪后再清理旧 token 目录。
-for _OLD_SUB in "$SUB_DIR"/*; do
-    [ -d "$_OLD_SUB" ] || continue
-    [ "$_OLD_SUB" = "$ENDPOINT_FINAL" ] && continue
-    rm -rf "$_OLD_SUB"
-done
+rm -rf "$ENDPOINT"
 ENDPOINT="$ENDPOINT_FINAL"
 printf '%s\n' '404 Not Found' > "$SUB_DIR/index.html"
 chmod 711 "$SUB_DIR" "$ENDPOINT"
 chmod 644 "$SUB_DIR/index.html"
-printf '%s\n' "$SUB_PORT" > "$BASE/sub-port"
+_SUB_PORT_TMP="$BASE/sub-port.tmp.$$"
+if ! printf '%s\n' "$SUB_PORT" > "$_SUB_PORT_TMP" || ! mv -f "$_SUB_PORT_TMP" "$BASE/sub-port"; then
+    rm -f "$_SUB_PORT_TMP"
+    if [ "$_SUB_HAVE_OLD" = "1" ] && [ -d "$_SUB_BAK" ]; then
+        rm -rf "$ENDPOINT_FINAL"
+        mv -f "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || true
+    fi
+    if [ -n "$_SUB_OLD_PORT" ]; then printf '%s\n' "$_SUB_OLD_PORT" > "$BASE/sub-port" 2>/dev/null || true; else rm -f "$BASE/sub-port" 2>/dev/null || true; fi
+    rm -rf "$_SUB_BAK"
+    echo "[!] 写入订阅端口失败，已回滚旧订阅。" >&2
+    exit 1
+fi
 
-{
+_SUB_INFO_TMP="$BASE/subscription.info.tmp.$$"
+if ! {
     printf '%s\n' "IP=$IP"
     printf '%s\n' "PORT=$SUB_PORT"
     printf '%s\n' "TOKEN=$TOKEN"
     [ -f "$ENDPOINT/v2ray" ] && printf '%s\n' "V2RAY_URL=$SUB_SCHEME://$SUB_HOST:$SUB_PORT/$TOKEN/v2ray"
     [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=$SUB_SCHEME://$SUB_HOST:$SUB_PORT/$TOKEN/clash.yaml"
-} > "$BASE/subscription.info"
+} > "$_SUB_INFO_TMP"; then
+    rm -f "$_SUB_INFO_TMP"
+    if [ "$_SUB_HAVE_OLD" = "1" ] && [ -d "$_SUB_BAK" ]; then
+        rm -rf "$ENDPOINT_FINAL"
+        mv -f "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || true
+    fi
+    if [ -n "$_SUB_OLD_PORT" ]; then printf '%s\n' "$_SUB_OLD_PORT" > "$BASE/sub-port" 2>/dev/null || true; else rm -f "$BASE/sub-port" 2>/dev/null || true; fi
+    rm -rf "$_SUB_BAK"
+    echo "[!] 写入 subscription.info 失败，已回滚旧订阅。" >&2
+    exit 1
+fi
+if ! mv -f "$_SUB_INFO_TMP" "$BASE/subscription.info"; then
+    rm -f "$_SUB_INFO_TMP"
+    if [ "$_SUB_HAVE_OLD" = "1" ] && [ -d "$_SUB_BAK" ]; then
+        rm -rf "$ENDPOINT_FINAL"
+        mv -f "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || true
+    fi
+    if [ -n "$_SUB_OLD_PORT" ]; then printf '%s\n' "$_SUB_OLD_PORT" > "$BASE/sub-port" 2>/dev/null || true; else rm -f "$BASE/sub-port" 2>/dev/null || true; fi
+    rm -rf "$_SUB_BAK"
+    echo "[!] 替换 subscription.info 失败，已回滚旧订阅。" >&2
+    exit 1
+fi
 chmod 600 "$BASE/subscription.info" 2>/dev/null || true
+rm -rf "$_SUB_BAK"
+# 新端点与 info 均就绪后再清理旧 token 目录。
+for _OLD_SUB in "$SUB_DIR"/*; do
+    [ -d "$_OLD_SUB" ] || continue
+    [ "$_OLD_SUB" = "$ENDPOINT_FINAL" ] && continue
+    rm -rf "$_OLD_SUB"
+done
 
 # clash.yaml/v2ray 含节点凭据，600（httpd 以 root 运行可读，目录 711 防列举 token）
 chmod 600 "$ENDPOINT"/* 2>/dev/null || true
@@ -4637,7 +4788,47 @@ elif command -v httpd >/dev/null 2>&1; then
     HTTPD_BIN="$(command -v httpd)"
 fi
 
-# 只有受信任真证书才用 openssl s_server 提供 HTTPS；自签证书保持 HTTP。
+https_cert_ok() {
+    [ "${CERT_INSECURE:-1}" = "0" ] || return 1
+    case "${CERT_SNI:-}" in ''|\*.*) return 1 ;; esac
+    [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] || return 1
+    command -v openssl >/dev/null 2>&1 || return 1
+    _HCO_ISS="$(openssl x509 -in "$CERT_CRT" -noout -issuer 2>/dev/null | sed 's/^issuer=//')"
+    _HCO_SUB="$(openssl x509 -in "$CERT_CRT" -noout -subject 2>/dev/null | sed 's/^subject=//')"
+    [ -n "$_HCO_ISS" ] && [ -n "$_HCO_SUB" ] && [ "$_HCO_ISS" != "$_HCO_SUB" ] || return 1
+    openssl x509 -in "$CERT_CRT" -noout -checkend 0 >/dev/null 2>&1 || return 1
+    _HCO_CPUB="$(openssl x509 -in "$CERT_CRT" -noout -pubkey 2>/dev/null | openssl dgst -sha256 2>/dev/null | sed 's/.*= //')"
+    _HCO_KPUB="$(openssl pkey -in "$CERT_KEY" -pubout 2>/dev/null | openssl dgst -sha256 2>/dev/null | sed 's/.*= //')"
+    [ -n "$_HCO_CPUB" ] && [ "$_HCO_CPUB" = "$_HCO_KPUB" ] || return 1
+    _HCO_CA=""
+    for _HCO_F in "${SSL_CERT_FILE:-}" /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
+        [ -n "$_HCO_F" ] && [ -s "$_HCO_F" ] && { _HCO_CA="$_HCO_F"; break; }
+    done
+    [ -n "$_HCO_CA" ] || return 1
+    _HCO_BLOCKS="$(grep -c 'BEGIN CERTIFICATE' "$CERT_CRT" 2>/dev/null)"
+    case "$_HCO_BLOCKS" in ''|*[!0-9]*) _HCO_BLOCKS=1 ;; esac
+    case "$CERT_SNI" in
+        *:*) _HCO_KIND="ip" ;;
+        *[!0-9.]*) _HCO_KIND="host" ;;
+        *) _HCO_KIND="ip" ;;
+    esac
+    if [ "$_HCO_KIND" = "host" ]; then
+        if [ "$_HCO_BLOCKS" -ge 2 ]; then
+            openssl verify -CAfile "$_HCO_CA" -purpose sslserver -verify_hostname "$CERT_SNI" -untrusted "$CERT_CRT" "$CERT_CRT" >/dev/null 2>&1 || return 1
+        else
+            openssl verify -CAfile "$_HCO_CA" -purpose sslserver -verify_hostname "$CERT_SNI" "$CERT_CRT" >/dev/null 2>&1 || return 1
+        fi
+    else
+        if [ "$_HCO_BLOCKS" -ge 2 ]; then
+            openssl verify -CAfile "$_HCO_CA" -purpose sslserver -verify_ip "$CERT_SNI" -untrusted "$CERT_CRT" "$CERT_CRT" >/dev/null 2>&1 || return 1
+        else
+            openssl verify -CAfile "$_HCO_CA" -purpose sslserver -verify_ip "$CERT_SNI" "$CERT_CRT" >/dev/null 2>&1 || return 1
+        fi
+    fi
+    return 0
+}
+
+# 只有通过完整链、serverAuth 和主机名校验的真证书才启用 HTTPS。
 TLS_MODE=0
 CERT_DIR="$BASE/cert"
 CERT_DEFAULT_SNI="www.analog.com"
@@ -4666,12 +4857,7 @@ if [ ! -s "$CERT_CRT" ] || [ ! -s "$CERT_KEY" ]; then
     CERT_INSECURE="1"
     cert_apply_name
 fi
-_TLS_HOST_OK=1
-case "$CERT_SNI" in ''|\*.*) _TLS_HOST_OK=0 ;; esac
-if [ "$_TLS_HOST_OK" = "1" ] && [ -f "$BASE/sub-https" ] && [ "$CERT_INSECURE" = "0" ] &&
-   [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] &&
-   command -v openssl >/dev/null 2>&1 &&
-   openssl x509 -in "$CERT_CRT" -noout -checkend 0 >/dev/null 2>&1; then
+if [ -f "$BASE/sub-https" ] && https_cert_ok; then
     TLS_MODE=1
 fi
 
@@ -4730,6 +4916,7 @@ note_failure() {
     [ "$BACKOFF" -gt 30 ] && BACKOFF=30
 }
 
+_TLS_CHECK_TICK=0
 while :; do
     if [ ! -s "$BASE/sub-port" ] || [ ! -d "$BASE/subscription" ]; then
         # 订阅尚未生成：退避等待，不计失败次数
@@ -4740,6 +4927,14 @@ while :; do
     fi
     # 文件就绪后退避重置，首次真失败不直接睡满
     [ "$FAILS" -eq 0 ] && BACKOFF=2
+    _TLS_NOW=0
+    if [ -f "$BASE/sub-https" ] && https_cert_ok; then _TLS_NOW=1; fi
+    if [ "$_TLS_NOW" != "$TLS_MODE" ]; then
+        TLS_MODE="$_TLS_NOW"
+        if [ -x "$BASE/generate-subscription.sh" ]; then
+            "$BASE/generate-subscription.sh" >/dev/null 2>&1 || true
+        fi
+    fi
     PORT="$(cat "$BASE/sub-port" 2>/dev/null | tr -d ' \r\n')"
     case "$PORT" in
         ''|*[!0-9]*)
@@ -4778,6 +4973,17 @@ while :; do
         if [ "$TLS_MODE" = "1" ]; then
             _CUR_CERT_SIG="$(cert_sig)"
             if [ -n "$_CERT_SIG" ] && [ -n "$_CUR_CERT_SIG" ] && [ "$_CUR_CERT_SIG" != "$_CERT_SIG" ]; then
+                kill "$CHILD" 2>/dev/null
+                _PORT_CHANGED=1
+                break
+            fi
+        fi
+        _TLS_CHECK_TICK=$((_TLS_CHECK_TICK + 1))
+        if [ "$_TLS_CHECK_TICK" -ge 5 ]; then
+            _TLS_CHECK_TICK=0
+            _TLS_RECHECK=0
+            if [ -f "$BASE/sub-https" ] && https_cert_ok; then _TLS_RECHECK=1; fi
+            if [ "$_TLS_RECHECK" != "$TLS_MODE" ]; then
                 kill "$CHILD" 2>/dev/null
                 _PORT_CHANGED=1
                 break
@@ -5905,6 +6111,10 @@ install_argo_binary() {
         if [ "$_CF_CUR" = "$_CF_TAG" ]; then
             printf '%s\n' "$_CF_TAG" > "$BASE/argo-version" 2>/dev/null || true
             echo "[+] Argo 组件已是最新版：cloudflared $_CF_TAG"
+            return 0
+        fi
+        if [ -n "$_CF_CUR" ] && [ -n "$_CF_TAG" ] && sb_version_lt "$_CF_TAG" "$_CF_CUR"; then
+            echo "当前 cloudflared $_CF_CUR 高于上游 $_CF_TAG，已拒绝降级。"
             return 0
         fi
         echo "发现 Argo 组件新版：cloudflared ${_CF_CUR:-未知} -> $_CF_TAG"
@@ -9687,6 +9897,13 @@ update_kernel() {
             return 1
             ;;
     esac
+    _K_CUR_VER="$(cat "$BASE/sing-box-version" 2>/dev/null | tr -d ' \r\n')"
+    case "$_K_CUR_VER" in v*) _K_CUR_VER="${_K_CUR_VER#v}" ;; esac
+    if [ "$(kernel_flavor 2>/dev/null || true)" = "$_TARGET_FLAVOR" ] &&
+       [ -n "$_K_CUR_VER" ] && sb_version_lt "$V" "$_K_CUR_VER"; then
+        echo "上游 stable ${_KLABEL} $V 低于当前版本 $_K_CUR_VER，已拒绝降级。"
+        return 1
+    fi
 
     ARCH="$(uname -m)"
 
@@ -9995,24 +10212,51 @@ update_script() {
             ;;
     esac
 
-    # 备份旧版脚本与版本号，组件更新失败时整体回滚
+    # 备份旧版脚本与版本号，组件更新失败时整体回滚；备份失败即中止。
     _UP_BK="/usr/local/bin/sb.sh.bak.$$"
-    _UP_VER_BK="$BASE/.script-version.bak.$$"
-    cp -p /usr/local/bin/sb.sh "$_UP_BK" 2>/dev/null || _UP_BK=""
-    cp -p "$BASE/script-version" "$_UP_VER_BK" 2>/dev/null || _UP_VER_BK=""
+    _UP_VER_BK=""
+    if [ -f /usr/local/bin/sb.sh ]; then
+        if ! cp -p /usr/local/bin/sb.sh "$_UP_BK" 2>/dev/null; then
+            rm -f "$NEW_SCRIPT"
+            echo "[!] 无法备份当前脚本，已取消更新。" >&2
+            return 1
+        fi
+    else
+        _UP_BK=""
+    fi
+    if [ -f "$BASE/script-version" ]; then
+        _UP_VER_BK="$BASE/.script-version.bak.$$"
+        if ! cp -p "$BASE/script-version" "$_UP_VER_BK" 2>/dev/null; then
+            rm -f "$NEW_SCRIPT" "$_UP_BK"
+            echo "[!] 无法备份当前脚本版本，已取消更新。" >&2
+            return 1
+        fi
+    fi
 
     if ! sh "$NEW_SCRIPT" --update-components; then
         echo "组件更新失败，正在回滚到旧版 $OLD_SV..."
+        _UP_RESTORE_OK=1
         if [ -n "$_UP_BK" ] && [ -f "$_UP_BK" ]; then
-            mv -f "$_UP_BK" /usr/local/bin/sb.sh 2>/dev/null || true
-            chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
-            sh /usr/local/bin/sb.sh --update-components >/dev/null 2>&1 || true
+            if ! mv -f "$_UP_BK" /usr/local/bin/sb.sh 2>/dev/null; then
+                _UP_RESTORE_OK=0
+            else
+                chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
+                sh /usr/local/bin/sb.sh --update-components >/dev/null 2>&1 || _UP_RESTORE_OK=0
+            fi
+        else
+            _UP_RESTORE_OK=0
         fi
         if [ -n "$_UP_VER_BK" ] && [ -f "$_UP_VER_BK" ]; then
-            mv -f "$_UP_VER_BK" "$BASE/script-version" 2>/dev/null || true
+            if ! mv -f "$_UP_VER_BK" "$BASE/script-version" 2>/dev/null; then
+                _UP_RESTORE_OK=0
+            fi
         fi
         rm -f "$NEW_SCRIPT"
-        echo "已回滚，当前仍为 $OLD_SV。"
+        if [ "$_UP_RESTORE_OK" = "1" ]; then
+            echo "已回滚，当前仍为 $OLD_SV。"
+        else
+            echo "[!] 回滚不完整，请检查旧脚本备份：$_UP_BK" >&2
+        fi
         return 1
     fi
 
@@ -10023,13 +10267,21 @@ update_script() {
         return 1
     fi
     chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
-    rm -f "$_UP_BK" "$_UP_VER_BK"
 
     NEW_SV="$(cat "$BASE/script-version" 2>/dev/null)"
     if [ -z "$NEW_SV" ] || [ "$NEW_SV" != "$DL_SV" ]; then
-        echo "版本校验失败：下载 $DL_SV，安装后 ${NEW_SV:-未知}。"
+        echo "版本校验失败：下载 $DL_SV，安装后 ${NEW_SV:-未知}，正在回滚。" >&2
+        if [ -n "$_UP_BK" ] && [ -f "$_UP_BK" ]; then
+            mv -f "$_UP_BK" /usr/local/bin/sb.sh 2>/dev/null || true
+            chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
+        fi
+        if [ -n "$_UP_VER_BK" ] && [ -f "$_UP_VER_BK" ]; then
+            mv -f "$_UP_VER_BK" "$BASE/script-version" 2>/dev/null || true
+        fi
+        rm -f "$NEW_SCRIPT"
         return 1
     fi
+    rm -f "$_UP_BK" "$_UP_VER_BK"
 
     if [ "$OLD_SV" = "$NEW_SV" ]; then
         echo "当前已是最新脚本版本：$NEW_SV（组件已刷新）"
@@ -10055,7 +10307,7 @@ kernel_script_menu() {
         echo
         menu_line "$C_RED" 0 "返回"
         echo
-        printf '%b' "${C_PURPLE}请输入选择(0-3): ${C_RESET}"
+        printf '%b' "${C_PURPLE}请输入选择(0-4): ${C_RESET}"
         if ! IFS= read -r _KSM_CHOICE; then
             echo
             return 0
@@ -10121,6 +10373,47 @@ rotate_subscription_token() {
     fi
 }
 
+toggle_subscription_https() {
+    _TS_MARK="$BASE/sub-https"
+    _TS_WAS=0
+    [ -f "$_TS_MARK" ] && _TS_WAS=1
+
+    if [ "$_TS_WAS" = "1" ]; then
+        rm -f "$_TS_MARK" || { echo "[!] 无法删除 HTTPS 标记，未修改。" >&2; return 1; }
+    else
+        : > "$_TS_MARK" || { echo "[!] 无法创建 HTTPS 标记，未修改。" >&2; return 1; }
+        chmod 600 "$_TS_MARK" 2>/dev/null || true
+    fi
+
+    if ! "$BASE/generate-links.sh" >/dev/null 2>&1; then
+        if [ "$_TS_WAS" = "1" ]; then : > "$_TS_MARK" 2>/dev/null || true; else rm -f "$_TS_MARK"; fi
+        "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+        echo "[!] 订阅生成失败，已恢复原 HTTPS 状态。" >&2
+        return 1
+    fi
+    if ! service_restart >/dev/null 2>&1; then
+        if [ "$_TS_WAS" = "1" ]; then : > "$_TS_MARK" 2>/dev/null || true; else rm -f "$_TS_MARK"; fi
+        "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+        service_restart >/dev/null 2>&1 || true
+        echo "[!] 服务重启失败，已恢复原 HTTPS 状态。" >&2
+        return 1
+    fi
+
+    if [ "$_TS_WAS" = "0" ]; then
+        _TS_SCHEME="$(sed -n 's|^CLASH_URL=\([a-zA-Z][a-zA-Z0-9+.-]*\)://.*|\1|p' "$BASE/subscription.info" 2>/dev/null | head -n 1)"
+        if [ "$_TS_SCHEME" != "https" ]; then
+            rm -f "$_TS_MARK"
+            "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+            service_restart >/dev/null 2>&1 || true
+            echo "[!] 证书未通过 HTTPS 校验（需受信任链、serverAuth、完整 SAN 覆盖且未过期），未启用 HTTPS。" >&2
+            return 1
+        fi
+        echo "[+] 已启用订阅 HTTPS（URL 使用证书域名）。旧 HTTP 地址失效，请重新导入订阅。"
+    else
+        echo "[+] 已关闭订阅 HTTPS。旧 HTTPS 地址失效，请重新导入订阅。"
+    fi
+}
+
 node_subscription_menu() {
     while :; do
         ui_title "订阅│节点信息"
@@ -10128,10 +10421,11 @@ node_subscription_menu() {
         menu_line "$C_GREEN" 1 "订阅│节点信息"
         menu_line "$C_YELLOW" 2 "V4/V6订阅切换"
         menu_line "$C_YELLOW" 3 "轮换订阅 token"
+        menu_line "$C_YELLOW" 4 "切换订阅 HTTPS"
         echo
         menu_line "$C_RED" 0 "返回"
         echo
-        printf '%b' "${C_PURPLE}请输入选择(0-3): ${C_RESET}"
+        printf '%b' "${C_PURPLE}请输入选择(0-4): ${C_RESET}"
         if ! IFS= read -r _NSM_CHOICE; then
             echo
             return 0
@@ -10150,6 +10444,10 @@ node_subscription_menu() {
                 ;;
             3)
                 rotate_subscription_token
+                pause
+                ;;
+            4)
+                toggle_subscription_https
                 pause
                 ;;
             0)
@@ -10610,6 +10908,10 @@ if [ -z "$IP" ]; then
         chmod 644 "$SERVER_IP_FILE" 2>/dev/null || true
     fi
 fi
+if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
+    echo "[!] 无法确定服务器公网地址，保留旧链接。" >&2
+    exit 1
+fi
 case "$IP" in
     *:*) HOST="[$IP]" ;;
     *) HOST="$IP" ;;
@@ -10656,6 +10958,12 @@ for FILE in "$BASE/inbounds"/*.json; do
         echo "[!] 跳过入站文件 $FILE：type/tag 缺失或为 null。" >&2
         continue
     fi
+    case "$TAG" in
+        ''|.*|*[!A-Za-z0-9._-]*)
+            echo "[!] 跳过入站文件 $FILE：tag 含路径或非法字符。" >&2
+            continue
+            ;;
+    esac
     case "$PORT" in
         ''|*[!0-9]*)
             echo "[!] 跳过节点 $TAG：listen_port 缺失或非数字（${PORT:-空}）。" >&2
