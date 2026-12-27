@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.63`（定版）。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.65`（定版）。
 
 ## 安装
 
@@ -50,7 +50,7 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 
 ## 订阅
 
-- Clash/Mihomo：`http://<IP>:<订阅端口>/<token>/clash.yaml`；v2ray：同路径 `/v2ray`（无 Snell）。证书为受信任真证书时订阅服务自动切 HTTPS（自签证书客户端无法验证，继续 HTTP）。
+- Clash/Mihomo：`http://<IP>:<订阅端口>/<token>/clash.yaml`；v2ray：同路径 `/v2ray`（无 Snell）。默认 HTTP；创建 `/etc/sing-box/sub-https` 后，若证书为受信任、未过期且非泛域名，则订阅改用 HTTPS，URL 使用证书域名（证书必须覆盖该域名）；自签证书仍走 HTTP。
 - 菜单 `4` → `3` 可轮换订阅 token；轮换后旧订阅地址立即失效。
 - Clash/Mihomo 自签 TLS 节点写入证书 SHA-256 `fingerprint`，v2ray 链接保留 `pinSHA256`，不再只靠跳过证书校验。
 - 节点顺序：tcp-reality → xhttp-reality → Snell → AnyTLS → Hy2 → VLESS-Argo（域名可用时）。

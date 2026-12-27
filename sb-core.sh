@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.63"
+SCRIPT_VERSION="2026.12.27.65"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -3590,7 +3590,9 @@ _rebuild_config_locked() {
                           elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
                               .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
                           else . end)))) |
-                .rules = (($w[0].route.rules // []) + (.rules // [])))
+                .rules = (((.rules // []) | .[0:3])
+                    + ($w[0].route.rules // [])
+                    + ((.rules // []) | .[3:])))
         ' "$TMP" > "$TMP.warp-route" 2>/dev/null; then
             mv -f "$TMP.warp-route" "$TMP"
         else
@@ -3833,11 +3835,17 @@ if [ "$CERT_INSECURE" = "1" ] && command -v openssl >/dev/null 2>&1 && [ -s "$CE
         awk -F= 'NR==1 { gsub(":", "", $2); print tolower($2) }')"
 fi
 # 只有受信任真证书才自动切 HTTPS；自签证书客户端无法直接验证，
-# 继续使用 HTTP，避免订阅地址变成客户端不可用的自签 HTTPS。
+# 继续使用 HTTP。HTTPS URL 使用证书域名，不能用 IP 去验证域名证书。
 SUB_SCHEME="http"
-if [ "$CERT_INSECURE" = "0" ] && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] &&
-   command -v openssl >/dev/null 2>&1; then
-    SUB_SCHEME="https"
+SUB_HOST=""
+if [ -f "$BASE/sub-https" ] && [ "$CERT_INSECURE" = "0" ] && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] &&
+   command -v openssl >/dev/null 2>&1 &&
+   openssl x509 -in "$CERT_CRT" -noout -checkend 0 >/dev/null 2>&1; then
+    case "$CERT_SNI" in
+        ''|\*.*) ;;
+        *:* ) SUB_HOST="[$CERT_SNI]"; SUB_SCHEME="https" ;;
+        * ) SUB_HOST="$CERT_SNI"; SUB_SCHEME="https" ;;
+    esac
 fi
 
 # 订阅文件含节点凭据：新建文件默认 600（index.html/目录在下面显式放宽）
@@ -3947,6 +3955,7 @@ case "$IP" in
     *:*) HOST="[$IP]" ;;
     *) HOST="$IP" ;;
 esac
+[ -n "$SUB_HOST" ] || SUB_HOST="$HOST"
 
 
 MIN_PORT=""
@@ -4581,8 +4590,8 @@ printf '%s\n' "$SUB_PORT" > "$BASE/sub-port"
     printf '%s\n' "IP=$IP"
     printf '%s\n' "PORT=$SUB_PORT"
     printf '%s\n' "TOKEN=$TOKEN"
-    [ -f "$ENDPOINT/v2ray" ] && printf '%s\n' "V2RAY_URL=$SUB_SCHEME://$HOST:$SUB_PORT/$TOKEN/v2ray"
-    [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=$SUB_SCHEME://$HOST:$SUB_PORT/$TOKEN/clash.yaml"
+    [ -f "$ENDPOINT/v2ray" ] && printf '%s\n' "V2RAY_URL=$SUB_SCHEME://$SUB_HOST:$SUB_PORT/$TOKEN/v2ray"
+    [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=$SUB_SCHEME://$SUB_HOST:$SUB_PORT/$TOKEN/clash.yaml"
 } > "$BASE/subscription.info"
 chmod 600 "$BASE/subscription.info" 2>/dev/null || true
 
@@ -4657,10 +4666,18 @@ if [ ! -s "$CERT_CRT" ] || [ ! -s "$CERT_KEY" ]; then
     CERT_INSECURE="1"
     cert_apply_name
 fi
-if [ "$CERT_INSECURE" = "0" ] && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] &&
-   command -v openssl >/dev/null 2>&1; then
+_TLS_HOST_OK=1
+case "$CERT_SNI" in ''|\*.*) _TLS_HOST_OK=0 ;; esac
+if [ "$_TLS_HOST_OK" = "1" ] && [ -f "$BASE/sub-https" ] && [ "$CERT_INSECURE" = "0" ] &&
+   [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] &&
+   command -v openssl >/dev/null 2>&1 &&
+   openssl x509 -in "$CERT_CRT" -noout -checkend 0 >/dev/null 2>&1; then
     TLS_MODE=1
 fi
+
+cert_sig() {
+    cat "$CERT_CRT" "$CERT_KEY" 2>/dev/null | openssl dgst -sha256 2>/dev/null | sed 's/.*= //'
+}
 
 sb_pid_is() {
     case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
@@ -4690,6 +4707,8 @@ if [ -s "$PIDFILE" ]; then
 fi
 
 trap cleanup TERM INT
+_CERT_SIG=""
+[ "$TLS_MODE" = "1" ] && _CERT_SIG="$(cert_sig)"
 
 # 失败退避 + 有限重试（.49）：httpd 缺失/反复退出时指数退避
 # （2/4/8/16/30s 上限），连续失败 5 次退出，不再无限循环刷日志；
@@ -4746,6 +4765,7 @@ while :; do
     fi
     CHILD=$!
     echo "$CHILD" > "$PIDFILE"
+    [ "$TLS_MODE" = "1" ] && _CERT_SIG="$(cert_sig)"
     _START_TS="$(date +%s 2>/dev/null || echo 0)"
     _PORT_CHANGED=0
     while kill -0 "$CHILD" 2>/dev/null; do
@@ -4754,6 +4774,14 @@ while :; do
             kill "$CHILD" 2>/dev/null
             _PORT_CHANGED=1
             break
+        fi
+        if [ "$TLS_MODE" = "1" ]; then
+            _CUR_CERT_SIG="$(cert_sig)"
+            if [ -n "$_CERT_SIG" ] && [ -n "$_CUR_CERT_SIG" ] && [ "$_CUR_CERT_SIG" != "$_CERT_SIG" ]; then
+                kill "$CHILD" 2>/dev/null
+                _PORT_CHANGED=1
+                break
+            fi
         fi
         sleep 2
     done
@@ -8171,7 +8199,9 @@ _rebuild_locked() {
                           elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
                               .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
                           else . end)))) |
-                .rules = (($w[0].route.rules // []) + (.rules // [])))
+                .rules = (((.rules // []) | .[0:3])
+                    + ($w[0].route.rules // [])
+                    + ((.rules // []) | .[3:])))
         ' "$BASE/config.tmp.json" > "$BASE/config.tmp.warp-route.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.warp-route.json" "$BASE/config.tmp.json"
         else
