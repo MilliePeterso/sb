@@ -7,7 +7,7 @@
 # ==========================================================
 set -eu
 
-SCRIPT_VERSION="2026.12.26.11"
+SCRIPT_VERSION="2026.12.26.12"
 BASE="${SB_BASE:-/etc/sing-box}"
 ACME_DIR="${ACME_CERT_DIR:-$BASE/acme}"
 UPSTREAM_OWNER="$(printf '\171\157\156\147\147\145\153\153\153')"
@@ -48,6 +48,12 @@ elif command_exists wget; then
     wget -q --timeout=60 -O "$RAW" "$ACME_URL" || die "下载失败：$ACME_URL"
 else
     die "需要 curl 或 wget。"
+fi
+
+_RAW_SIZE="$(wc -c < "$RAW" 2>/dev/null | tr -d ' ')"
+case "$_RAW_SIZE" in ''|*[!0-9]*) _RAW_SIZE=0 ;; esac
+if [ "$_RAW_SIZE" -le 0 ] || [ "$_RAW_SIZE" -gt 2097152 ]; then
+    die "下载的申请脚本大小不合法（${_RAW_SIZE:-未知} 字节）。"
 fi
 
 # 运行前把脚本里的作者标识、个人链接、字符横幅和旧证书目录替换干净。
@@ -137,6 +143,18 @@ restore_backup() {
     echo "[!] 已恢复申请前的证书与 acme 状态，现有节点不受影响。" >&2
 }
 
+cert_pair_valid() {
+    command_exists openssl || return 1
+    openssl x509 -in "$ACME_DIR/fullchain.pem" -noout -subject >/dev/null 2>&1 || return 1
+    openssl pkey -in "$ACME_DIR/privkey.pem" -noout >/dev/null 2>&1 || return 1
+    openssl x509 -in "$ACME_DIR/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1 || return 1
+    _ACME_CPUB="$(openssl x509 -in "$ACME_DIR/fullchain.pem" -noout -pubkey 2>/dev/null |
+        openssl dgst -sha256 2>/dev/null | sed 's/.*= //')"
+    _ACME_KPUB="$(openssl pkey -in "$ACME_DIR/privkey.pem" -pubout 2>/dev/null |
+        openssl dgst -sha256 2>/dev/null | sed 's/.*= //')"
+    [ -n "$_ACME_CPUB" ] && [ "$_ACME_CPUB" = "$_ACME_KPUB" ]
+}
+
 # 记录申请前证书指纹：上游失败但旧证书残留时不再误报成功（.50）
 OLD_CERT_HASH=""
 if [ -s "$ACME_DIR/fullchain.pem" ]; then
@@ -158,7 +176,11 @@ if [ "$ACME_RC" -ne 0 ] && [ -n "$OLD_CERT_HASH" ] && [ "$NEW_CERT_HASH" = "$OLD
     die "证书申请失败且证书未更新（仍是旧证书），已恢复申请前状态，保持旧证书。"
 fi
 if [ "$ACME_RC" -ne 0 ]; then
-    echo "[!] 警告：证书脚本返回非零但证书文件已变化，后续校验（配对/SAN/有效期）通过才应用。" >&2
+    echo "[!] 警告：证书脚本返回非零但证书文件已变化，后续配对/有效期校验通过才继续。" >&2
+fi
+if ! cert_pair_valid; then
+    restore_backup
+    die "新证书校验失败（证书/私钥不配对或已过期），已恢复旧证书。"
 fi
 
 echo "[+] 证书文件已生成：$ACME_DIR"
