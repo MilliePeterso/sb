@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.81"
+SCRIPT_VERSION="2026.12.27.82"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -854,6 +854,16 @@ singbox_running() {
         return 0
     fi
     systemd_running && systemctl is-active --quiet sing-box 2>/dev/null
+}
+
+# 订阅服务存活：systemd 看 unit，非 systemd 看 wrapper 进程身份
+subscription_running() {
+    if systemd_running; then
+        systemctl is-active --quiet sing-box-sub 2>/dev/null
+        return $?
+    fi
+    _SR_PID="$(cat "$BASE/.subscription.lock" 2>/dev/null | tr -d ' \r\n')"
+    sb_pid_is "$_SR_PID" "serve-subscription.sh"
 }
 
 singbox_stop_for_check() {
@@ -3110,6 +3120,13 @@ ensure_default_dns() {
 }
 EOF
     chmod 600 "$DNS_FILE" 2>/dev/null || true
+}
+
+dns_config_valid() {
+    [ -s "$BASE/dns.json" ] || return 1
+    command_exists jq || return 1
+    jq -e '.dns | type == "object" and (.servers | type == "array" and length > 0) and (.final | type == "string")' \
+        "$BASE/dns.json" >/dev/null 2>&1
 }
 
 # ==========================================================
@@ -8325,6 +8342,62 @@ sb_version_lt() {
     }'
 }
 
+download_install_script() {
+    _MARKER="$1"
+    _DL="/usr/local/bin/sb.sh.new.$$"
+
+    if ! curl -fsSL --max-time 30 --max-filesize 2097152 --retry 2 --retry-delay 2 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb-core.sh?ref=main&_=$(date +%s)" -o "$_DL"; then
+        rm -f "$_DL"
+        return 1
+    fi
+    if ! sh -n "$_DL"; then
+        rm -f "$_DL"
+        return 1
+    fi
+    if [ -n "$_MARKER" ] && ! grep -q -- "$_MARKER" "$_DL"; then
+        rm -f "$_DL"
+        return 1
+    fi
+    if ! grep -q 'SB_CORE_SCRIPT' "$_DL"; then
+        rm -f "$_DL"
+        return 1
+    fi
+    _DL_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$_DL" 2>/dev/null | head -n 1)"
+    _CUR_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
+    case "$_CUR_SV" in
+        [0-9]*.[0-9]*)
+            if [ -n "$_DL_SV" ] && sb_version_lt "$_DL_SV" "$_CUR_SV"; then
+                rm -f "$_DL"
+                echo "下载到的脚本版本 $_DL_SV 低于当前 $_CUR_SV，已拒绝降级。" >&2
+                return 1
+            fi
+            ;;
+    esac
+    _DL_BK=""
+    if [ -f /usr/local/bin/sb.sh ]; then
+        _DL_BK="/usr/local/bin/sb.sh.bak.$$"
+        if ! cp -p /usr/local/bin/sb.sh "$_DL_BK" 2>/dev/null; then
+            rm -f "$_DL"
+            echo "[!] 无法备份当前安装脚本，已取消替换。" >&2
+            return 1
+        fi
+    fi
+    if ! chmod +x "$_DL" || ! mv -f "$_DL" /usr/local/bin/sb.sh; then
+        rm -f "$_DL"
+        if [ -n "$_DL_BK" ] && [ -f "$_DL_BK" ]; then
+            if ! cp -p "$_DL_BK" /usr/local/bin/sb.sh 2>/dev/null; then
+                echo "[!] 安装脚本替换失败且回滚失败，旧脚本备份保留在 $_DL_BK" >&2
+                return 1
+            fi
+            chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
+            rm -f "$_DL_BK"
+        fi
+        echo "安装脚本替换失败，已恢复旧脚本。" >&2
+        return 1
+    fi
+    [ -n "$_DL_BK" ] && rm -f "$_DL_BK"
+    return 0
+}
 install_manager() {
 
     cleanup_legacy_panel
@@ -13122,6 +13195,10 @@ main() {
         fi
         SB_ROTATE_CERT=1 apply_protocol_defaults || _UP_OK=0
         ensure_default_dns || _UP_OK=0
+        if ! dns_config_valid; then
+            echo "[!] DNS 配置校验失败。" >&2
+            _UP_OK=0
+        fi
 
         # 先更新规则集，再重建配置并启动服务，避免重启后才更新导致仍需二次重启
         _CN_SRS_BEFORE="$(sb_srs_fingerprint)"
@@ -13129,8 +13206,7 @@ main() {
             if sh "$BASE/block-cn.sh" update >/dev/null 2>&1; then
                 echo "回国流量屏蔽规则集已更新。"
             else
-                echo "[!] 回国流量屏蔽规则集更新失败。" >&2
-                _UP_OK=0
+                echo "[!] 回国流量屏蔽规则集更新失败，保留旧规则继续更新。" >&2
             fi
         fi
 
@@ -13251,7 +13327,7 @@ main() {
         if [ "$_INSTALL_RC" -eq 0 ] && [ -x /usr/local/bin/sing-box-manager ]; then
             _SB_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
             if [ "$_SB_SV" != "$SCRIPT_VERSION" ]; then
-                nohup /usr/local/bin/sing-box-manager --refresh-script </dev/null >/dev/null 2>&1 &
+                ( unset SB_GLOBAL_LOCK_TOKEN; exec /usr/local/bin/sing-box-manager --refresh-script ) </dev/null >/dev/null 2>&1 &
             fi
         fi
         exit "$_INSTALL_RC"
@@ -13267,7 +13343,8 @@ main() {
     _SB_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' /usr/local/bin/sb.sh 2>/dev/null | head -n 1)"
     if [ "$_SB_SV" != "$SCRIPT_VERSION" ] && [ -x /usr/local/bin/sing-box-manager ]; then
         (
-            /usr/local/bin/sing-box-manager --refresh-script
+            unset SB_GLOBAL_LOCK_TOKEN
+            exec /usr/local/bin/sing-box-manager --refresh-script
         ) </dev/null >/dev/null 2>&1 &
     fi
 
