@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.66"
+SCRIPT_VERSION="2026.12.27.68"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2780,7 +2780,7 @@ ensure_default_dns() {
                   }
                 ]
                 | .dns.final = "dns-fallback"
-                | .dns.optimistic = (.dns.optimistic // true)
+                | .dns.optimistic = (if .dns.optimistic == false then false else true end)
                 | .dns.timeout = (if (.dns.timeout // "5s") == "5s" then "10s" else .dns.timeout end)
                 | del(.dns.independent_cache)
             ' "$DNS_FILE" > "$DNS_FILE.tmp" 2>/dev/null; then
@@ -3242,6 +3242,11 @@ add_hysteria2() {
         done
     fi
 
+    # 只填一项时不再静默丢弃；要求同时填写或同时留空。
+    if { [ -n "$UP" ] && [ -z "$DOWN" ]; } || { [ -z "$UP" ] && [ -n "$DOWN" ]; }; then
+        echo "[!] Hysteria2 上行/下行必须同时填写，或都留空不限制。" >&2
+        return 1
+    fi
     # 上下行都留空时不写带宽字段，让客户端使用 BBR 自动探测吞吐
     if [ -n "$UP" ] && [ -n "$DOWN" ]; then
 
@@ -3445,6 +3450,11 @@ fix_credential_perms() {
     done
 }
 
+warp_merge_enabled() {
+    [ -s "$WARP_ENDPOINTS_FILE" ] && [ -s "$WARP_ROUTE_FILE" ] || return 1
+    [ "$(cat "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n')" != "extended-lite" ]
+}
+
 validate_rebuild_fragments() {
     _VRF_DIR="$1"
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
@@ -3458,13 +3468,15 @@ validate_rebuild_fragments() {
         echo "dns.json 解析失败。" >&2
         return 1
     fi
-    if [ -f "$WARP_ENDPOINTS_FILE" ] && ! jq -e 'type == "object" and (.endpoints | type == "array")' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1; then
-        echo "warp-endpoints.json 解析失败。" >&2
-        return 1
-    fi
-    if [ -f "$WARP_ROUTE_FILE" ] && ! jq -e 'type == "object" and (.route | type == "object") and (.route.rules | type == "array")' "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
-        echo "warp-route.json 解析失败。" >&2
-        return 1
+    if warp_merge_enabled; then
+        if ! jq -e 'type == "object" and (.endpoints | type == "array")' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1; then
+            echo "warp-endpoints.json 解析失败。" >&2
+            return 1
+        fi
+        if ! jq -e 'type == "object" and (.route | type == "object") and (.route.rules | type == "array")' "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
+            echo "warp-route.json 解析失败。" >&2
+            return 1
+        fi
     fi
     if [ -f "$BASE/outbounds.json" ] && ! jq -e 'type == "object" and (.outbounds | type == "array")' "$BASE/outbounds.json" >/dev/null 2>&1; then
         echo "outbounds.json 解析失败。" >&2
@@ -3617,7 +3629,7 @@ _rebuild_config_locked() {
         fi
     fi
 
-    if [ -f "$WARP_ENDPOINTS_FILE" ]; then
+    if warp_merge_enabled; then
 
         if jq --slurpfile w "$WARP_ENDPOINTS_FILE" --arg cache "$BASE/cache.db" '
             . + {endpoints: ($w[0].endpoints // [])}
@@ -3636,7 +3648,7 @@ _rebuild_config_locked() {
         fi
     fi
 
-    if [ -f "$WARP_ROUTE_FILE" ]; then
+    if warp_merge_enabled; then
 
         if jq --slurpfile w "$WARP_ROUTE_FILE" '
             .route = ((.route // {}) |
@@ -3824,7 +3836,13 @@ rebuild_lock_acquire() {
     return 0
 }
 rebuild_lock_release() {
-    rm -rf "$BASE/.rebuild.lock"
+    _RBL_REL_PID="$(cat "$BASE/.rebuild.lock/pid" 2>/dev/null | tr -d ' \r\n')"
+    _RBL_REL_START="$(cat "$BASE/.rebuild.lock/start" 2>/dev/null | tr -d ' \r\n')"
+    _RBL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    [ "$_RBL_REL_PID" = "$$" ] || return 0
+    if [ -z "$_RBL_REL_START" ] || [ -z "$_RBL_MY_START" ] || [ "$_RBL_REL_START" = "$_RBL_MY_START" ]; then
+        rm -rf "$BASE/.rebuild.lock"
+    fi
 }
 rebuild_config() {
     rebuild_lock_acquire || return 1
@@ -3997,7 +4015,12 @@ gen_lock_acquire() {
         esac
         _GL_WAIT=$((_GL_WAIT + 1))
         if [ "$_GL_WAIT" -gt 5 ]; then
-            rm -rf "$GEN_LOCK_DIR"
+            # 清理前复核 pid 未变，避免删掉刚被新持有者重建的锁。
+            _GL_NOW="$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')"
+            if { [ -n "$_GL_PID" ] && [ "$_GL_NOW" = "$_GL_PID" ]; } ||
+               { [ -z "$_GL_PID" ] && [ -z "$_GL_NOW" ]; }; then
+                rm -rf "$GEN_LOCK_DIR"
+            fi
             _GL_WAIT=0
         else
             sleep 1
@@ -4029,19 +4052,60 @@ if [ -f "$BASE/server-info" ]; then
 fi
 [ -n "$COUNTRY" ] || COUNTRY="US"
 
+ip_valid() {
+    _IP_ORIG="${1:-}"
+    case "$_IP_ORIG" in
+        ''|*[!0-9A-Fa-f:.]*) return 1 ;;
+    esac
+    _OLD_IFS="$IFS"; IFS=.; set -- $_IP_ORIG; IFS="$_OLD_IFS"
+    if [ "$#" -eq 1 ]; then
+        _IP_L="$(printf '%s' "$1" | tr 'A-F' 'a-f')"
+        case "$_IP_L" in
+            ::|::1|fc*|fd*|fe8*|fe9*|fea*|feb*|ff*|2001:db8:*) return 1 ;;
+            *:*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    [ "$#" -eq 4 ] || return 1
+    for _O in "$@"; do
+        [ -n "$_O" ] || return 1
+        [ "$_O" -le 255 ] 2>/dev/null || return 1
+    done
+    printf '%s\n' "$_IP_ORIG" | awk -F. '{
+        if ($1==0 || $1==10 || $1==127 || $1>=224) exit 1
+        if ($1==100 && $2>=64 && $2<=127) exit 1
+        if ($1==169 && $2==254) exit 1
+        if ($1==172 && $2>=16 && $2<=31) exit 1
+        if ($1==192 && $2==168) exit 1
+        if ($1==192 && $2==0 && ($3==0 || $3==2)) exit 1
+        if ($1==198 && ($2==18 || $2==19)) exit 1
+        if ($1==198 && $2==51 && $3==100) exit 1
+        if ($1==203 && $2==0 && $3==113) exit 1
+        exit 0
+    }' || return 1
+    return 0
+}
+detect_public_ip() {
+    for _U in https://api.ipify.org https://ipv4.icanhazip.com https://ipinfo.io/ip; do
+        _A="$(curl -4 -fsSL --max-time 4 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
+        ip_valid "$_A" && { printf '%s' "$_A"; return 0; }
+    done
+    for _U in https://api.ipify.org https://ipv6.icanhazip.com; do
+        _A="$(curl -6 -fsSL --max-time 4 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
+        ip_valid "$_A" && { printf '%s' "$_A"; return 0; }
+    done
+    return 1
+}
 IP="${SERVER_IP:-}"
+if [ -n "$IP" ] && ! ip_valid "$IP"; then IP=""; fi
 if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
     if [ -s "$SERVER_IP_FILE" ]; then
         IP="$(sed -n '1p' "$SERVER_IP_FILE" 2>/dev/null | tr -d ' \r\n')"
+        ip_valid "$IP" || IP=""
     fi
 fi
 if [ -z "$IP" ] || [ "$IP" = "YOUR_SERVER_IP" ]; then
-    IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -6 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -6 -fsSL --max-time 4 https://ipv6.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    IP="$(detect_public_ip || true)"
     [ -n "$IP" ] || IP="YOUR_SERVER_IP"
     if [ "$IP" != "YOUR_SERVER_IP" ]; then
         printf '%s\n' "$IP" > "$SERVER_IP_FILE"
@@ -4123,6 +4187,7 @@ LINK_TMP="$BASE/.sub-links.$$"
 YAML_TMP="$BASE/.sub-clash.$$"
 GROUP_TMP="$BASE/.sub-group.$$"
 VIDEO_GROUP_TMP="$BASE/.sub-video-group.$$"
+SEEN_NAMES=" "
 : > "$LINK_TMP"
 : > "$GROUP_TMP"
 : > "$VIDEO_GROUP_TMP"
@@ -4237,6 +4302,13 @@ for F in $INBOUND_FILES; do
         *) NAME="$TAG" ;;
     esac
     REMARK="${COUNTRY}-${NAME}"
+    case "$SEEN_NAMES" in
+        *" $REMARK "*)
+            echo "[!] 跳过重名节点：$REMARK" >&2
+            continue
+            ;;
+    esac
+    SEEN_NAMES="$SEEN_NAMES$REMARK "
 
     # Argo 入站已升级为 VLESS-WS，但与 Reality 入站结构完全不同，
     # 单独分发；尚未迁移的旧 VMess 入站不生成节点，避免发布错协议节点。
@@ -4624,6 +4696,10 @@ rules:
   # 其他流量走故障切换
   - "MATCH,🛡️故障切换"
 YAMLEOF
+    if [ ! -s "$YAML_TMP" ] || ! tail -n 1 "$YAML_TMP" 2>/dev/null | grep -q 'MATCH,🛡️故障切换'; then
+        echo "[!] clash.yaml 生成不完整，保留旧订阅。" >&2
+        exit 1
+    fi
     if ! mv "$YAML_TMP" "$ENDPOINT/clash.yaml"; then
         echo "[!] 写入 clash.yaml 失败，保留旧订阅。" >&2
         exit 1
@@ -4952,7 +5028,13 @@ while :; do
         *) BIND="$PORT" ;;
     esac
     if [ "$TLS_MODE" = "1" ]; then
-        ( cd "$SUB_DIR" && exec openssl s_server -quiet -accept "$BIND" -cert "$CERT_CRT" -key "$CERT_KEY" -WWW ) &
+        _SS_CERTS="$(grep -c 'BEGIN CERTIFICATE' "$CERT_CRT" 2>/dev/null)"
+        case "$_SS_CERTS" in ''|*[!0-9]*) _SS_CERTS=1 ;; esac
+        if [ "$_SS_CERTS" -ge 2 ] && openssl s_server -help 2>&1 | grep -q -- '-cert_chain'; then
+            ( cd "$SUB_DIR" && exec openssl s_server -quiet -accept "$BIND" -cert "$CERT_CRT" -key "$CERT_KEY" -cert_chain "$CERT_CRT" -WWW ) &
+        else
+            ( cd "$SUB_DIR" && exec openssl s_server -quiet -accept "$BIND" -cert "$CERT_CRT" -key "$CERT_KEY" -WWW ) &
+        fi
     elif [ "$HTTPD_MODE" = "busybox" ]; then
         busybox httpd -f -p "$BIND" -h "$BASE/subscription" &
     else
@@ -5869,6 +5951,24 @@ block_cn_status() {
     fi
 }
 
+block_cn_backup_route() {
+    [ -f "$ROUTE" ] || return 0
+    if ! cp -f "$ROUTE" "$ROUTE.bak" 2>/dev/null; then
+        echo "[!] 无法备份 route.json，已中止修改。" >&2
+        return 1
+    fi
+    return 0
+}
+
+block_cn_off() {
+    block_cn_backup_route || return 1
+    if ! rm -f "$ROUTE"; then
+        echo "[!] 无法删除 route.json。" >&2
+        return 1
+    fi
+    echo "已关闭${CN_RESTART_HINT}。"
+}
+
 block_cn_on() {
 
     if [ ! -s "$SRS" ]; then
@@ -5886,9 +5986,7 @@ block_cn_on() {
     fi
 
     # 覆盖 route.json 前备份（.50）：含用户自定义规则时可找回
-    if [ -f "$ROUTE" ]; then
-        cp -f "$ROUTE" "$ROUTE.bak" 2>/dev/null || true
-    fi
+    block_cn_backup_route || return 1
     block_cn_write_route || return 1
 
     echo "已开启${CN_RESTART_HINT}。"
@@ -5914,8 +6012,7 @@ block_cn_menu() {
             block_cn_on || return 1
             ;;
         2)
-            rm -f "$ROUTE"
-            echo "已关闭${CN_RESTART_HINT}。"
+            block_cn_off || return 1
             ;;
         3)
             block_cn_download || { echo "规则集下载失败。"; return 1; }
@@ -5945,7 +6042,13 @@ block_cn_cron_update() {
                 ;;
         esac
     fi
+    _CU_BEFORE="$(sha256sum "$SRS" 2>/dev/null | awk '{print $1}')"
     block_cn_download || return 1
+    _CU_AFTER="$(sha256sum "$SRS" 2>/dev/null | awk '{print $1}')"
+    if [ -n "$_CU_BEFORE" ] && [ "$_CU_AFTER" = "$_CU_BEFORE" ]; then
+        echo "国内 IP 规则集未变化，跳过服务重启。"
+        return 0
+    fi
     if command -v systemctl >/dev/null 2>&1 &&
        systemctl is-active --quiet sing-box 2>/dev/null; then
         # 重启后 sleep 复查 is-active，仍不活跃才用备份回滚再重启
@@ -6006,9 +6109,8 @@ case "$1" in
         _RC=$?
         ;;
     off)
-        rm -f "$ROUTE"
-        echo "已关闭。"
-        _RC=0
+        block_cn_off
+        _RC=$?
         ;;
     update)
         if block_cn_download; then
@@ -8202,6 +8304,11 @@ fix_credential_perms() {
     done
 }
 
+warp_merge_enabled() {
+    [ -s "$WARP_ENDPOINTS_FILE" ] && [ -s "$WARP_ROUTE_FILE" ] || return 1
+    [ "$(cat "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n')" != "extended-lite" ]
+}
+
 validate_rebuild_fragments() {
     _VRF_DIR="$1"
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
@@ -8215,13 +8322,15 @@ validate_rebuild_fragments() {
         echo "dns.json 解析失败。" >&2
         return 1
     fi
-    if [ -f "$WARP_ENDPOINTS_FILE" ] && ! jq -e 'type == "object" and (.endpoints | type == "array")' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1; then
-        echo "warp-endpoints.json 解析失败。" >&2
-        return 1
-    fi
-    if [ -f "$WARP_ROUTE_FILE" ] && ! jq -e 'type == "object" and (.route | type == "object") and (.route.rules | type == "array")' "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
-        echo "warp-route.json 解析失败。" >&2
-        return 1
+    if warp_merge_enabled; then
+        if ! jq -e 'type == "object" and (.endpoints | type == "array")' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1; then
+            echo "warp-endpoints.json 解析失败。" >&2
+            return 1
+        fi
+        if ! jq -e 'type == "object" and (.route | type == "object") and (.route.rules | type == "array")' "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
+            echo "warp-route.json 解析失败。" >&2
+            return 1
+        fi
     fi
     if [ -f "$BASE/outbounds.json" ] && ! jq -e 'type == "object" and (.outbounds | type == "array")' "$BASE/outbounds.json" >/dev/null 2>&1; then
         echo "outbounds.json 解析失败。" >&2
@@ -8376,7 +8485,7 @@ _rebuild_locked() {
         fi
     fi
 
-    if [ -f "$WARP_ENDPOINTS_FILE" ]; then
+    if warp_merge_enabled; then
 
         if jq --slurpfile w "$WARP_ENDPOINTS_FILE" --arg cache "$BASE/cache.db" '
             . + {endpoints: ($w[0].endpoints // [])}
@@ -8395,7 +8504,7 @@ _rebuild_locked() {
         fi
     fi
 
-    if [ -f "$WARP_ROUTE_FILE" ]; then
+    if warp_merge_enabled; then
 
         if jq --slurpfile w "$WARP_ROUTE_FILE" '
             .route = ((.route // {}) |
@@ -8589,7 +8698,13 @@ rebuild_lock_acquire() {
     return 0
 }
 rebuild_lock_release() {
-    rm -rf "$BASE/.rebuild.lock"
+    _RBL_REL_PID="$(cat "$BASE/.rebuild.lock/pid" 2>/dev/null | tr -d ' \r\n')"
+    _RBL_REL_START="$(cat "$BASE/.rebuild.lock/start" 2>/dev/null | tr -d ' \r\n')"
+    _RBL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    [ "$_RBL_REL_PID" = "$$" ] || return 0
+    if [ -z "$_RBL_REL_START" ] || [ -z "$_RBL_MY_START" ] || [ "$_RBL_REL_START" = "$_RBL_MY_START" ]; then
+        rm -rf "$BASE/.rebuild.lock"
+    fi
 }
 rebuild() {
     rebuild_lock_acquire || return 1
@@ -9327,28 +9442,44 @@ state_backup() {
         if [ -f "$_SBK_F" ]; then
             cp -p "$_SBK_F" "$_SBK_DIR/$(basename "$_SBK_F")" 2>/dev/null || return 1
         else
-            : > "$_SBK_DIR/$(basename "$_SBK_F").absent"
+            if ! : > "$_SBK_DIR/$(basename "$_SBK_F").absent"; then
+                echo "[!] 状态备份失败：无法记录缺失文件 $(basename "$_SBK_F")。" >&2
+                rm -rf "$_SBK_DIR"
+                return 1
+            fi
         fi
     done
     # 状态回滚必须连同已重建的 config.json 一起恢复，否则面板状态与运行配置分离。
-    [ -f "$BASE/config.json" ] && cp -p "$BASE/config.json" "$_SBK_DIR/config.json" 2>/dev/null || true
+    if [ -f "$BASE/config.json" ]; then
+        if ! cp -p "$BASE/config.json" "$_SBK_DIR/config.json" 2>/dev/null; then
+            echo "[!] 状态备份失败：无法复制 config.json。" >&2
+            rm -rf "$_SBK_DIR"
+            return 1
+        fi
+    fi
     printf '%s' "$_SBK_DIR"
 }
 state_restore() {
     _SR_DIR="$1"; shift
+    _SR_FAIL=0
     for _SR_F in "$@"; do
         if [ -f "$_SR_DIR/$(basename "$_SR_F")" ]; then
-            cp -p "$_SR_DIR/$(basename "$_SR_F")" "$_SR_F" 2>/dev/null || true
+            cp -p "$_SR_DIR/$(basename "$_SR_F")" "$_SR_F" 2>/dev/null || _SR_FAIL=1
         elif [ -f "$_SR_DIR/$(basename "$_SR_F").absent" ]; then
-            rm -f "$_SR_F"
+            rm -f "$_SR_F" 2>/dev/null || _SR_FAIL=1
         fi
     done
     if [ -f "$_SR_DIR/config.json" ]; then
-        cp -p "$_SR_DIR/config.json" "$BASE/config.json" 2>/dev/null || true
+        cp -p "$_SR_DIR/config.json" "$BASE/config.json" 2>/dev/null || _SR_FAIL=1
         chmod 600 "$BASE/config.json" 2>/dev/null || true
         service_restart >/dev/null 2>&1 || true
     fi
+    if [ "$_SR_FAIL" != "0" ]; then
+        echo "[!] 状态恢复不完整，备份保留在 $_SR_DIR，请手动检查。" >&2
+        return 1
+    fi
     rm -rf "$_SR_DIR"
+    return 0
 }
 state_discard() {
     rm -rf "$1"
@@ -9436,8 +9567,11 @@ warp_add_service() {
     if warp_apply; then
         state_discard "$_WBK"
     else
-        state_restore "$_WBK" "$WARP_ROUTE_FILE" "$WARP_ENDPOINTS_FILE"
-        echo "已回滚 WARP 状态（服务 $_WTAG 未启用）。"
+        if state_restore "$_WBK" "$WARP_ROUTE_FILE" "$WARP_ENDPOINTS_FILE"; then
+            echo "已回滚 WARP 状态（服务 $_WTAG 未启用）。"
+        else
+            echo "[!] WARP 状态回滚不完整，请检查手动备份。" >&2
+        fi
     fi
     pause
 }
@@ -9499,7 +9633,7 @@ warp_delete_service() {
         return 0
     fi
 
-    _WBK="$(state_backup "$WARP_ROUTE_FILE")" || { pause; return 0; }
+    _WBK="$(state_backup "$WARP_ROUTE_FILE" "$WARP_ENDPOINTS_FILE")" || { pause; return 0; }
     if jq --arg tag "$_WTAG" '
         .route.rules = [
             .route.rules[]? |
@@ -9510,16 +9644,27 @@ warp_delete_service() {
         mv -f "$WARP_ROUTE_FILE.tmp" "$WARP_ROUTE_FILE"
     else
         rm -f "$WARP_ROUTE_FILE.tmp"
+        state_discard "$_WBK"
         echo "写入 WARP 规则失败。"
         pause
         return 0
     fi
 
+    # 删除最后一个 WARP 规则且 route-final 不使用 WARP 时，释放 endpoint。
+    _W_REMAIN="$(jq -r '[.route.rules[]? | select((.outbound // "") == "wireguard-out" or .rule_set != null)] | length' "$WARP_ROUTE_FILE" 2>/dev/null)"
+    case "$_W_REMAIN" in ''|*[!0-9]*) _W_REMAIN=1 ;; esac
+    if [ "$_W_REMAIN" = "0" ] && [ "$(route_final_raw)" != "wireguard-out" ]; then
+        rm -f "$WARP_ENDPOINTS_FILE"
+    fi
+
     if warp_apply; then
         state_discard "$_WBK"
     else
-        state_restore "$_WBK" "$WARP_ROUTE_FILE"
-        echo "已回滚 WARP 状态（删除未生效）。"
+        if state_restore "$_WBK" "$WARP_ROUTE_FILE" "$WARP_ENDPOINTS_FILE"; then
+            echo "已回滚 WARP 状态（删除未生效）。"
+        else
+            echo "[!] WARP 状态回滚不完整，请检查手动备份。" >&2
+        fi
     fi
     pause
 }
@@ -9602,8 +9747,11 @@ outbound_add() {
         if warp_apply; then
             state_discard "$_OBK"
         else
-            state_restore "$_OBK" "$OUTBOUNDS_FILE"
-            echo "已回滚出站状态（$_OTAG 未添加）。"
+            if state_restore "$_OBK" "$OUTBOUNDS_FILE"; then
+                echo "已回滚出站状态（$_OTAG 未添加）。"
+            else
+                echo "[!] 出站状态回滚不完整，请检查手动备份。" >&2
+            fi
         fi
     else
         rm -f "$OUTBOUNDS_FILE.tmp"
@@ -9640,8 +9788,11 @@ outbound_delete() {
         if warp_apply; then
             state_discard "$_OBK"
         else
-            state_restore "$_OBK" "$OUTBOUNDS_FILE" "$ROUTE_FINAL_FILE"
-            echo "已回滚出站状态（删除未生效）。"
+            if state_restore "$_OBK" "$OUTBOUNDS_FILE" "$ROUTE_FINAL_FILE"; then
+                echo "已回滚出站状态（删除未生效）。"
+            else
+                echo "[!] 出站状态回滚不完整，请检查手动备份。" >&2
+            fi
         fi
     else
         rm -f "$OUTBOUNDS_FILE.tmp"
@@ -9697,8 +9848,11 @@ outbound_set_final() {
     if warp_apply; then
         state_discard "$_OBK"
     else
-        state_restore "$_OBK" "$ROUTE_FINAL_FILE"
-        echo "已回滚全局出站状态。"
+        if state_restore "$_OBK" "$ROUTE_FINAL_FILE"; then
+            echo "已回滚全局出站状态。"
+        else
+            echo "[!] 全局出站状态回滚不完整，请检查手动备份。" >&2
+        fi
     fi
     pause
 }
@@ -9848,11 +10002,38 @@ download_install_script() {
             fi
             ;;
     esac
+    _DL_BK=""
+    if [ -f /usr/local/bin/sb.sh ]; then
+        _DL_BK="/usr/local/bin/sb.sh.bak.$$"
+        if ! cp -p /usr/local/bin/sb.sh "$_DL_BK" 2>/dev/null; then
+            rm -f "$_DL"
+            echo "[!] 无法备份当前安装脚本，已取消替换。" >&2
+            return 1
+        fi
+    fi
     if ! chmod +x "$_DL" || ! mv -f "$_DL" /usr/local/bin/sb.sh; then
         rm -f "$_DL"
+        if [ -n "$_DL_BK" ] && [ -f "$_DL_BK" ]; then
+            mv -f "$_DL_BK" /usr/local/bin/sb.sh 2>/dev/null || true
+        fi
         return 1
     fi
+    [ -n "$_DL_BK" ] && rm -f "$_DL_BK"
     return 0
+}
+
+# 版本比较（点分数字）：$1 < $2 时返回 0
+sb_version_lt() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        na = split(a, A, "."); nb = split(b, B, ".")
+        n = (na > nb ? na : nb)
+        for (i = 1; i <= n; i++) {
+            x = (i <= na ? A[i] + 0 : 0); y = (i <= nb ? B[i] + 0 : 0)
+            if (x < y) exit 0
+            if (x > y) exit 1
+        }
+        exit 1
+    }'
 }
 
 update_kernel() {
@@ -9963,6 +10144,11 @@ update_kernel() {
         rm -rf "$TMP"
         return 1
     }
+    if [ ! -x "$SB" ] || ! "$SB" version >/dev/null 2>&1; then
+        echo "新内核不可执行或版本检查失败，已中止更新，当前内核未改动。"
+        rm -rf "$TMP"
+        return 1
+    fi
 
     _PREV_BIN=""
     if [ -x "$BIN" ]; then
@@ -10684,6 +10870,9 @@ while :; do
                     sh "$ARGO_CTL" stop >/dev/null 2>&1 || true
                 fi
                 service_stop 2>/dev/null || true
+                # 卸载窗口先写维护锁并移除 watchdog，防止 cron 在删二进制/配置期间拉起服务。
+                printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null || true
+                crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -v "block-cn.sh" | crontab - 2>/dev/null || true
                 rm -f /usr/local/bin/sing-box
                 rm -f /usr/local/bin/lsb
                 rm -f /usr/local/bin/singbox
@@ -10876,7 +11065,12 @@ gen_lock_acquire() {
         esac
         _GL_WAIT=$((_GL_WAIT + 1))
         if [ "$_GL_WAIT" -gt 5 ]; then
-            rm -rf "$GEN_LOCK_DIR"
+            # 清理前复核 pid 未变，避免删掉刚被新持有者重建的锁。
+            _GL_NOW="$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')"
+            if { [ -n "$_GL_PID" ] && [ "$_GL_NOW" = "$_GL_PID" ]; } ||
+               { [ -z "$_GL_PID" ] && [ -z "$_GL_NOW" ]; }; then
+                rm -rf "$GEN_LOCK_DIR"
+            fi
             _GL_WAIT=0
         else
             sleep 1
@@ -10891,17 +11085,57 @@ gen_lock_acquire() {
 }
 gen_lock_acquire || exit 1
 
+ip_valid() {
+    _IP_ORIG="${1:-}"
+    case "$_IP_ORIG" in
+        ''|*[!0-9A-Fa-f:.]*) return 1 ;;
+    esac
+    _OLD_IFS="$IFS"; IFS=.; set -- $_IP_ORIG; IFS="$_OLD_IFS"
+    if [ "$#" -eq 1 ]; then
+        _IP_L="$(printf '%s' "$1" | tr 'A-F' 'a-f')"
+        case "$_IP_L" in
+            ::|::1|fc*|fd*|fe8*|fe9*|fea*|feb*|ff*|2001:db8:*) return 1 ;;
+            *:*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    [ "$#" -eq 4 ] || return 1
+    for _O in "$@"; do
+        [ -n "$_O" ] || return 1
+        [ "$_O" -le 255 ] 2>/dev/null || return 1
+    done
+    printf '%s\n' "$_IP_ORIG" | awk -F. '{
+        if ($1==0 || $1==10 || $1==127 || $1>=224) exit 1
+        if ($1==100 && $2>=64 && $2<=127) exit 1
+        if ($1==169 && $2==254) exit 1
+        if ($1==172 && $2>=16 && $2<=31) exit 1
+        if ($1==192 && $2==168) exit 1
+        if ($1==192 && $2==0 && ($3==0 || $3==2)) exit 1
+        if ($1==198 && ($2==18 || $2==19)) exit 1
+        if ($1==198 && $2==51 && $3==100) exit 1
+        if ($1==203 && $2==0 && $3==113) exit 1
+        exit 0
+    }' || return 1
+    return 0
+}
+detect_public_ip() {
+    for _U in https://api.ipify.org https://ipv4.icanhazip.com https://ipinfo.io/ip; do
+        _A="$(curl -4 -fsSL --max-time 4 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
+        ip_valid "$_A" && { printf '%s' "$_A"; return 0; }
+    done
+    for _U in https://api.ipify.org https://ipv6.icanhazip.com; do
+        _A="$(curl -6 -fsSL --max-time 4 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
+        ip_valid "$_A" && { printf '%s' "$_A"; return 0; }
+    done
+    return 1
+}
 IP=""
 if [ -s "$SERVER_IP_FILE" ]; then
     IP="$(sed -n '1p' "$SERVER_IP_FILE" 2>/dev/null | tr -d ' \r\n')"
+    ip_valid "$IP" || IP=""
 fi
 if [ -z "$IP" ]; then
-    IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipv4.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -4 -fsSL --max-time 4 https://ipinfo.io/ip 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -6 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(curl -6 -fsSL --max-time 4 https://ipv6.icanhazip.com 2>/dev/null | tr -d ' \r\n' || true)"
-    [ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    IP="$(detect_public_ip || true)"
     [ -n "$IP" ] || IP="YOUR_SERVER_IP"
     if [ "$IP" != "YOUR_SERVER_IP" ]; then
         printf '%s\n' "$IP" > "$SERVER_IP_FILE"
