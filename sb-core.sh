@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.83"
+SCRIPT_VERSION="2026.12.27.84"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -11496,6 +11496,7 @@ update_script() {
     fi
     echo "面板即将自动重启..."
     sleep 1
+    global_lock_release
     exec /usr/local/bin/sing-box-manager
 }
 
