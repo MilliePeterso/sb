@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.60"
+SCRIPT_VERSION="2026.12.27.61"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2178,9 +2178,12 @@ enable_bbr() {
 
             mkdir -p /etc/sysctl.d
 
+            # 低内存/完整模式共用；只加内存中性的 TCP 行为参数。
             cat > /etc/sysctl.d/99-sing-box-bbr.conf <<EOF
 net.core.default_qdisc=fq
 net.ipv4.tcp_congestion_control=bbr
+net.ipv4.tcp_slow_start_after_idle=0
+net.ipv4.tcp_mtu_probing=1
 EOF
 
             sysctl --system >/dev/null 2>&1 || true

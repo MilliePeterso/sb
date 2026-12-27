@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.60`（定版）。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.61`（定版）。
 
 ## 安装
 
@@ -31,6 +31,8 @@ SB_AUTO_INSTALL=1 sh -c "$(curl -fsSL 'https://github.com/MilliePeterso/sb/raw/m
 | 256MB 及以上 | extended | 96MiB | 分档封顶（以 NAT 机为主） |
 
 128MB 起 OOM 优先保 sing-box 主力，cloudflared 等次要进程先被回收。菜单 `8` → `切换内核` 可手动切换。
+
+BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`tcp_mtu_probing=1`，不采用大缓冲区或长队列参数。
 
 ## 协议与端口
 
