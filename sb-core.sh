@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.71"
+SCRIPT_VERSION="2026.12.27.72"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -1874,7 +1874,7 @@ cert_state_backup() {
         rm -rf "$_CSB"
         return 1
     fi
-    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE"; do
+    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE"; do
         if [ -f "$_CSF" ]; then
             if ! cp -p "$_CSF" "$_CSB/$(basename "$_CSF")" 2>/dev/null; then
                 echo "[!] 无法备份证书状态文件：$_CSF" >&2
@@ -1915,7 +1915,7 @@ cert_state_restore() {
     elif [ -f "$CERT_STATE_BK/subscription.absent" ]; then
         rm -rf "$SUB_DIR" || _CSR_FAIL=1
     fi
-    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE"; do
+    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE"; do
         if [ -f "$CERT_STATE_BK/$(basename "$_CSF")" ]; then
             cp -p "$CERT_STATE_BK/$(basename "$_CSF")" "$_CSF" 2>/dev/null || _CSR_FAIL=1
         elif [ -f "$CERT_STATE_BK/$(basename "$_CSF").absent" ]; then
@@ -2653,8 +2653,14 @@ migrate_cert_and_reality() {
         return 0
     fi
     _BAK_DIR="$CERT_DIR/.pre-rotate-$(date +%Y%m%d%H%M%S)"
-    mkdir -p "$_BAK_DIR" 2>/dev/null || return 0
-    cp -p "$CERT_CRT" "$CERT_KEY" "$_BAK_DIR/" 2>/dev/null || return 0
+    if ! mkdir -p "$_BAK_DIR" 2>/dev/null; then
+        echo "[!] 无法创建证书轮换备份目录，已跳过轮换。" >&2
+        return 1
+    fi
+    if ! cp -p "$CERT_CRT" "$CERT_KEY" "$_BAK_DIR/" 2>/dev/null; then
+        echo "[!] 无法备份旧证书，已跳过轮换。" >&2
+        return 1
+    fi
     chmod 700 "$_BAK_DIR" 2>/dev/null || true
     rm -f "$CERT_CRT" "$CERT_KEY"
     if generate_certificate; then
@@ -2666,8 +2672,11 @@ migrate_cert_and_reality() {
         fi
         echo "[+] 存量自签证书已轮换为本机 ECDSA P-384（旧证书备份在 $_BAK_DIR）；Hysteria2 链接指纹已变化，请更新订阅。"
     else
-        cp -p "$_BAK_DIR/$(basename "$CERT_CRT")" "$CERT_CRT" 2>/dev/null || true
-        cp -p "$_BAK_DIR/$(basename "$CERT_KEY")" "$CERT_KEY" 2>/dev/null || true
+        if ! cp -p "$_BAK_DIR/$(basename "$CERT_CRT")" "$CERT_CRT" 2>/dev/null ||
+           ! cp -p "$_BAK_DIR/$(basename "$CERT_KEY")" "$CERT_KEY" 2>/dev/null; then
+            echo "[!] 自签证书轮换失败且旧证书恢复不完整，备份保留在 $_BAK_DIR。" >&2
+            return 1
+        fi
         echo "[!] 自签证书轮换失败，已恢复旧证书。"
     fi
     return 0
@@ -4228,6 +4237,7 @@ TOKEN=""
 if [ -s "$TOKEN_FILE" ]; then
     # 存量 token 不强制轮换（避免订阅地址无故失效）；仅新生成时加长
     TOKEN="$(sed -n '1p' "$TOKEN_FILE" | tr -cd 'a-fA-F0-9')"
+    [ "${#TOKEN}" = "32" ] || TOKEN=""
 fi
 if [ -z "$TOKEN" ]; then
     # 新 token 128bit（32 hex）
@@ -4240,10 +4250,9 @@ if [ -z "$TOKEN" ]; then
         [ "${#TOKEN}" = "32" ] || TOKEN=""
     fi
     if [ -z "$TOKEN" ]; then
-        # 最后兜底（熵弱于 urandom，仅防生成失败）：时间+pid+主机名哈希取 32 hex
-        TOKEN="$(printf '%s-%s-%s' "$(date +%s%N 2>/dev/null)" "$$" "$(hostname 2>/dev/null)" | { sha256sum 2>/dev/null || md5sum 2>/dev/null; } | tr -cd '0-9a-f' | cut -c 1-32)"
+        echo "[!] 无法从 /dev/urandom 生成安全订阅 token，保留旧订阅。" >&2
+        exit 1
     fi
-    case "$TOKEN" in ''|*[!0-9a-fA-F]*) TOKEN="$(date +%s)$$" ;; esac
     printf '%s\n' "$TOKEN" > "$TOKEN_FILE"
     chmod 600 "$TOKEN_FILE"
 fi
@@ -5042,11 +5051,25 @@ cleanup() {
     exit 0
 }
 
-# 锁 PID 身份校验（.50）：PID 被复用时不误判为已在运行
-if [ -s "$LOCK" ] && sb_pid_is "$(cat "$LOCK" 2>/dev/null | tr -d ' \r\n')" "serve-subscription.sh"; then
-    exit 0
-fi
-echo $$ > "$LOCK"
+# 原子锁：先写临时 pid，再用 ln 创建锁文件，避免并发 serve-subscription 双启动。
+_LOCK_TMP="$LOCK.$$"
+printf '%s\n' "$$" > "$_LOCK_TMP" 2>/dev/null || exit 1
+_LOCK_TRY=0
+while ! ln "$_LOCK_TMP" "$LOCK" 2>/dev/null; do
+    _LOCK_PID="$(cat "$LOCK" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_LOCK_PID" ] && sb_pid_is "$_LOCK_PID" "serve-subscription.sh"; then
+        rm -f "$_LOCK_TMP"
+        exit 0
+    fi
+    _LOCK_TRY=$((_LOCK_TRY + 1))
+    if [ "$_LOCK_TRY" -ge 5 ]; then
+        _LOCK_PID2="$(cat "$LOCK" 2>/dev/null | tr -d ' \r\n')"
+        if [ "$_LOCK_PID2" = "$_LOCK_PID" ]; then rm -f "$LOCK"; fi
+        _LOCK_TRY=0
+    fi
+    sleep 1
+done
+rm -f "$_LOCK_TMP"
 
 if [ -s "$PIDFILE" ]; then
     _OLD_HTTPD="$(cat "$PIDFILE" 2>/dev/null | tr -d ' \r\n')"
@@ -7323,25 +7346,42 @@ argo_backup_state() {
     rm -rf "$_BK"
     mkdir -p "$_BK" || return 1
     for _F in "$MODE_FILE" "$DOMAIN_FILE" "$FIXED_DOMAIN_FILE" "$TOKEN_FILE" "$TUNNEL_YML" "$TUNNEL_JSON"; do
-        [ -f "$_F" ] && cp -p "$_F" "$_BK/" 2>/dev/null
+        if [ -f "$_F" ]; then
+            if ! cp -p "$_F" "$_BK/" 2>/dev/null; then
+                echo "[!] 无法备份 Argo 状态文件：$_F" >&2
+                rm -rf "$_BK"
+                return 1
+            fi
+        fi
     done
     printf '%s' "$_BK"
 }
 
 argo_restore_state() {
     _BK="$1"
+    if [ -z "$_BK" ] || [ ! -d "$_BK" ]; then
+        echo "[!] 没有可用的 Argo 备份，无法恢复。" >&2
+        return 1
+    fi
     stop_argo
+    _AR_FAIL=0
     for _N in argo-mode argo-domain argo-fixed-domain argo-token argo-tunnel.yml argo-tunnel.json; do
         if [ -f "$_BK/$_N" ]; then
-            cp -p "$_BK/$_N" "$BASE/$_N" 2>/dev/null || true
+            cp -p "$_BK/$_N" "$BASE/$_N" 2>/dev/null || _AR_FAIL=1
         else
-            rm -f "$BASE/$_N"
+            rm -f "$BASE/$_N" 2>/dev/null || _AR_FAIL=1
         fi
     done
-    rm -rf "$_BK"
+    if [ "$_AR_FAIL" != "0" ]; then
+        echo "[!] Argo 状态恢复不完整，备份保留在 $_BK，请手动检查。" >&2
+        return 1
+    fi
     # 恢复后把旧隧道拉起来，就绪校验通过才重新发布（.50）；
     # 旧固定隧道此前 stopped 时，恢复后也能正确发布。
-    argo_start_process >/dev/null 2>&1 || true
+    if ! argo_start_process >/dev/null 2>&1; then
+        echo "[!] Argo 旧状态已恢复，但旧隧道启动失败；备份保留在 $_BK。" >&2
+        return 1
+    fi
     case "$(argo_mode)" in
         token|json)
             _RD="$(argo_fixed_domain)"
@@ -7352,6 +7392,8 @@ argo_restore_state() {
             fi
             ;;
     esac
+    rm -rf "$_BK"
+    return 0
 }
 
 set_token() {
@@ -7379,8 +7421,12 @@ set_token() {
         refresh_argo
         return $?
     fi
-    echo "[!] 固定隧道未就绪（token 错误、域名未绑定或 DNS 未发布），已恢复旧配置，未发布节点。" >&2
-    argo_restore_state "$_BK"
+    echo "[!] 固定隧道未就绪（token 错误、域名未绑定或 DNS 未发布），未发布节点。" >&2
+    if argo_restore_state "$_BK"; then
+        echo "[!] 已恢复旧 Argo 配置。" >&2
+    else
+        echo "[!] 旧 Argo 配置恢复失败，请检查备份。" >&2
+    fi
     return 1
 }
 
@@ -7430,8 +7476,12 @@ EOF
         refresh_argo
         return $?
     fi
-    echo "[!] 固定隧道未就绪（凭据错误、域名未绑定或 DNS 未发布），已恢复旧配置，未发布节点。" >&2
-    argo_restore_state "$_BK"
+    echo "[!] 固定隧道未就绪（凭据错误、域名未绑定或 DNS 未发布），未发布节点。" >&2
+    if argo_restore_state "$_BK"; then
+        echo "[!] 已恢复旧 Argo 配置。" >&2
+    else
+        echo "[!] 旧 Argo 配置恢复失败，请检查备份。" >&2
+    fi
     return 1
 }
 
@@ -7805,6 +7855,8 @@ ARGO_CTL="$BASE/argo-ctl.sh"
 SUB_SCRIPT="$BASE/serve-subscription.sh"
 LINK_DIR="$BASE/links"
 SUB_DIR="$BASE/subscription"
+SUB_INFO="$BASE/subscription.info"
+SUB_PORT_FILE="$BASE/sub-port"
 umask 077
 WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
 WARP_ROUTE_FILE="$BASE/warp-route.json"
@@ -8910,12 +8962,38 @@ normalize_uint() {
     [ -n "$_NU" ] || _NU=0
     printf '%s' "$_NU"
 }
+public_ip_valid() {
+    _PIP="${1:-}"
+    case "$_PIP" in
+        *:*)
+            ipv6_valid "$_PIP" || return 1
+            _PL="$(printf '%s' "$_PIP" | tr 'A-F' 'a-f')"
+            case "$_PL" in
+                ::|::1|fc*|fd*|fe8*|fe9*|fea*|feb*|ff*|2001:db8:*) return 1 ;;
+            esac
+            return 0
+            ;;
+    esac
+    is_ipv4_address "$_PIP" || return 1
+    printf '%s\n' "$_PIP" | awk -F. '{
+        if ($1==0 || $1==10 || $1==127 || $1>=224) exit 1
+        if ($1==100 && $2>=64 && $2<=127) exit 1
+        if ($1==169 && $2==254) exit 1
+        if ($1==172 && $2>=16 && $2<=31) exit 1
+        if ($1==192 && $2==168) exit 1
+        if ($1==192 && $2==0 && ($3==0 || $3==2)) exit 1
+        if ($1==198 && ($2==18 || $2==19)) exit 1
+        if ($1==198 && $2==51 && $3==100) exit 1
+        if ($1==203 && $2==0 && $3==113) exit 1
+        exit 0
+    }' || return 1
+    return 0
+}
+
 client_detect_ipv4() {
     for _U in https://api.ipify.org https://ipv4.icanhazip.com https://ipinfo.io/ip; do
         _A="$(curl -4 -fsSL --max-time 5 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
-        case "$_A" in
-            ''|*[!0-9.]*) continue ;;
-        esac
+        public_ip_valid "$_A" || continue
         printf '%s' "$_A"
         return 0
     done
@@ -8925,11 +9003,7 @@ client_detect_ipv4() {
 client_detect_ipv6() {
     for _U in https://api.ipify.org https://ipv6.icanhazip.com https://ipinfo.io/ip; do
         _A="$(curl -6 -fsSL --max-time 5 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
-        case "$_A" in
-            ''|*[!0-9A-Fa-f:.]*) continue ;;
-            *:*) ;;
-            *) continue ;;
-        esac
+        public_ip_valid "$_A" || continue
         printf '%s' "$_A"
         return 0
     done
@@ -9282,15 +9356,6 @@ load_panel_netinfo() {
         esac
     fi
 
-    if command -v ip >/dev/null 2>&1; then
-        if [ -z "$PANEL_IPV4" ]; then
-            PANEL_IPV4="$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | head -n 1 | cut -d/ -f1)"
-        fi
-        if [ -z "$PANEL_IPV6" ]; then
-            PANEL_IPV6="$(ip -6 -o addr show scope global 2>/dev/null | awk '{print $4}' | head -n 1 | cut -d/ -f1)"
-        fi
-    fi
-
     if [ "$_PN_FAST" != "fast" ]; then
         if [ -z "$PANEL_IPV4" ] && [ -n "$PANEL_IPV6" ]; then
             PANEL_LOCATION="$(panel_location 6 2>/dev/null || true)"
@@ -9325,6 +9390,8 @@ load_panel_netinfo_cache() {
         IFS= read -r PANEL_IPV4 || true
         IFS= read -r PANEL_IPV6 || true
         IFS= read -r PANEL_LOCATION || true
+        client_ip_valid "${PANEL_IPV4:-}" || PANEL_IPV4=""
+        client_ip_valid "${PANEL_IPV6:-}" || PANEL_IPV6=""
     } < "$BASE/.panel-netinfo"
     PANEL_LOCATION="$(panel_normalize_location "${PANEL_LOCATION:-}")"
 
@@ -9390,11 +9457,7 @@ refresh_panel_netinfo_bg() {
 }
 
 client_ip_valid() {
-    case "$1" in
-        ''|*[!0-9A-Fa-f:.]*) return 1 ;;
-        *:*|*.*) return 0 ;;
-        *) return 1 ;;
-    esac
+    public_ip_valid "$1"
 }
 
 client_address_menu() {
@@ -9405,6 +9468,8 @@ client_address_menu() {
     _V6="$(client_detect_ipv6 2>/dev/null || true)"
     [ -n "$_V4" ] || _V4="$PANEL_IPV4"
     [ -n "$_V6" ] || _V6="$PANEL_IPV6"
+    public_ip_valid "$_V4" || _V4=""
+    public_ip_valid "$_V6" || _V6=""
 
     ui_title "V4/V6订阅切换"
     printf '%b\n' "  当前地址: ${C_CYAN}${_CUR}${C_RESET}"
@@ -9441,18 +9506,35 @@ client_address_menu() {
             ;;
     esac
 
-    if ! client_ip_valid "$_NEW"; then
-        echo "地址格式无效。"
+    if ! public_ip_valid "$_NEW"; then
+        echo "地址格式无效或不是公网地址。"
         return
     fi
 
-    printf '%s\n' "$_NEW" > "$BASE/server-ip"
-    chmod 644 "$BASE/server-ip" 2>/dev/null || true
+    _OLD_IP="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
+    _OLD_IP_HAD=0
+    [ -n "$_OLD_IP" ] && _OLD_IP_HAD=1
+    _IP_TMP="$BASE/server-ip.tmp.$$"
+    if ! printf '%s\n' "$_NEW" > "$_IP_TMP" || ! mv -f "$_IP_TMP" "$BASE/server-ip"; then
+        rm -f "$_IP_TMP"
+        echo "[!] 写入服务器地址失败，已保留旧地址。" >&2
+        return 1
+    fi
 
     echo
     echo "正在重新生成链接和订阅..."
-    "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
-    service_restart
+    if ! "$BASE/generate-links.sh" >/dev/null; then
+        if [ "$_OLD_IP_HAD" = "1" ]; then printf '%s\n' "$_OLD_IP" > "$BASE/server-ip" 2>/dev/null || true; else rm -f "$BASE/server-ip" 2>/dev/null || true; fi
+        echo "[!] 链接/订阅生成失败，已恢复旧地址，服务未切换。" >&2
+        return 1
+    fi
+    if ! service_restart >/dev/null 2>&1; then
+        if [ "$_OLD_IP_HAD" = "1" ]; then printf '%s\n' "$_OLD_IP" > "$BASE/server-ip" 2>/dev/null || true; else rm -f "$BASE/server-ip" 2>/dev/null || true; fi
+        "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+        service_restart >/dev/null 2>&1 || true
+        echo "[!] 服务重启失败，已恢复旧地址。" >&2
+        return 1
+    fi
     echo "客户端地址已切换为：$_NEW"
     echo "分享链接和订阅已经按新地址重新生成。"
     echo "请回到 [4] 订阅│节点信息 查看新的订阅地址。"
@@ -9663,6 +9745,18 @@ state_backup() {
         rm -rf "$_SBK_DIR"
         return 1
     fi
+    for _SBI in "$SUB_INFO" "$SUB_PORT_FILE"; do
+        if [ -f "$_SBI" ]; then
+            if ! cp -p "$_SBI" "$_SBK_DIR/$(basename "$_SBI")" 2>/dev/null; then
+                echo "[!] 状态备份失败：无法复制 $(basename "$_SBI")。" >&2
+                rm -rf "$_SBK_DIR"
+                return 1
+            fi
+        elif ! : > "$_SBK_DIR/$(basename "$_SBI").absent"; then
+            rm -rf "$_SBK_DIR"
+            return 1
+        fi
+    done
     printf '%s' "$_SBK_DIR"
 }
 state_restore() {
@@ -9692,6 +9786,13 @@ state_restore() {
     elif [ -f "$_SR_DIR/subscription.absent" ]; then
         rm -rf "$SUB_DIR" || _SR_FAIL=1
     fi
+    for _SRI in "$SUB_INFO" "$SUB_PORT_FILE"; do
+        if [ -f "$_SR_DIR/$(basename "$_SRI")" ]; then
+            cp -p "$_SR_DIR/$(basename "$_SRI")" "$_SRI" 2>/dev/null || _SR_FAIL=1
+        elif [ -f "$_SR_DIR/$(basename "$_SRI").absent" ]; then
+            rm -f "$_SRI" 2>/dev/null || _SR_FAIL=1
+        fi
+    done
     if [ "$_SR_FAIL" != "0" ]; then
         echo "[!] 状态恢复不完整，备份保留在 $_SR_DIR，请手动检查。" >&2
         return 1
@@ -9961,9 +10062,9 @@ outbound_add() {
     ' "$OUTBOUNDS_FILE" > "$OUTBOUNDS_FILE.tmp" 2>/dev/null; then
         mv -f "$OUTBOUNDS_FILE.tmp" "$OUTBOUNDS_FILE"
         chmod 600 "$OUTBOUNDS_FILE" 2>/dev/null || true
-        echo "[+] 已添加出站 $_OTAG（在本菜单选 5 可设为全局出站）。"
         if warp_apply; then
             state_discard "$_OBK"
+            echo "[+] 已添加出站 $_OTAG（在本菜单选 5 可设为全局出站）。"
         else
             if state_restore "$_OBK" "$OUTBOUNDS_FILE"; then
                 echo "已回滚出站状态（$_OTAG 未添加）。"
@@ -9997,14 +10098,16 @@ outbound_delete() {
         "$OUTBOUNDS_FILE" > "$OUTBOUNDS_FILE.tmp" 2>/dev/null; then
         mv -f "$OUTBOUNDS_FILE.tmp" "$OUTBOUNDS_FILE"
         chmod 600 "$OUTBOUNDS_FILE" 2>/dev/null || true
+        _OTAG_WAS_FINAL=0
         if [ "$(sed -n '1p' "$ROUTE_FINAL_FILE" 2>/dev/null)" = "$_OTAG" ]; then
             printf '%s\n' "direct" > "$ROUTE_FINAL_FILE"
             chmod 600 "$ROUTE_FINAL_FILE" 2>/dev/null || true
-            echo "全局出站已恢复直连。"
+            _OTAG_WAS_FINAL=1
         fi
-        echo "[+] 已删除出站 $_OTAG。"
         if warp_apply; then
             state_discard "$_OBK"
+            [ "$_OTAG_WAS_FINAL" = "1" ] && echo "全局出站已恢复直连。"
+            echo "[+] 已删除出站 $_OTAG。"
         else
             if state_restore "$_OBK" "$OUTBOUNDS_FILE" "$ROUTE_FINAL_FILE"; then
                 echo "已回滚出站状态（删除未生效）。"
@@ -10062,9 +10165,9 @@ outbound_set_final() {
     _OBK="$(state_backup "$ROUTE_FINAL_FILE")" || { pause; return 0; }
     printf '%s\n' "$_FINAL" > "$ROUTE_FINAL_FILE"
     chmod 600 "$ROUTE_FINAL_FILE" 2>/dev/null || true
-    echo "[+] 全局出站已设为 $_FINAL（WARP 分流规则不受影响）。"
     if warp_apply; then
         state_discard "$_OBK"
+        echo "[+] 全局出站已设为 $_FINAL（WARP 分流规则不受影响）。"
     else
         if state_restore "$_OBK" "$ROUTE_FINAL_FILE"; then
             echo "已回滚全局出站状态。"
@@ -10764,6 +10867,44 @@ rotate_subscription_token() {
     fi
 }
 
+subscription_https_probe() {
+    _SHP_URL="$(sed -n 's/^CLASH_URL=//p' "$BASE/subscription.info" 2>/dev/null | head -n 1)"
+    case "$_SHP_URL" in https://*) ;; *) return 1 ;; esac
+    _SHP_REST="${_SHP_URL#https://}"
+    _SHP_AUTH="${_SHP_REST%%/*}"
+    _SHP_PORT="${_SHP_AUTH##*:}"
+    _SHP_HOST="${_SHP_AUTH%:*}"
+    case "$_SHP_HOST" in
+        \[*\]) _SHP_HOST="${_SHP_HOST#\[}"; _SHP_HOST="${_SHP_HOST%]}" ;;
+    esac
+    case "$_SHP_PORT" in ''|*[!0-9]*) return 1 ;; esac
+    command -v curl >/dev/null 2>&1 || return 1
+    _SHP_IP="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
+    [ -n "$_SHP_IP" ] || _SHP_IP="127.0.0.1"
+    _SHP_RESOLVE=""
+    case "$_SHP_HOST" in
+        *:*) ;;
+        *)
+            case "$_SHP_IP" in
+                *:*) _SHP_RESOLVE="$_SHP_HOST:$_SHP_PORT:[$_SHP_IP]" ;;
+                *) _SHP_RESOLVE="$_SHP_HOST:$_SHP_PORT:$_SHP_IP" ;;
+            esac
+            ;;
+    esac
+    _SHP_TRY=0
+    while [ "$_SHP_TRY" -lt 5 ]; do
+        if [ -n "$_SHP_RESOLVE" ]; then
+            _SHP_CODE="$(curl -ksS --max-time 3 --resolve "$_SHP_RESOLVE" -o /dev/null -w '%{http_code}' "$_SHP_URL" 2>/dev/null)"
+        else
+            _SHP_CODE="$(curl -ksS --max-time 3 -o /dev/null -w '%{http_code}' "$_SHP_URL" 2>/dev/null)"
+        fi
+        case "$_SHP_CODE" in 2??|3??|404) return 0 ;; esac
+        _SHP_TRY=$((_SHP_TRY + 1))
+        sleep 1
+    done
+    return 1
+}
+
 toggle_subscription_https() {
     _TS_MARK="$BASE/sub-https"
     _TS_WAS=0
@@ -10797,6 +10938,13 @@ toggle_subscription_https() {
             "$BASE/generate-links.sh" >/dev/null 2>&1 || true
             service_restart >/dev/null 2>&1 || true
             echo "[!] 证书未通过 HTTPS 校验（需受信任链、serverAuth、完整 SAN 覆盖且未过期），未启用 HTTPS。" >&2
+            return 1
+        fi
+        if ! subscription_https_probe; then
+            rm -f "$_TS_MARK"
+            "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+            service_restart >/dev/null 2>&1 || true
+            echo "[!] HTTPS 服务探活失败，已回滚到 HTTP。" >&2
             return 1
         fi
         echo "[+] 已启用订阅 HTTPS（URL 使用证书域名）。旧 HTTP 地址失效，请重新导入订阅。"
@@ -11078,6 +11226,14 @@ while :; do
                 # 卸载窗口先写维护锁并移除 watchdog，防止 cron 在删二进制/配置期间拉起服务。
                 printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null || true
                 crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -v "block-cn.sh" | crontab - 2>/dev/null || true
+                if systemd_running; then
+                    systemctl disable sing-box sing-box-sub sing-box-argo 2>/dev/null || true
+                fi
+                rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service /etc/systemd/system/sing-box-argo.service
+                rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service /etc/systemd/system/multi-user.target.wants/sing-box-argo.service
+                if systemd_running; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+                rm -f /etc/init.d/sing-box /etc/local.d/sing-box.start
+                uninstall_acme_state
                 rm -f /usr/local/bin/sing-box
                 rm -f /usr/local/bin/lsb
                 rm -f /usr/local/bin/singbox
