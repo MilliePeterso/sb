@@ -37,7 +37,7 @@ TMP="$(mktemp -d 2>/dev/null || printf '/tmp/sb-cert.%s' "$$")"
 RAW="$TMP/acme-upstream.sh"
 CLEAN="$TMP/acme-clean.sh"
 KEEP_TMP=0
-trap 'if [ "${KEEP_TMP:-0}" = "1" ]; then echo "[!] 申请前备份保留在：$TMP" >&2; else rm -rf "$TMP" 2>/dev/null || true; fi' EXIT INT TERM
+trap 'if [ "${KEEP_TMP:-0}" = "1" ]; then echo "[!] 申请前备份保留在：$TMP" >&2; else rm -rf "$TMP" 2>/dev/null || true; fi' EXIT
 
 mkdir -p "$TMP" "$ACME_DIR"
 
@@ -100,7 +100,7 @@ awk \
             # 运行时读 gomemlimit/oom-score 落盘，不烘焙固定值；
             # \$(...) 在生成行中转义 $，保存 reloadcmd 时不展开，
             # 续期执行时才求值（$$/pgrep 同理）。
-            line = line " --reloadcmd \"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \\$\\$ > " base "/.maintenance; kill \\$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\\$(cat " base "/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c " base "/config.json >/dev/null 2>&1 & sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f " base "/.maintenance; fi\""
+            line = line " --reloadcmd \"if [ -x " base "/generate-links.sh ]; then " base "/generate-links.sh >/dev/null 2>&1 || true; fi; if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \\$\\$ > " base "/.maintenance; kill \\$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\\$(cat " base "/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c " base "/config.json >/dev/null 2>&1 & sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f " base "/.maintenance; fi\""
         }
         low = tolower(line)
         if (index(line, art1) > 0 ||
@@ -194,6 +194,8 @@ restore_then_die() {
         die "$_RTD_MSG（旧证书恢复失败，备份保留在 $BACKUP）"
     fi
 }
+trap 'restore_backup; exit 130' INT
+trap 'restore_backup; exit 143' TERM
 
 cert_pair_valid() {
     command_exists openssl || return 1

@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.73"
+SCRIPT_VERSION="2026.12.27.74"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -61,6 +61,8 @@ SUB_DIR="$BASE/subscription"
 SUB_SCRIPT="$BASE/serve-subscription.sh"
 SUB_INFO="$BASE/subscription.info"
 SUB_PORT_FILE="$BASE/sub-port"
+SUB_TOKEN_FILE="$BASE/sub-token"
+SUB_HTTPS_MARK="$BASE/sub-https"
 SUB_LOCK="$BASE/.subscription.lock"
 SUB_PID_FILE="$BASE/.subscription-httpd.pid"
 SERVER_IP_FILE="$BASE/server-ip"
@@ -462,7 +464,7 @@ prune_auto_backups() {
 # \$ 保证生成/保存时不展开，续期执行时才求值。acme.sh 包装器生成的
 # reloadcmd 与此保持同形，存量配置靠 migrate_acme_reloadcmd 迁移。
 sb_acme_reloadcmd() {
-    printf '%s' "if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi"
+    printf '%s' "if [ -x $BASE/generate-links.sh ]; then $BASE/generate-links.sh >/dev/null 2>&1 || true; fi; if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi"
 }
 
 # 存量迁移：重写 ~/.acme.sh 域名配置里本脚本烘焙的旧 reloadcmd
@@ -1283,6 +1285,15 @@ install_singbox() {
             ;;
     esac
 
+    _CUR_K_VER="$(cat "$BASE/sing-box-version" 2>/dev/null | tr -d ' \r\n')"
+    if [ -z "$_CUR_K_VER" ] && [ -x "$BIN" ]; then
+        _CUR_K_VER="$("$BIN" version 2>/dev/null | head -n 1 | awk '{print $3}')"
+    fi
+    if [ -n "$_CUR_K_VER" ] && sb_version_lt "$VERSION" "$_CUR_K_VER"; then
+        echo "目标内核 $VERSION 低于当前 $_CUR_K_VER，已拒绝降级。"
+        exit 1
+    fi
+
     FILE="${_KFILEPREFIX}-${VERSION}-linux-${SB_ARCH}.tar.gz"
 
     # 直接使用 release 中同名 asset 的下载地址与 digest，不再自行拼接后盲目解压。
@@ -1339,28 +1350,77 @@ install_singbox() {
         exit 1
     }
 
-    # 同目录临时文件 + rename，避免替换到一半留下残缺二进制。
+    if [ ! -x "$SB" ] || ! "$SB" version >/dev/null 2>&1; then
+        echo "新内核不可执行或版本检查失败，已中止安装，当前内核未改动。"
+        rm -rf "$TMP"
+        exit 1
+    fi
+
+    _BIN_OLD=""
+    if [ -x "$BIN" ]; then
+        _BIN_OLD="$BASE/.sing-box-install-old.$$"
+        if ! cp -p "$BIN" "$_BIN_OLD" 2>/dev/null; then
+            echo "无法备份当前内核，已中止安装。"
+            rm -rf "$TMP"
+            exit 1
+        fi
+    fi
+    _OLD_VER="$(cat "$BASE/sing-box-version" 2>/dev/null || true)"
+    _OLD_FLAVOR="$(cat "$BASE/kernel-flavor" 2>/dev/null || true)"
+    _OLD_GVISOR="$(cat "$BASE/kernel-gvisor" 2>/dev/null || true)"
+
+    # 同目录临时文件 + rename，避免替换到一半留下残缺二进制；失败恢复旧内核与 metadata。
     _BIN_TMP="${BIN}.new.$$"
     rm -f "$_BIN_TMP"
     if ! cp -f "$SB" "$_BIN_TMP" || ! chmod 755 "$_BIN_TMP" || ! mv -f "$_BIN_TMP" "$BIN"; then
         echo "sing-box 二进制安装失败。"
         rm -f "$_BIN_TMP"
         rm -rf "$TMP"
+        if [ -n "$_BIN_OLD" ] && [ -f "$_BIN_OLD" ]; then
+            cp -p "$_BIN_OLD" "$BIN" 2>/dev/null || true
+            chmod 755 "$BIN" 2>/dev/null || true
+            rm -f "$_BIN_OLD"
+        fi
         exit 1
     fi
     chown 0:0 "$BIN" 2>/dev/null || true
     chmod 755 "$BIN"
 
-    rm -rf "$TMP"
-
-    printf '%s\n' "$VERSION" > "$BASE/sing-box-version"
-
-    printf '%s\n' "$FLAVOR" > "$BASE/kernel-flavor"
-    if [ "$FLAVOR" = "extended" ]; then
-        printf '%s\n' 1 > "$BASE/kernel-gvisor" 2>/dev/null || true
-    else
-        printf '%s\n' 0 > "$BASE/kernel-gvisor" 2>/dev/null || true
+    _INSTALL_OK=1
+    if ! "$BIN" version >/dev/null 2>&1; then
+        _INSTALL_OK=0
     fi
+    if [ "$_INSTALL_OK" = "1" ]; then
+        printf '%s\n' "$VERSION" > "$BASE/sing-box-version" || _INSTALL_OK=0
+    fi
+    if [ "$_INSTALL_OK" = "1" ]; then
+        printf '%s\n' "$FLAVOR" > "$BASE/kernel-flavor" || _INSTALL_OK=0
+    fi
+    if [ "$_INSTALL_OK" = "1" ]; then
+        if [ "$FLAVOR" = "extended" ]; then
+            printf '%s\n' 1 > "$BASE/kernel-gvisor" 2>/dev/null || _INSTALL_OK=0
+        else
+            printf '%s\n' 0 > "$BASE/kernel-gvisor" 2>/dev/null || _INSTALL_OK=0
+        fi
+    fi
+    if [ "$_INSTALL_OK" != "1" ]; then
+        echo "[!] 新内核验证或 metadata 写入失败，正在恢复旧内核。" >&2
+        if [ -n "$_BIN_OLD" ] && [ -f "$_BIN_OLD" ]; then
+            cp -p "$_BIN_OLD" "$BIN" 2>/dev/null || true
+            chown 0:0 "$BIN" 2>/dev/null || true
+            chmod 755 "$BIN" 2>/dev/null || true
+        else
+            rm -f "$BIN"
+        fi
+        if [ -n "$_OLD_VER" ]; then printf '%s\n' "$_OLD_VER" > "$BASE/sing-box-version" 2>/dev/null || true; else rm -f "$BASE/sing-box-version" 2>/dev/null || true; fi
+        if [ -n "$_OLD_FLAVOR" ]; then printf '%s\n' "$_OLD_FLAVOR" > "$BASE/kernel-flavor" 2>/dev/null || true; else rm -f "$BASE/kernel-flavor" 2>/dev/null || true; fi
+        if [ -n "$_OLD_GVISOR" ]; then printf '%s\n' "$_OLD_GVISOR" > "$BASE/kernel-gvisor" 2>/dev/null || true; else rm -f "$BASE/kernel-gvisor" 2>/dev/null || true; fi
+        rm -rf "$TMP"
+        rm -f "$_BIN_OLD"
+        exit 1
+    fi
+    rm -rf "$TMP"
+    rm -f "$_BIN_OLD"
     KERNEL_FLAVOR="$FLAVOR"
 
     echo
@@ -1874,7 +1934,7 @@ cert_state_backup() {
         rm -rf "$_CSB"
         return 1
     fi
-    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE"; do
+    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE" "$SUB_TOKEN_FILE" "$SUB_HTTPS_MARK"; do
         if [ -f "$_CSF" ]; then
             if ! cp -p "$_CSF" "$_CSB/$(basename "$_CSF")" 2>/dev/null; then
                 echo "[!] 无法备份证书状态文件：$_CSF" >&2
@@ -1915,7 +1975,7 @@ cert_state_restore() {
     elif [ -f "$CERT_STATE_BK/subscription.absent" ]; then
         rm -rf "$SUB_DIR" || _CSR_FAIL=1
     fi
-    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE"; do
+    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE" "$SUB_TOKEN_FILE" "$SUB_HTTPS_MARK"; do
         if [ -f "$CERT_STATE_BK/$(basename "$_CSF")" ]; then
             cp -p "$CERT_STATE_BK/$(basename "$_CSF")" "$_CSF" 2>/dev/null || _CSR_FAIL=1
         elif [ -f "$CERT_STATE_BK/$(basename "$_CSF").absent" ]; then
@@ -1999,11 +2059,10 @@ apply_cert_paths() {
     reality_sni_save
 
     if [ -z "$CHANGED" ]; then
-        cert_state_discard
-        return 0
+        echo "[+] 证书文件已更新，刷新链接、订阅与证书 pin。"
+    else
+        echo "[+] 已刷新现有节点的证书路径、SNI 和订阅配置（Reality dest 保持 $REALITY_SNI）。"
     fi
-
-    echo "[+] 已刷新现有节点的证书路径、SNI 和订阅配置（Reality dest 保持 $REALITY_SNI）。"
 
     if rebuild_config; then
         if ! start_service; then
@@ -2736,6 +2795,21 @@ ensure_default_dns() {
                 and ((keys_unsorted - ["type", "tag", "server"]) | length == 0);
             def doh: (.type == "https")
                 and ((keys_unsorted - ["type", "tag", "server", "server_port", "path", "headers", "tls"]) | length == 0);
+            def dohcf: .type == "https" and .server == "1.1.1.1"
+                and ((.server_port // 443) == 443)
+                and ((.path // "/dns-query") == "/dns-query")
+                and ((.headers // {}) == {"Host": "cloudflare-dns.com"})
+                and ((.tls // {}) == {"enabled": true, "server_name": "cloudflare-dns.com"});
+            def dohgg: .type == "https" and .server == "8.8.8.8"
+                and ((.server_port // 443) == 443)
+                and ((.path // "/dns-query") == "/dns-query")
+                and ((.headers // {}) == {"Host": "dns.google"})
+                and ((.tls // {}) == {"enabled": true, "server_name": "dns.google"});
+            def dohq9: .type == "https" and .server == "9.9.9.10"
+                and ((.server_port // 443) == 443)
+                and ((.path // "/dns-query") == "/dns-query")
+                and ((.headers // {}) == {"Host": "dns10.quad9.net"})
+                and ((.tls // {}) == {"enabled": true, "server_name": "dns10.quad9.net"});
             def fallback: (.type == "fallback")
                 and ((keys_unsorted - ["type", "tag", "servers", "strategy", "timeout"]) | length == 0);
             def tags1: (.dns.servers | length) == 1
@@ -2756,6 +2830,7 @@ ensure_default_dns() {
                 ["servers", "final", "optimistic", "timeout", "independent_cache"]) | length == 0)
             and (.dns.servers | type == "array")
             and all(.dns.servers[]; (udp or doh or fallback))
+            and ((.dns.timeout // "5s") == "5s" or (.dns.timeout // "5s") == "10s")
             and (
               (tags1
                and ((.dns.servers[0].type // "udp") == "udp")
@@ -2767,20 +2842,16 @@ ensure_default_dns() {
                and .dns.servers[0].server == "1.1.1.1"
                and .dns.servers[1].server == "8.8.8.8")
               or (tags2
-               and .dns.servers[0].type == "https"
-               and .dns.servers[0].server == "1.1.1.1"
-               and .dns.servers[1].type == "https"
-               and .dns.servers[1].server == "8.8.8.8")
+               and (.dns.servers[0] | dohcf)
+               and (.dns.servers[1] | dohgg))
               or (tags4
-               and .dns.servers[0].type == "https"
-               and .dns.servers[0].server == "1.1.1.1"
-               and .dns.servers[1].type == "https"
-               and .dns.servers[1].server == "8.8.8.8"
-               and .dns.servers[2].type == "https"
-               and .dns.servers[2].server == "9.9.9.10"
+               and (.dns.servers[0] | dohcf)
+               and (.dns.servers[1] | dohgg)
+               and (.dns.servers[2] | dohq9)
                and .dns.servers[3].type == "fallback"
                and .dns.servers[3].servers == ["dns-1", "dns-2", "dns-3"]
-               and .dns.servers[3].strategy == "sequential")
+               and .dns.servers[3].strategy == "sequential"
+               and .dns.servers[3].timeout == "10s")
             )
         ' "$DNS_FILE" >/dev/null 2>&1; then
             if jq '
@@ -3693,12 +3764,14 @@ _rebuild_config_locked() {
 
         if jq --slurpfile w "$WARP_ROUTE_FILE" '
             . as $root
-            | (($root.route.rules // []) | map(.rule_set == "geoip-cn") | index(true)) as $gi
+            | (($root.route.rules // []) | to_entries | map(select((.value.rule_set == "geoip-cn") or ((.value.rule_set | type) == "array" and (.value.rule_set | index("geoip-cn")) != null))) | last) as $gel
+            | (if $gel == null then null else $gel.key end) as $gi
+            | (($w[0].route.rules // []) | map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end)) as $wr
             | .route = ((.route // {}) |
                 # 只声明已启用服务的规则集（.50）：未启用的不下载、不耦合启动
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
                     map(select(.tag as $t |
-                        ([$w[0].route.rules[]?.rule_set[]?] | index($t)) != null))
+                        ([$wr[]? | .rule_set[]?] | index($t)) != null))
                     # claude/gemini 旧第三方源迁移到同源 MetaCubeX（.50）
                     | map(if .url == "https://main.ssss.nyc.mn/claude.srs" then
                               .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/anthropic.srs"
@@ -3707,7 +3780,7 @@ _rebuild_config_locked() {
                           else . end)))) |
                 .rules = (
                     ((.rules // []) | .[0:(if $gi == null then 3 else $gi + 1 end)])
-                    + ($w[0].route.rules // [])
+                    + $wr
                     + ((.rules // []) | .[(if $gi == null then 3 else $gi + 1 end):])))
         ' "$TMP" > "$TMP.warp-route" 2>/dev/null; then
             mv -f "$TMP.warp-route" "$TMP"
@@ -5074,6 +5147,11 @@ while ! ln "$_LOCK_TMP" "$LOCK" 2>/dev/null; do
 done
 rm -f "$_LOCK_TMP"
 
+# 启动时刷新链接/订阅，确保证书文件在离线期间变化后 pin 与 v2ray 订阅同步。
+if [ -x "$BASE/generate-links.sh" ]; then
+    "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+fi
+
 if [ -s "$PIDFILE" ]; then
     _OLD_HTTPD="$(cat "$PIDFILE" 2>/dev/null | tr -d ' \r\n')"
     if sb_pid_is "$_OLD_HTTPD" "httpd" || sb_pid_is "$_OLD_HTTPD" "openssl"; then
@@ -5121,7 +5199,9 @@ while :; do
     if [ -f "$BASE/sub-https" ] && https_cert_ok; then _TLS_NOW=1; fi
     if [ "$_TLS_NOW" != "$TLS_MODE" ]; then
         TLS_MODE="$_TLS_NOW"
-        if [ -x "$BASE/generate-subscription.sh" ]; then
+        if [ -x "$BASE/generate-links.sh" ]; then
+            "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+        elif [ -x "$BASE/generate-subscription.sh" ]; then
             "$BASE/generate-subscription.sh" >/dev/null 2>&1 || true
         fi
     fi
@@ -5179,6 +5259,9 @@ while :; do
         if [ "$TLS_MODE" = "1" ]; then
             _CUR_CERT_SIG="$(cert_sig)"
             if [ -n "$_CERT_SIG" ] && [ -n "$_CUR_CERT_SIG" ] && [ "$_CUR_CERT_SIG" != "$_CERT_SIG" ]; then
+                if [ -x "$BASE/generate-links.sh" ]; then
+                    "$BASE/generate-links.sh" >/dev/null 2>&1 || true
+                fi
                 kill "$CHILD" 2>/dev/null
                 _PORT_CHANGED=1
                 break
@@ -7884,6 +7967,8 @@ LINK_DIR="$BASE/links"
 SUB_DIR="$BASE/subscription"
 SUB_INFO="$BASE/subscription.info"
 SUB_PORT_FILE="$BASE/sub-port"
+SUB_TOKEN_FILE="$BASE/sub-token"
+SUB_HTTPS_MARK="$BASE/sub-https"
 umask 077
 WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
 WARP_ROUTE_FILE="$BASE/warp-route.json"
@@ -8764,12 +8849,14 @@ _rebuild_locked() {
 
         if jq --slurpfile w "$WARP_ROUTE_FILE" '
             . as $root
-            | (($root.route.rules // []) | map(.rule_set == "geoip-cn") | index(true)) as $gi
+            | (($root.route.rules // []) | to_entries | map(select((.value.rule_set == "geoip-cn") or ((.value.rule_set | type) == "array" and (.value.rule_set | index("geoip-cn")) != null))) | last) as $gel
+            | (if $gel == null then null else $gel.key end) as $gi
+            | (($w[0].route.rules // []) | map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end)) as $wr
             | .route = ((.route // {}) |
                 # 只声明已启用服务的规则集（.50）：未启用的不下载、不耦合启动
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
                     map(select(.tag as $t |
-                        ([$w[0].route.rules[]?.rule_set[]?] | index($t)) != null))
+                        ([$wr[]? | .rule_set[]?] | index($t)) != null))
                     # claude/gemini 旧第三方源迁移到同源 MetaCubeX（.50）
                     | map(if .url == "https://main.ssss.nyc.mn/claude.srs" then
                               .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/anthropic.srs"
@@ -8778,7 +8865,7 @@ _rebuild_locked() {
                           else . end)))) |
                 .rules = (
                     ((.rules // []) | .[0:(if $gi == null then 3 else $gi + 1 end)])
-                    + ($w[0].route.rules // [])
+                    + $wr
                     + ((.rules // []) | .[(if $gi == null then 3 else $gi + 1 end):])))
         ' "$BASE/config.tmp.json" > "$BASE/config.tmp.warp-route.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.warp-route.json" "$BASE/config.tmp.json"
@@ -9641,6 +9728,25 @@ show_links() {
     fi
 }
 
+warp_normalize_rule_sets() {
+    [ -s "$WARP_ROUTE_FILE" ] || return 0
+    if ! jq -e '.route.rules[]? | select((.rule_set | type) == "string")' "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
+        return 0
+    fi
+    if jq '
+        .route.rules = ((.route.rules // []) |
+            map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end))
+    ' "$WARP_ROUTE_FILE" > "$WARP_ROUTE_FILE.tmp" 2>/dev/null; then
+        mv -f "$WARP_ROUTE_FILE.tmp" "$WARP_ROUTE_FILE"
+        chmod 600 "$WARP_ROUTE_FILE" 2>/dev/null || true
+        echo "[+] 已将 WARP rule_set 字符串规范为数组。"
+        return 0
+    fi
+    rm -f "$WARP_ROUTE_FILE.tmp"
+    echo "[!] WARP rule_set 规范化失败。" >&2
+    return 1
+}
+
 warp_ensure_files() {
     if [ ! -s "$WARP_ENDPOINTS_FILE" ] || ! jq -e '.endpoints[]? | select(.type == "warp")' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1; then
         cat > "$WARP_ENDPOINTS_FILE" <<'WARPENDPOINT'
@@ -9775,7 +9881,7 @@ state_backup() {
         rm -rf "$_SBK_DIR"
         return 1
     fi
-    for _SBI in "$SUB_INFO" "$SUB_PORT_FILE"; do
+    for _SBI in "$SUB_INFO" "$SUB_PORT_FILE" "$SUB_TOKEN_FILE" "$SUB_HTTPS_MARK"; do
         if [ -f "$_SBI" ]; then
             if ! cp -p "$_SBI" "$_SBK_DIR/$(basename "$_SBI")" 2>/dev/null; then
                 echo "[!] 状态备份失败：无法复制 $(basename "$_SBI")。" >&2
@@ -9816,7 +9922,7 @@ state_restore() {
     elif [ -f "$_SR_DIR/subscription.absent" ]; then
         rm -rf "$SUB_DIR" || _SR_FAIL=1
     fi
-    for _SRI in "$SUB_INFO" "$SUB_PORT_FILE"; do
+    for _SRI in "$SUB_INFO" "$SUB_PORT_FILE" "$SUB_TOKEN_FILE" "$SUB_HTTPS_MARK"; do
         if [ -f "$_SR_DIR/$(basename "$_SRI")" ]; then
             cp -p "$_SR_DIR/$(basename "$_SRI")" "$_SRI" 2>/dev/null || _SR_FAIL=1
         elif [ -f "$_SR_DIR/$(basename "$_SRI").absent" ]; then
@@ -10212,6 +10318,7 @@ outbound_set_final() {
 warp_manage() {
     while :; do
         [ -t 1 ] && clear 2>/dev/null || true
+        warp_normalize_rule_sets || pause
 
         printf '%b\n' "${C_PURPLE}=== 分流管理（WARP / 自备出站） ===${C_RESET}"
         echo
@@ -11066,30 +11173,64 @@ fi
 GLOBAL_LOCK="$BASE/.global-operation.lock"
 global_lock_acquire() {
     _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+           ! printf '%s\n' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            echo "[!] 无法写入全局操作锁，已拒绝本次操作。" >&2
+            return 1
+        fi
+        return 0
+    fi
     _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
     _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
     if [ "$_GL_PID" = "$$" ] && [ -n "$_GL_MY_START" ] && [ "$_GL_START" = "$_GL_MY_START" ]; then
         return 0
     fi
-    if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
-        _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
-        if [ -n "$_GL_CUR" ] && [ "$_GL_CUR" = "$_GL_START" ]; then
-            echo "[!] 另一个管理面板正在运行（PID $_GL_PID），已拒绝本次打开。" >&2
+    if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
+        sleep 1
+        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+        if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
+            echo "[!] 全局操作锁正在被创建，请稍后重试。" >&2
             return 1
         fi
     fi
-    rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-    if ! mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-        echo "[!] 无法创建全局操作锁，已拒绝本次打开。" >&2
-        return 1
+    if [ -r "/proc/$_GL_PID/stat" ]; then
+        _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+        if [ -n "$_GL_CUR" ] && [ "$_GL_CUR" = "$_GL_START" ]; then
+            echo "[!] 另一个管理面板正在操作（PID $_GL_PID），请稍后重试。" >&2
+            return 1
+        fi
     fi
-    if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-       ! printf '%s\n' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null; then
-        rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-        echo "[!] 无法写入全局操作锁，已拒绝本次打开。" >&2
-        return 1
+    _GL_PID2="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GL_START2="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    if [ "$_GL_PID2" = "$_GL_PID" ] && [ "$_GL_START2" = "$_GL_START" ]; then
+        _GL_STALE="$GLOBAL_LOCK.stale.$$"
+        rm -rf "$_GL_STALE" 2>/dev/null || true
+        if mv "$GLOBAL_LOCK" "$_GL_STALE" 2>/dev/null; then
+            _GL_MP="$(cat "$_GL_STALE/pid" 2>/dev/null | tr -d ' \r\n')"
+            _GL_MS="$(cat "$_GL_STALE/start" 2>/dev/null | tr -d ' \r\n')"
+            if [ "$_GL_MP" = "$_GL_PID" ] && [ "$_GL_MS" = "$_GL_START" ]; then
+                rm -rf "$_GL_STALE" 2>/dev/null || true
+            else
+                mv "$_GL_STALE" "$GLOBAL_LOCK" 2>/dev/null || true
+                echo "[!] 全局操作锁正被使用，请稍后重试。" >&2
+                return 1
+            fi
+        fi
     fi
-    return 0
+    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+           ! printf '%s\n' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            echo "[!] 无法写入全局操作锁，已拒绝本次操作。" >&2
+            return 1
+        fi
+        return 0
+    fi
+    echo "[!] 未能取得全局操作锁，请稍后重试。" >&2
+    return 1
 }
 global_lock_release() {
     _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
@@ -11115,11 +11256,12 @@ OS_LABEL="$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release 2>/dev/null | 
 PANEL_VIRT="$(detect_virtualization 2>/dev/null)"
 [ -n "$PANEL_VIRT" ] || PANEL_VIRT="unknown"
 
-global_lock_acquire || exit 1
-trap 'global_lock_release' EXIT INT TERM
+trap 'global_lock_release' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 while :; do
-
+    global_lock_release
     load_panel_netinfo_cache
     [ -t 1 ] && clear 2>/dev/null || true
 
@@ -11216,6 +11358,8 @@ while :; do
                 ;;
         esac
     fi
+
+    global_lock_acquire || { pause; continue; }
 
     case "$MENU" in
 
