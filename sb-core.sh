@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.72"
+SCRIPT_VERSION="2026.12.27.73"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -3692,7 +3692,9 @@ _rebuild_config_locked() {
     if warp_merge_enabled; then
 
         if jq --slurpfile w "$WARP_ROUTE_FILE" '
-            .route = ((.route // {}) |
+            . as $root
+            | (($root.route.rules // []) | map(.rule_set == "geoip-cn") | index(true)) as $gi
+            | .route = ((.route // {}) |
                 # 只声明已启用服务的规则集（.50）：未启用的不下载、不耦合启动
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
                     map(select(.tag as $t |
@@ -3703,9 +3705,10 @@ _rebuild_config_locked() {
                           elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
                               .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
                           else . end)))) |
-                .rules = (((.rules // []) | .[0:3])
+                .rules = (
+                    ((.rules // []) | .[0:(if $gi == null then 3 else $gi + 1 end)])
                     + ($w[0].route.rules // [])
-                    + ((.rules // []) | .[3:])))
+                    + ((.rules // []) | .[(if $gi == null then 3 else $gi + 1 end):])))
         ' "$TMP" > "$TMP.warp-route" 2>/dev/null; then
             mv -f "$TMP.warp-route" "$TMP"
         else
@@ -5291,7 +5294,31 @@ BASE=/etc/sing-box
 # 开机按当前可用内存和内核类型重新分档，避免升降配后沿用旧值。
 _MT_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
 case "$_MT_KB" in ''|*[!0-9]*) _MT_KB="" ;; esac
-for _MT_F in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+_MT_CGROOT=/sys/fs/cgroup
+_MT_FILES="$_MT_CGROOT/memory.max $_MT_CGROOT/memory/memory.limit_in_bytes"
+if [ -r /proc/self/cgroup ]; then
+    _MT_P="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null)"
+    case "$_MT_P" in
+        /*)
+            while :; do
+                _MT_FILES="$_MT_FILES $_MT_CGROOT${_MT_P%/}/memory.max"
+                [ "$_MT_P" = "/" ] && break
+                _MT_P="${_MT_P%/*}"; [ -n "$_MT_P" ] || _MT_P="/"
+            done
+            ;;
+    esac
+    _MT_P="$(awk -F: '$2 ~ /(^|,)memory(,|$)/ {print $3; exit}' /proc/self/cgroup 2>/dev/null)"
+    case "$_MT_P" in
+        /*)
+            while :; do
+                _MT_FILES="$_MT_FILES $_MT_CGROOT/memory${_MT_P%/}/memory.limit_in_bytes"
+                [ "$_MT_P" = "/" ] && break
+                _MT_P="${_MT_P%/*}"; [ -n "$_MT_P" ] || _MT_P="/"
+            done
+            ;;
+    esac
+fi
+for _MT_F in $_MT_FILES; do
     [ -r "$_MT_F" ] || continue
     _MT_V="$(tr -d ' \r\n' < "$_MT_F" 2>/dev/null)"
     case "$_MT_V" in ''|max|*[!0-9]*) continue ;; esac
@@ -8736,7 +8763,9 @@ _rebuild_locked() {
     if warp_merge_enabled; then
 
         if jq --slurpfile w "$WARP_ROUTE_FILE" '
-            .route = ((.route // {}) |
+            . as $root
+            | (($root.route.rules // []) | map(.rule_set == "geoip-cn") | index(true)) as $gi
+            | .route = ((.route // {}) |
                 # 只声明已启用服务的规则集（.50）：未启用的不下载、不耦合启动
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
                     map(select(.tag as $t |
@@ -8747,9 +8776,10 @@ _rebuild_locked() {
                           elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
                               .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
                           else . end)))) |
-                .rules = (((.rules // []) | .[0:3])
+                .rules = (
+                    ((.rules // []) | .[0:(if $gi == null then 3 else $gi + 1 end)])
                     + ($w[0].route.rules // [])
-                    + ((.rules // []) | .[3:])))
+                    + ((.rules // []) | .[(if $gi == null then 3 else $gi + 1 end):])))
         ' "$BASE/config.tmp.json" > "$BASE/config.tmp.warp-route.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.warp-route.json" "$BASE/config.tmp.json"
         else
@@ -10335,8 +10365,14 @@ download_install_script() {
     if ! chmod +x "$_DL" || ! mv -f "$_DL" /usr/local/bin/sb.sh; then
         rm -f "$_DL"
         if [ -n "$_DL_BK" ] && [ -f "$_DL_BK" ]; then
-            mv -f "$_DL_BK" /usr/local/bin/sb.sh 2>/dev/null || true
+            if ! cp -p "$_DL_BK" /usr/local/bin/sb.sh 2>/dev/null; then
+                echo "[!] 安装脚本替换失败且回滚失败，旧脚本备份保留在 $_DL_BK" >&2
+                return 1
+            fi
+            chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
+            rm -f "$_DL_BK"
         fi
+        echo "安装脚本替换失败，已恢复旧脚本。" >&2
         return 1
     fi
     [ -n "$_DL_BK" ] && rm -f "$_DL_BK"
@@ -10591,8 +10627,12 @@ switch_kernel() {
         # 切换失败时与 WARP 配置一并恢复。
         if [ "$(route_final_raw)" = "wireguard-out" ]; then
             _WARP_BACKUP_DIR="$BASE/.kernel-switch.$$"
-            mkdir -p "$_WARP_BACKUP_DIR"
-            cp -f "$BASE/route-final" "$_WARP_BACKUP_DIR/route-final" 2>/dev/null || true
+            if ! mkdir -p "$_WARP_BACKUP_DIR" 2>/dev/null ||
+               ! cp -f "$BASE/route-final" "$_WARP_BACKUP_DIR/route-final" 2>/dev/null; then
+                echo "[!] 无法备份全局出站状态，已中止切换。" >&2
+                rm -rf "$_WARP_BACKUP_DIR" 2>/dev/null || true
+                return 1
+            fi
             printf '%s\n' "direct" > "$BASE/route-final"
             chmod 600 "$BASE/route-final" 2>/dev/null || true
             _FINAL_BACKUP=1
@@ -10731,33 +10771,34 @@ update_script() {
         echo "组件更新失败，正在回滚到旧版 $OLD_SV..."
         _UP_RESTORE_OK=1
         if [ -n "$_UP_BK" ] && [ -f "$_UP_BK" ]; then
-            if ! mv -f "$_UP_BK" /usr/local/bin/sb.sh 2>/dev/null; then
+            if ! cp -p "$_UP_BK" /usr/local/bin/sb.sh 2>/dev/null; then
                 _UP_RESTORE_OK=0
             else
-                chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
+                chmod 755 /usr/local/bin/sb.sh 2>/dev/null || _UP_RESTORE_OK=0
                 sh /usr/local/bin/sb.sh --update-components >/dev/null 2>&1 || _UP_RESTORE_OK=0
             fi
         else
             _UP_RESTORE_OK=0
         fi
         if [ -n "$_UP_VER_BK" ] && [ -f "$_UP_VER_BK" ]; then
-            if ! mv -f "$_UP_VER_BK" "$BASE/script-version" 2>/dev/null; then
+            if ! cp -p "$_UP_VER_BK" "$BASE/script-version" 2>/dev/null; then
                 _UP_RESTORE_OK=0
             fi
         fi
         rm -f "$NEW_SCRIPT"
         if [ "$_UP_RESTORE_OK" = "1" ]; then
+            rm -f "$_UP_BK" "$_UP_VER_BK"
             echo "已回滚，当前仍为 $OLD_SV。"
         else
-            echo "[!] 回滚不完整，请检查旧脚本备份：$_UP_BK" >&2
+            echo "[!] 回滚不完整，保留旧脚本备份：${_UP_BK:-无}，版本备份：${_UP_VER_BK:-无}" >&2
         fi
         return 1
     fi
 
-    # 组件更新成功后才替换主脚本
+    # 组件更新成功后才替换主脚本；失败时保留备份供后续恢复
     if ! mv -f "$NEW_SCRIPT" /usr/local/bin/sb.sh; then
-        rm -f "$NEW_SCRIPT" "$_UP_BK" "$_UP_VER_BK"
-        echo "脚本替换失败（组件已更新到 $DL_SV，请重试更新脚本完成替换）。"
+        rm -f "$NEW_SCRIPT"
+        echo "[!] 脚本替换失败（组件已更新到 $DL_SV），保留脚本备份：$_UP_BK，版本备份：${_UP_VER_BK:-无}" >&2
         return 1
     fi
     chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
@@ -10765,14 +10806,28 @@ update_script() {
     NEW_SV="$(cat "$BASE/script-version" 2>/dev/null)"
     if [ -z "$NEW_SV" ] || [ "$NEW_SV" != "$DL_SV" ]; then
         echo "版本校验失败：下载 $DL_SV，安装后 ${NEW_SV:-未知}，正在回滚。" >&2
+        _VR_OK=1
         if [ -n "$_UP_BK" ] && [ -f "$_UP_BK" ]; then
-            mv -f "$_UP_BK" /usr/local/bin/sb.sh 2>/dev/null || true
-            chmod 755 /usr/local/bin/sb.sh 2>/dev/null || true
+            if ! cp -p "$_UP_BK" /usr/local/bin/sb.sh 2>/dev/null; then
+                _VR_OK=0
+            else
+                chmod 755 /usr/local/bin/sb.sh 2>/dev/null || _VR_OK=0
+            fi
+        else
+            _VR_OK=0
         fi
         if [ -n "$_UP_VER_BK" ] && [ -f "$_UP_VER_BK" ]; then
-            mv -f "$_UP_VER_BK" "$BASE/script-version" 2>/dev/null || true
+            if ! cp -p "$_UP_VER_BK" "$BASE/script-version" 2>/dev/null; then
+                _VR_OK=0
+            fi
         fi
         rm -f "$NEW_SCRIPT"
+        if [ "$_VR_OK" = "1" ]; then
+            rm -f "$_UP_BK" "$_UP_VER_BK"
+            echo "已回滚到旧版 $OLD_SV。"
+        else
+            echo "[!] 版本校验失败且回滚不完整，保留旧脚本备份：${_UP_BK:-无}，版本备份：${_UP_VER_BK:-无}" >&2
+        fi
         return 1
     fi
     rm -f "$_UP_BK" "$_UP_VER_BK"
@@ -10879,26 +10934,28 @@ subscription_https_probe() {
     esac
     case "$_SHP_PORT" in ''|*[!0-9]*) return 1 ;; esac
     command -v curl >/dev/null 2>&1 || return 1
-    _SHP_IP="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
-    [ -n "$_SHP_IP" ] || _SHP_IP="127.0.0.1"
+    _SHP_VIP="$(sed -n '1p' "$BASE/server-ip" 2>/dev/null | tr -d ' \r\n')"
+    case "$_SHP_VIP" in
+        *:*) _SHP_PROBE_IP="[::1]" ;;
+        *) _SHP_PROBE_IP="127.0.0.1" ;;
+    esac
     _SHP_RESOLVE=""
     case "$_SHP_HOST" in
         *:*) ;;
-        *)
-            case "$_SHP_IP" in
-                *:*) _SHP_RESOLVE="$_SHP_HOST:$_SHP_PORT:[$_SHP_IP]" ;;
-                *) _SHP_RESOLVE="$_SHP_HOST:$_SHP_PORT:$_SHP_IP" ;;
-            esac
-            ;;
+        *) _SHP_RESOLVE="$_SHP_HOST:$_SHP_PORT:$_SHP_PROBE_IP" ;;
     esac
+    _SHP_PROBE_URL="https://$_SHP_AUTH/index.html"
     _SHP_TRY=0
     while [ "$_SHP_TRY" -lt 5 ]; do
         if [ -n "$_SHP_RESOLVE" ]; then
-            _SHP_CODE="$(curl -ksS --max-time 3 --resolve "$_SHP_RESOLVE" -o /dev/null -w '%{http_code}' "$_SHP_URL" 2>/dev/null)"
+            if curl -fsS --max-time 3 --resolve "$_SHP_RESOLVE" -o /dev/null "$_SHP_PROBE_URL" 2>/dev/null; then
+                return 0
+            fi
         else
-            _SHP_CODE="$(curl -ksS --max-time 3 -o /dev/null -w '%{http_code}' "$_SHP_URL" 2>/dev/null)"
+            if curl -fsS --max-time 3 -o /dev/null "$_SHP_PROBE_URL" 2>/dev/null; then
+                return 0
+            fi
         fi
-        case "$_SHP_CODE" in 2??|3??|404) return 0 ;; esac
         _SHP_TRY=$((_SHP_TRY + 1))
         sleep 1
     done
@@ -11005,6 +11062,44 @@ if [ "${1:-}" = "--refresh-script" ]; then
     exit $?
 fi
 
+# 管理面板全局操作锁：阻止两个交互面板同时修改配置。
+GLOBAL_LOCK="$BASE/.global-operation.lock"
+global_lock_acquire() {
+    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    if [ "$_GL_PID" = "$$" ] && [ -n "$_GL_MY_START" ] && [ "$_GL_START" = "$_GL_MY_START" ]; then
+        return 0
+    fi
+    if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
+        _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+        if [ -n "$_GL_CUR" ] && [ "$_GL_CUR" = "$_GL_START" ]; then
+            echo "[!] 另一个管理面板正在运行（PID $_GL_PID），已拒绝本次打开。" >&2
+            return 1
+        fi
+    fi
+    rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+    if ! mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+        echo "[!] 无法创建全局操作锁，已拒绝本次打开。" >&2
+        return 1
+    fi
+    if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+       ! printf '%s\n' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+        rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+        echo "[!] 无法写入全局操作锁，已拒绝本次打开。" >&2
+        return 1
+    fi
+    return 0
+}
+global_lock_release() {
+    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    if [ "$_GL_PID" = "$$" ] && { [ -z "$_GL_START" ] || [ "$_GL_START" = "$_GL_MY_START" ]; }; then
+        rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+    fi
+}
+
 # 首屏先用本地/缓存信息，网络检测放后台，避免进入菜单前等待
 load_panel_netinfo_cache
 if [ ! -s "$BASE/.panel-netinfo" ]; then
@@ -11019,6 +11114,9 @@ OS_LABEL="$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release 2>/dev/null | 
 
 PANEL_VIRT="$(detect_virtualization 2>/dev/null)"
 [ -n "$PANEL_VIRT" ] || PANEL_VIRT="unknown"
+
+global_lock_acquire || exit 1
+trap 'global_lock_release' EXIT INT TERM
 
 while :; do
 

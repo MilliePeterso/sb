@@ -36,7 +36,8 @@ command_exists bash || die "未找到 bash。"
 TMP="$(mktemp -d 2>/dev/null || printf '/tmp/sb-cert.%s' "$$")"
 RAW="$TMP/acme-upstream.sh"
 CLEAN="$TMP/acme-clean.sh"
-trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT INT TERM
+KEEP_TMP=0
+trap 'if [ "${KEEP_TMP:-0}" = "1" ]; then echo "[!] 申请前备份保留在：$TMP" >&2; else rm -rf "$TMP" 2>/dev/null || true; fi' EXIT INT TERM
 
 mkdir -p "$TMP" "$ACME_DIR"
 
@@ -127,20 +128,71 @@ bash -n "$CLEAN" || die "证书脚本语法检查失败，已中止。"
 # 运行前备份现有证书与 ~/.acme.sh，失败原样恢复，避免现有节点
 # 指向已删的 fullchain.pem 导致下次重启全断。
 BACKUP="$TMP/backup"
-mkdir -p "$BACKUP"
-[ -d "$ACME_DIR" ] && cp -a "$ACME_DIR" "$BACKUP/acme-dir" 2>/dev/null || true
-[ -d "$HOME/.acme.sh" ] && cp -a "$HOME/.acme.sh" "$BACKUP/dot-acme" 2>/dev/null || true
+mkdir -p "$BACKUP" || die "无法创建申请前备份目录。"
+
+backup_path() {
+    _BP_SRC="$1"
+    _BP_NAME="$2"
+    if [ -d "$_BP_SRC" ]; then
+        if ! cp -a "$_BP_SRC" "$BACKUP/$_BP_NAME" 2>/dev/null; then
+            die "备份失败：$_BP_SRC（已中止，旧证书未改动）。"
+        fi
+    elif ! : > "$BACKUP/$_BP_NAME.absent"; then
+        die "无法记录备份状态：$_BP_SRC"
+    fi
+}
+
+backup_path "$ACME_DIR" acme-dir
+backup_path "$HOME/.acme.sh" dot-acme
+
+restore_dir() {
+    _RD_DST="$1"
+    _RD_NAME="$2"
+    if [ -d "$BACKUP/$_RD_NAME" ]; then
+        _RD_STAGE="${_RD_DST}.sb-restore.$$"
+        _RD_OLD="${_RD_DST}.sb-old.$$"
+        if ! rm -rf "$_RD_STAGE" "$_RD_OLD" 2>/dev/null; then return 1; fi
+        if ! cp -a "$BACKUP/$_RD_NAME" "$_RD_STAGE" 2>/dev/null; then
+            rm -rf "$_RD_STAGE" 2>/dev/null || true
+            return 1
+        fi
+        if [ -e "$_RD_DST" ] && ! mv "$_RD_DST" "$_RD_OLD" 2>/dev/null; then
+            rm -rf "$_RD_STAGE" 2>/dev/null || true
+            return 1
+        fi
+        if ! mv "$_RD_STAGE" "$_RD_DST" 2>/dev/null; then
+            rm -rf "$_RD_DST" 2>/dev/null || true
+            if [ -e "$_RD_OLD" ]; then mv "$_RD_OLD" "$_RD_DST" 2>/dev/null || true; fi
+            rm -rf "$_RD_STAGE" 2>/dev/null || true
+            return 1
+        fi
+        rm -rf "$_RD_OLD" 2>/dev/null || true
+    elif [ -f "$BACKUP/$_RD_NAME.absent" ]; then
+        if ! rm -rf "$_RD_DST" 2>/dev/null; then return 1; fi
+    fi
+    return 0
+}
 
 restore_backup() {
-    if [ -d "$BACKUP/acme-dir" ]; then
-        rm -rf "$ACME_DIR"
-        cp -a "$BACKUP/acme-dir" "$ACME_DIR" 2>/dev/null || true
-    fi
-    if [ -d "$BACKUP/dot-acme" ]; then
-        rm -rf "$HOME/.acme.sh"
-        cp -a "$BACKUP/dot-acme" "$HOME/.acme.sh" 2>/dev/null || true
+    _RB_FAIL=0
+    restore_dir "$ACME_DIR" acme-dir || _RB_FAIL=1
+    restore_dir "$HOME/.acme.sh" dot-acme || _RB_FAIL=1
+    if [ "$_RB_FAIL" != "0" ]; then
+        KEEP_TMP=1
+        echo "[!] 恢复申请前证书失败，备份保留在：$BACKUP" >&2
+        return 1
     fi
     echo "[!] 已恢复申请前的证书与 acme 状态，现有节点不受影响。" >&2
+    return 0
+}
+
+restore_then_die() {
+    _RTD_MSG="$1"
+    if restore_backup; then
+        die "$_RTD_MSG（已恢复旧证书）"
+    else
+        die "$_RTD_MSG（旧证书恢复失败，备份保留在 $BACKUP）"
+    fi
 }
 
 cert_pair_valid() {
@@ -167,20 +219,17 @@ ACME_RC=0
 [ "$ACME_RC" -eq 0 ] || echo "[!] 证书脚本返回非零（$ACME_RC），检查证书文件。"
 
 if [ ! -s "$ACME_DIR/fullchain.pem" ] || [ ! -s "$ACME_DIR/privkey.pem" ]; then
-    restore_backup
-    die "未生成证书文件：$ACME_DIR/fullchain.pem / privkey.pem（已恢复旧证书）"
+    restore_then_die "未生成证书文件：$ACME_DIR/fullchain.pem / privkey.pem"
 fi
 NEW_CERT_HASH="$(sha256sum "$ACME_DIR/fullchain.pem" 2>/dev/null | awk '{print $1}')"
 if [ "$ACME_RC" -ne 0 ] && [ -n "$OLD_CERT_HASH" ] && [ "$NEW_CERT_HASH" = "$OLD_CERT_HASH" ]; then
-    restore_backup
-    die "证书申请失败且证书未更新（仍是旧证书），已恢复申请前状态，保持旧证书。"
+    restore_then_die "证书申请失败且证书未更新（仍是旧证书）"
 fi
 if [ "$ACME_RC" -ne 0 ]; then
     echo "[!] 警告：证书脚本返回非零但证书文件已变化，后续配对/有效期校验通过才继续。" >&2
 fi
 if ! cert_pair_valid; then
-    restore_backup
-    die "新证书校验失败（证书/私钥不配对或已过期），已恢复旧证书。"
+    restore_then_die "新证书校验失败（证书/私钥不配对或已过期）"
 fi
 
 echo "[+] 证书文件已生成：$ACME_DIR"
@@ -205,6 +254,6 @@ fi
 if [ -z "$APPLIED" ]; then
     echo
     echo "证书已就绪，但未找到可调用的 /usr/local/bin/sb.sh。"
-    echo "可在管理面板执行 8 → 2，证书目录填：$ACME_DIR"
+    echo "可在管理面板执行 7 → 2，证书目录填：$ACME_DIR"
     echo "或运行：sh sb.sh --set-cert-dir $ACME_DIR"
 fi
