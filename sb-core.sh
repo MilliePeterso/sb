@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.82"
+SCRIPT_VERSION="2026.12.27.83"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -5884,6 +5884,8 @@ SDEOF
         # local.d 只有 local 服务被启用才会执行；crontab 依赖 crond 运行——都加入开机
         [ -x /etc/init.d/local ] && rc-update add local default >/dev/null 2>&1
         [ -x /etc/init.d/crond ] && rc-update add crond default >/dev/null 2>&1
+        # 无 crond 的 Alpine 容器不应因最后一条 rc-update 条件失败而判安装失败。
+        return 0
 
     elif systemd_running; then
 
@@ -8343,7 +8345,7 @@ sb_version_lt() {
 }
 
 download_install_script() {
-    _MARKER="$1"
+    _MARKER="${1:-}"
     _DL="/usr/local/bin/sb.sh.new.$$"
 
     if ! curl -fsSL --max-time 30 --max-filesize 2097152 --retry 2 --retry-delay 2 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb-core.sh?ref=main&_=$(date +%s)" -o "$_DL"; then
@@ -9573,6 +9575,53 @@ normalize_uint() {
     _NU="$(printf '%s' "$_NU" | sed 's/^0*//')"
     [ -n "$_NU" ] || _NU=0
     printf '%s' "$_NU"
+}
+is_ipv4_address() {
+    case "$1" in
+        ''|*[!0-9.]*|.*|*.|*..*) return 1 ;;
+    esac
+    _OLD_IFS="$IFS"
+    IFS=.
+    set -- $1
+    IFS="$_OLD_IFS"
+    [ "$#" -eq 4 ] || return 1
+    for _OCT in "$@"; do
+        [ -n "$_OCT" ] || return 1
+        [ "$_OCT" -le 255 ] 2>/dev/null || return 1
+    done
+    return 0
+}
+
+ipv6_valid() {
+    _IP6="${1:-}"
+    case "$_IP6" in ''|*[!0-9A-Fa-f:.]*) return 1 ;; esac
+    _IP6="$(printf '%s' "$_IP6" | tr 'A-F' 'a-f')"
+    printf '%s\n' "$_IP6" | awk -F: '
+    {
+        if (index($0, ":::") > 0) exit 1
+        if (index($0, ".") > 0) exit 1
+        n = split($0, parts, "::")
+        if (n > 2) exit 1
+        total = 0
+        if (n == 2) {
+            if (parts[1] != "") {
+                m = split(parts[1], a, ":")
+                for (i = 1; i <= m; i++) if (length(a[i]) < 1 || length(a[i]) > 4) exit 1
+                total += m
+            }
+            if (parts[2] != "") {
+                m = split(parts[2], b, ":")
+                for (i = 1; i <= m; i++) if (length(b[i]) < 1 || length(b[i]) > 4) exit 1
+                total += m
+            }
+            if (total >= 8) exit 1
+        } else {
+            m = split($0, a, ":")
+            if (m != 8) exit 1
+            for (i = 1; i <= m; i++) if (length(a[i]) < 1 || length(a[i]) > 4) exit 1
+        }
+        exit 0
+    }'
 }
 public_ip_valid() {
     _PIP="${1:-}"
@@ -10931,7 +10980,7 @@ check_updates() {
 }
 
 download_install_script() {
-    _MARKER="$1"
+    _MARKER="${1:-}"
     _DL="/usr/local/bin/sb.sh.new.$$"
 
     if ! curl -fsSL --max-time 30 --max-filesize 2097152 --retry 2 --retry-delay 2 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb-core.sh?ref=main&_=$(date +%s)" -o "$_DL"; then
