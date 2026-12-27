@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.77`（定版）。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.78`（定版）。
 
 ## 安装
 
@@ -74,7 +74,13 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 
 ## 文件
 
-`sb.sh` 入口 · `sb-core.sh` 完整脚本 · `acme.sh` 真证书工具 · `server.json`/`client.json` 手动部署示例（`CHANGE_ME_*` 占位符需全部替换；`client.json` 的 AnyTLS/Hy2 `insecure: true` 对应默认自签证书，换真证书后改 `false` 并填证书真实 SNI）· `UPSTREAM.md` 上游对照
+`sb.sh` 入口 · `sb-core.sh` 完整脚本 · `acme.sh` 真证书工具 · `server.json`/`client.json` 手动部署示例 · `UPSTREAM.md` 上游对照
+
+- 示例中所有 `CHANGE_ME_*` 占位符必须替换。
+- `server.json` 与 `client.json` 的 Snell/AnyTLS/Hysteria2/Salamander PSK 和密码必须填同一个值；Reality、VLESS Encryption 的私钥/公钥必须成对生成并对应。
+- `server.json` 的 AnyTLS/Hysteria2 `server_name` 必须与客户端 `server_name` 一致，并填写服务端实际证书路径；默认自签证书路径示例为 `/etc/sing-box/cert/www.analog.com.crt` 和 `/etc/sing-box/cert/www.analog.com.key`。
+- `server.json` 中 VLESS Reality 的 `tls.reality.handshake.server` 必须与客户端 Reality `server_name` 一致。
+- `client.json` 的 AnyTLS/Hy2 `insecure: true` 对应默认自签证书；使用真证书时改为 `false`，并填证书真实 SNI。
 
 ## 订阅拉不到时
 

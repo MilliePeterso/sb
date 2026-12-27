@@ -136,7 +136,7 @@
       "listen": "::",
       "listen_port": 40445,
       "version": 6,
-      "psk": "CHANGE_ME_SNELL_V6_PSK_0123456789",
+      "psk": "CHANGE_ME_SNELL_V6_PSK",
       "mode": "default"
     },
     {
@@ -147,7 +147,7 @@
       "users": [
         {
           "name": "user1",
-          "password": "CHANGE_ME_ANYTLS_PASSWORD_0123456789"
+          "password": "CHANGE_ME_ANYTLS_PASSWORD"
         }
       ],
       "padding_scheme": [
@@ -157,14 +157,14 @@
       ],
       "tls": {
         "enabled": true,
-        "server_name": "example.com",
+        "server_name": "CHANGE_ME_CERT_SNI",
         "alpn": [
           "h2",
           "http/1.1"
         ],
         "min_version": "1.2",
-        "certificate_path": "/etc/sing-box/acme/fullchain.pem",
-        "key_path": "/etc/sing-box/acme/privkey.pem"
+        "certificate_path": "CHANGE_ME_CERT_CRT_PATH",
+        "key_path": "CHANGE_ME_CERT_KEY_PATH"
       }
     },
     {
@@ -177,22 +177,22 @@
       "users": [
         {
           "name": "user1",
-          "password": "CHANGE_ME_HYSTERIA2_PASSWORD_0123456789"
+          "password": "CHANGE_ME_HYSTERIA2_PASSWORD"
         }
       ],
       "obfs": {
         "type": "salamander",
-        "password": "CHANGE_ME_SALAMANDER_PASSWORD_0123456789"
+        "password": "CHANGE_ME_SALAMANDER_PASSWORD"
       },
       "tls": {
         "enabled": true,
-        "server_name": "example.com",
+        "server_name": "CHANGE_ME_CERT_SNI",
         "alpn": [
           "h3"
         ],
         "min_version": "1.2",
-        "certificate_path": "/etc/sing-box/acme/fullchain.pem",
-        "key_path": "/etc/sing-box/acme/privkey.pem"
+        "certificate_path": "CHANGE_ME_CERT_CRT_PATH",
+        "key_path": "CHANGE_ME_CERT_KEY_PATH"
       }
     }
   ],
