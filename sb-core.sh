@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.68"
+SCRIPT_VERSION="2026.12.27.71"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -1854,6 +1854,26 @@ cert_state_backup() {
         rm -rf "$_CSB"
         return 1
     fi
+    if [ -d "$LINK_DIR" ]; then
+        if ! cp -a "$LINK_DIR" "$_CSB/links" 2>/dev/null; then
+            echo "[!] 无法备份证书切换前的 links。" >&2
+            rm -rf "$_CSB"
+            return 1
+        fi
+    elif ! : > "$_CSB/links.absent"; then
+        rm -rf "$_CSB"
+        return 1
+    fi
+    if [ -d "$SUB_DIR" ]; then
+        if ! cp -a "$SUB_DIR" "$_CSB/subscription" 2>/dev/null; then
+            echo "[!] 无法备份证书切换前的 subscription。" >&2
+            rm -rf "$_CSB"
+            return 1
+        fi
+    elif ! : > "$_CSB/subscription.absent"; then
+        rm -rf "$_CSB"
+        return 1
+    fi
     for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE"; do
         if [ -f "$_CSF" ]; then
             if ! cp -p "$_CSF" "$_CSB/$(basename "$_CSF")" 2>/dev/null; then
@@ -1882,6 +1902,18 @@ cert_state_restore() {
     if [ -f "$CERT_STATE_BK/config.json" ]; then
         cp -p "$CERT_STATE_BK/config.json" "$CONFIG" 2>/dev/null || _CSR_FAIL=1
         chmod 600 "$CONFIG" 2>/dev/null || true
+    fi
+    if [ -d "$CERT_STATE_BK/links" ]; then
+        rm -rf "$LINK_DIR" || _CSR_FAIL=1
+        cp -a "$CERT_STATE_BK/links" "$LINK_DIR" 2>/dev/null || _CSR_FAIL=1
+    elif [ -f "$CERT_STATE_BK/links.absent" ]; then
+        rm -rf "$LINK_DIR" || _CSR_FAIL=1
+    fi
+    if [ -d "$CERT_STATE_BK/subscription" ]; then
+        rm -rf "$SUB_DIR" || _CSR_FAIL=1
+        cp -a "$CERT_STATE_BK/subscription" "$SUB_DIR" 2>/dev/null || _CSR_FAIL=1
+    elif [ -f "$CERT_STATE_BK/subscription.absent" ]; then
+        rm -rf "$SUB_DIR" || _CSR_FAIL=1
     fi
     for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE"; do
         if [ -f "$CERT_STATE_BK/$(basename "$_CSF")" ]; then
@@ -3452,7 +3484,7 @@ fix_credential_perms() {
 
 warp_merge_enabled() {
     [ -s "$WARP_ENDPOINTS_FILE" ] && [ -s "$WARP_ROUTE_FILE" ] || return 1
-    [ "$(cat "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n')" != "extended-lite" ]
+    ! kernel_lite_mode
 }
 
 validate_rebuild_fragments() {
@@ -3785,9 +3817,17 @@ _rebuild_config_locked() {
         return 1
     fi
 
-    mv "$TMP" "$CONFIG"
-
-    chmod 600 "$CONFIG"
+    if ! mv "$TMP" "$CONFIG"; then
+        rm -f "$TMP"
+        if [ "${_SV_STOPPED:-0}" = "1" ]; then start_service >/dev/null 2>&1 || true; else rm -f "$BASE/.maintenance"; fi
+        echo "配置写入失败，已保留原配置。" >&2
+        return 1
+    fi
+    if ! chmod 600 "$CONFIG"; then
+        echo "配置权限设置失败。" >&2
+        if [ "${_SV_STOPPED:-0}" = "1" ]; then start_service >/dev/null 2>&1 || true; fi
+        return 1
+    fi
     # 校验通过、配置落地后才重置 route-final（.50：失败不改状态）
     reset_route_final_if_stale "$_FINAL"
 
@@ -3931,6 +3971,9 @@ https_cert_ok() {
     [ -n "$_HCO_CA" ] || return 1
     _HCO_BLOCKS="$(grep -c 'BEGIN CERTIFICATE' "$CERT_CRT" 2>/dev/null)"
     case "$_HCO_BLOCKS" in ''|*[!0-9]*) _HCO_BLOCKS=1 ;; esac
+    if [ "$_HCO_BLOCKS" -ge 2 ] && ! openssl s_server -help 2>&1 | grep -q -- '-cert_chain'; then
+        return 1
+    fi
     case "$CERT_SNI" in
         *:*) _HCO_KIND="ip" ;;
         *[!0-9.]*) _HCO_KIND="host" ;;
@@ -4052,6 +4095,38 @@ if [ -f "$BASE/server-info" ]; then
 fi
 [ -n "$COUNTRY" ] || COUNTRY="US"
 
+ipv6_valid() {
+    _IP6="${1:-}"
+    case "$_IP6" in ''|*[!0-9A-Fa-f:.]*) return 1 ;; esac
+    _IP6="$(printf '%s' "$_IP6" | tr 'A-F' 'a-f')"
+    printf '%s
+' "$_IP6" | awk -F: '
+    {
+        if (index($0, ":::") > 0) exit 1
+        if (index($0, ".") > 0) exit 1
+        n = split($0, parts, "::")
+        if (n > 2) exit 1
+        total = 0
+        if (n == 2) {
+            if (parts[1] != "") {
+                m = split(parts[1], a, ":")
+                for (i = 1; i <= m; i++) if (length(a[i]) < 1 || length(a[i]) > 4) exit 1
+                total += m
+            }
+            if (parts[2] != "") {
+                m = split(parts[2], b, ":")
+                for (i = 1; i <= m; i++) if (length(b[i]) < 1 || length(b[i]) > 4) exit 1
+                total += m
+            }
+            if (total >= 8) exit 1
+        } else {
+            m = split($0, a, ":")
+            if (m != 8) exit 1
+            for (i = 1; i <= m; i++) if (length(a[i]) < 1 || length(a[i]) > 4) exit 1
+        }
+        exit 0
+    }'
+}
 ip_valid() {
     _IP_ORIG="${1:-}"
     case "$_IP_ORIG" in
@@ -4062,7 +4137,7 @@ ip_valid() {
         _IP_L="$(printf '%s' "$1" | tr 'A-F' 'a-f')"
         case "$_IP_L" in
             ::|::1|fc*|fd*|fe8*|fe9*|fea*|feb*|ff*|2001:db8:*) return 1 ;;
-            *:*) return 0 ;;
+            *:*) ipv6_valid "$_IP_L"; return $? ;;
             *) return 1 ;;
         esac
     fi
@@ -4308,7 +4383,6 @@ for F in $INBOUND_FILES; do
             continue
             ;;
     esac
-    SEEN_NAMES="$SEEN_NAMES$REMARK "
 
     # Argo 入站已升级为 VLESS-WS，但与 Reality 入站结构完全不同，
     # 单独分发；尚未迁移的旧 VMess 入站不生成节点，避免发布错协议节点。
@@ -4407,6 +4481,7 @@ EOF
             fi
             GENERATED_TAGS="$GENERATED_TAGS$TAG "
             printf '      - "%s"\n' "$(ye "$REMARK")" >> "$GROUP_TMP"
+            SEEN_NAMES="$SEEN_NAMES$REMARK "
             ;;
 
         snell)
@@ -4436,6 +4511,7 @@ EOF
 EOF
             GENERATED_TAGS="$GENERATED_TAGS$TAG "
             printf '      - "%s"\n' "$(ye "$REMARK")" >> "$GROUP_TMP"
+            SEEN_NAMES="$SEEN_NAMES$REMARK "
             ;;
 
         anytls)
@@ -4470,6 +4546,7 @@ EOF
             fi
             GENERATED_TAGS="$GENERATED_TAGS$TAG "
             printf '      - "%s"\n' "$(ye "$REMARK")" >> "$GROUP_TMP"
+            SEEN_NAMES="$SEEN_NAMES$REMARK "
             ;;
 
         hysteria2)
@@ -4534,6 +4611,7 @@ EOF
             fi
             GENERATED_TAGS="$GENERATED_TAGS$TAG "
             printf '      - "%s"\n' "$(ye "$REMARK")" >> "$GROUP_TMP"
+            SEEN_NAMES="$SEEN_NAMES$REMARK "
             ;;
 
         vless-argo)
@@ -4585,6 +4663,7 @@ EOF
 EOF
             GENERATED_TAGS="$GENERATED_TAGS$TAG "
             printf '      - "%s"\n' "$(ye "$REMARK")" >> "$GROUP_TMP"
+            SEEN_NAMES="$SEEN_NAMES$REMARK "
             ;;
         *)
             gen_skip "未知/不支持的入站类型 $TYPE"
@@ -4696,7 +4775,13 @@ rules:
   # 其他流量走故障切换
   - "MATCH,🛡️故障切换"
 YAMLEOF
-    if [ ! -s "$YAML_TMP" ] || ! tail -n 1 "$YAML_TMP" 2>/dev/null | grep -q 'MATCH,🛡️故障切换'; then
+    _GEN_COUNT="$(printf '%s' "$GENERATED_TAGS" | wc -w | tr -d ' ')"
+    _GROUP_COUNT="$(wc -l < "$GROUP_TMP" 2>/dev/null | tr -d ' ')"
+    if [ ! -s "$YAML_TMP" ] ||
+       ! grep -q '^proxies:' "$YAML_TMP" 2>/dev/null ||
+       ! grep -q '^proxy-groups:' "$YAML_TMP" 2>/dev/null ||
+       ! tail -n 1 "$YAML_TMP" 2>/dev/null | grep -q 'MATCH,🛡️故障切换' ||
+       [ "$_GEN_COUNT" != "$_GROUP_COUNT" ]; then
         echo "[!] clash.yaml 生成不完整，保留旧订阅。" >&2
         exit 1
     fi
@@ -4883,6 +4968,9 @@ https_cert_ok() {
     [ -n "$_HCO_CA" ] || return 1
     _HCO_BLOCKS="$(grep -c 'BEGIN CERTIFICATE' "$CERT_CRT" 2>/dev/null)"
     case "$_HCO_BLOCKS" in ''|*[!0-9]*) _HCO_BLOCKS=1 ;; esac
+    if [ "$_HCO_BLOCKS" -ge 2 ] && ! openssl s_server -help 2>&1 | grep -q -- '-cert_chain'; then
+        return 1
+    fi
     case "$CERT_SNI" in
         *:*) _HCO_KIND="ip" ;;
         *[!0-9.]*) _HCO_KIND="host" ;;
@@ -5031,7 +5119,17 @@ while :; do
         _SS_CERTS="$(grep -c 'BEGIN CERTIFICATE' "$CERT_CRT" 2>/dev/null)"
         case "$_SS_CERTS" in ''|*[!0-9]*) _SS_CERTS=1 ;; esac
         if [ "$_SS_CERTS" -ge 2 ] && openssl s_server -help 2>&1 | grep -q -- '-cert_chain'; then
-            ( cd "$SUB_DIR" && exec openssl s_server -quiet -accept "$BIND" -cert "$CERT_CRT" -key "$CERT_KEY" -cert_chain "$CERT_CRT" -WWW ) &
+            _SS_CHAIN="$BASE/.subscription-chain.pem"
+            awk '/-----BEGIN CERTIFICATE-----/{n++} n>=2{print}' "$CERT_CRT" > "$_SS_CHAIN" 2>/dev/null || true
+            if [ -s "$_SS_CHAIN" ]; then
+                chmod 600 "$_SS_CHAIN" 2>/dev/null || true
+                ( cd "$SUB_DIR" && exec openssl s_server -quiet -accept "$BIND" -cert "$CERT_CRT" -key "$CERT_KEY" -cert_chain "$_SS_CHAIN" -WWW ) &
+            else
+                rm -f "$_SS_CHAIN"
+                echo "[!] 无法提取中间证书链，HTTPS 启动失败。" >&2
+                note_failure "证书链提取失败"
+                continue
+            fi
         else
             ( cd "$SUB_DIR" && exec openssl s_server -quiet -accept "$BIND" -cert "$CERT_CRT" -key "$CERT_KEY" -WWW ) &
         fi
@@ -5167,9 +5265,30 @@ install_service() {
     cat > "$_START_TMP" <<'SBSTART'
 #!/bin/sh
 BASE=/etc/sing-box
-GOMEMLIMIT="$(cat "$BASE/gomemlimit" 2>/dev/null || echo 24MiB)"
+# 开机按当前可用内存和内核类型重新分档，避免升降配后沿用旧值。
+_MT_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
+case "$_MT_KB" in ''|*[!0-9]*) _MT_KB="" ;; esac
+for _MT_F in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+    [ -r "$_MT_F" ] || continue
+    _MT_V="$(tr -d ' \r\n' < "$_MT_F" 2>/dev/null)"
+    case "$_MT_V" in ''|max|*[!0-9]*) continue ;; esac
+    [ "${#_MT_V}" -gt 12 ] && continue
+    _MT_CG=$((_MT_V / 1024))
+    if [ -z "$_MT_KB" ] || [ "$_MT_CG" -lt "$_MT_KB" ]; then _MT_KB="$_MT_CG"; fi
+done
+if [ -z "$_MT_KB" ] || [ "$_MT_KB" -lt $((112 * 1024)) ]; then
+    GOMEMLIMIT="24MiB"; _OOM="800"
+elif [ "$_MT_KB" -lt $((224 * 1024)) ]; then
+    GOMEMLIMIT="48MiB"; _OOM="-200"
+else
+    GOMEMLIMIT="96MiB"; _OOM="-200"
+fi
+case "$(sed -n '1p' "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n'):$(sed -n '1p' "$BASE/kernel-gvisor" 2>/dev/null | tr -d ' \r\n')" in
+    extended-lite:*|lite:*|extended:0) GOMEMLIMIT="24MiB" ;;
+esac
 export GOMEMLIMIT
-_OOM="$(cat "$BASE/oom-score" 2>/dev/null || echo 800)"
+printf '%s\n' "$GOMEMLIMIT" > "$BASE/gomemlimit" 2>/dev/null || true
+printf '%s\n' "$_OOM" > "$BASE/oom-score" 2>/dev/null || true
 echo "$_OOM" > /proc/self/oom_score_adj 2>/dev/null || true
 exec /usr/local/bin/sing-box run -c "$BASE/config.json"
 SBSTART
@@ -5537,10 +5656,43 @@ is_ipv4_address() {
     return 0
 }
 
+ipv6_valid() {
+    _IP6="${1:-}"
+    case "$_IP6" in ''|*[!0-9A-Fa-f:.]*) return 1 ;; esac
+    _IP6="$(printf '%s' "$_IP6" | tr 'A-F' 'a-f')"
+    printf '%s\n' "$_IP6" | awk -F: '
+    {
+        if (index($0, ":::") > 0) exit 1
+        if (index($0, ".") > 0) exit 1
+        n = split($0, parts, "::")
+        if (n > 2) exit 1
+        total = 0
+        if (n == 2) {
+            if (parts[1] != "") {
+                m = split(parts[1], a, ":")
+                for (i = 1; i <= m; i++) if (length(a[i]) < 1 || length(a[i]) > 4) exit 1
+                total += m
+            }
+            if (parts[2] != "") {
+                m = split(parts[2], b, ":")
+                for (i = 1; i <= m; i++) if (length(b[i]) < 1 || length(b[i]) > 4) exit 1
+                total += m
+            }
+            if (total >= 8) exit 1
+        } else {
+            m = split($0, a, ":")
+            if (m != 8) exit 1
+            for (i = 1; i <= m; i++) if (length(a[i]) < 1 || length(a[i]) > 4) exit 1
+        }
+        exit 0
+    }'
+}
+
+
 is_ipv6_address() {
     case "$1" in
         ''|*[!0-9A-Fa-f:.]*) return 1 ;;
-        *:*) return 0 ;;
+        *:*) ipv6_valid "$1" ;;
         *) return 1 ;;
     esac
 }
@@ -5721,6 +5873,7 @@ BIN="${BLOCK_CN_BIN:-/usr/local/bin/sing-box}"
 LOCK_DIR="$BASE/.block-cn.lock"
 LOCK_HELD=0
 SRS_MAX_BYTES=5242880
+BLOCK_CN_UNCHANGED=0
 umask 077
 
 # 并发锁（mkdir 原子性）：锁目录含 pid，pid 已退出视为 stale 清理；
@@ -5841,6 +5994,7 @@ block_cn_validate() {
 
 block_cn_download() {
 
+    BLOCK_CN_UNCHANGED=0
     mkdir -p "$RULE_DIR" 2>/dev/null || return 1
 
     TMPD="$RULE_DIR/.geoip-cn.srs.tmp"
@@ -5868,6 +6022,15 @@ block_cn_download() {
             echo "[!] 新规则集校验失败（$U），保留现有规则集，尝试下一个源。"
             rm -f "$TMPD"
             continue
+        fi
+
+        # 内容未变时保留原文件与旧备份，不触发替换或重启。
+        _BC_NEW_HASH="$(sha256sum "$TMPD" 2>/dev/null | awk '{print $1}')"
+        _BC_OLD_HASH="$(sha256sum "$SRS" 2>/dev/null | awk '{print $1}')"
+        if [ -n "$_BC_NEW_HASH" ] && [ "$_BC_NEW_HASH" = "$_BC_OLD_HASH" ]; then
+            rm -f "$TMPD"
+            BLOCK_CN_UNCHANGED=1
+            return 0
         fi
 
         # 校验通过才替换；现行文件留一份备份，重启失败时可回滚。
@@ -6042,10 +6205,8 @@ block_cn_cron_update() {
                 ;;
         esac
     fi
-    _CU_BEFORE="$(sha256sum "$SRS" 2>/dev/null | awk '{print $1}')"
     block_cn_download || return 1
-    _CU_AFTER="$(sha256sum "$SRS" 2>/dev/null | awk '{print $1}')"
-    if [ -n "$_CU_BEFORE" ] && [ "$_CU_AFTER" = "$_CU_BEFORE" ]; then
+    if [ "$BLOCK_CN_UNCHANGED" = "1" ]; then
         echo "国内 IP 规则集未变化，跳过服务重启。"
         return 0
     fi
@@ -7595,6 +7756,20 @@ cleanup_legacy_panel() {
     fi
 }
 
+# 版本比较（点分数字）：$1 < $2 时返回 0
+sb_version_lt() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        na = split(a, A, "."); nb = split(b, B, ".")
+        n = (na > nb ? na : nb)
+        for (i = 1; i <= n; i++) {
+            x = (i <= na ? A[i] + 0 : 0); y = (i <= nb ? B[i] + 0 : 0)
+            if (x < y) exit 0
+            if (x > y) exit 1
+        }
+        exit 1
+    }'
+}
+
 install_manager() {
 
     cleanup_legacy_panel
@@ -7628,6 +7803,8 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
 ARGO_CTL="$BASE/argo-ctl.sh"
 SUB_SCRIPT="$BASE/serve-subscription.sh"
+LINK_DIR="$BASE/links"
+SUB_DIR="$BASE/subscription"
 umask 077
 WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
 WARP_ROUTE_FILE="$BASE/warp-route.json"
@@ -8306,7 +8483,7 @@ fix_credential_perms() {
 
 warp_merge_enabled() {
     [ -s "$WARP_ENDPOINTS_FILE" ] && [ -s "$WARP_ROUTE_FILE" ] || return 1
-    [ "$(cat "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n')" != "extended-lite" ]
+    [ "$(kernel_flavor)" != "extended-lite" ]
 }
 
 validate_rebuild_fragments() {
@@ -8646,8 +8823,17 @@ _rebuild_locked() {
         return 1
     fi
 
-    mv "$BASE/config.tmp.json" "$BASE/config.json"
-    chmod 600 "$BASE/config.json" 2>/dev/null || true
+    if ! mv "$BASE/config.tmp.json" "$BASE/config.json"; then
+        rm -f "$BASE/config.tmp.json"
+        if [ "${_MGR_STOPPED:-0}" = "1" ]; then service_restart >/dev/null 2>&1 || true; else rm -f "$BASE/.maintenance"; fi
+        echo "配置写入失败，已保留原配置。" >&2
+        return 1
+    fi
+    if ! chmod 600 "$BASE/config.json"; then
+        echo "配置权限设置失败。" >&2
+        if [ "${_MGR_STOPPED:-0}" = "1" ]; then service_restart >/dev/null 2>&1 || true; fi
+        return 1
+    fi
     reset_route_final_if_stale "$_FINAL"
 
     if [ -x "$BASE/generate-links.sh" ]; then
@@ -9449,13 +9635,33 @@ state_backup() {
             fi
         fi
     done
-    # 状态回滚必须连同已重建的 config.json 一起恢复，否则面板状态与运行配置分离。
+    # 状态回滚必须连同已重建的 config.json、links 与 subscription 一起恢复。
     if [ -f "$BASE/config.json" ]; then
         if ! cp -p "$BASE/config.json" "$_SBK_DIR/config.json" 2>/dev/null; then
             echo "[!] 状态备份失败：无法复制 config.json。" >&2
             rm -rf "$_SBK_DIR"
             return 1
         fi
+    fi
+    if [ -d "$LINK_DIR" ]; then
+        if ! cp -a "$LINK_DIR" "$_SBK_DIR/links" 2>/dev/null; then
+            echo "[!] 状态备份失败：无法复制 links。" >&2
+            rm -rf "$_SBK_DIR"
+            return 1
+        fi
+    elif ! : > "$_SBK_DIR/links.absent"; then
+        rm -rf "$_SBK_DIR"
+        return 1
+    fi
+    if [ -d "$SUB_DIR" ]; then
+        if ! cp -a "$SUB_DIR" "$_SBK_DIR/subscription" 2>/dev/null; then
+            echo "[!] 状态备份失败：无法复制 subscription。" >&2
+            rm -rf "$_SBK_DIR"
+            return 1
+        fi
+    elif ! : > "$_SBK_DIR/subscription.absent"; then
+        rm -rf "$_SBK_DIR"
+        return 1
     fi
     printf '%s' "$_SBK_DIR"
 }
@@ -9473,6 +9679,18 @@ state_restore() {
         cp -p "$_SR_DIR/config.json" "$BASE/config.json" 2>/dev/null || _SR_FAIL=1
         chmod 600 "$BASE/config.json" 2>/dev/null || true
         service_restart >/dev/null 2>&1 || true
+    fi
+    if [ -d "$_SR_DIR/links" ]; then
+        rm -rf "$LINK_DIR" || _SR_FAIL=1
+        cp -a "$_SR_DIR/links" "$LINK_DIR" 2>/dev/null || _SR_FAIL=1
+    elif [ -f "$_SR_DIR/links.absent" ]; then
+        rm -rf "$LINK_DIR" || _SR_FAIL=1
+    fi
+    if [ -d "$_SR_DIR/subscription" ]; then
+        rm -rf "$SUB_DIR" || _SR_FAIL=1
+        cp -a "$_SR_DIR/subscription" "$SUB_DIR" 2>/dev/null || _SR_FAIL=1
+    elif [ -f "$_SR_DIR/subscription.absent" ]; then
+        rm -rf "$SUB_DIR" || _SR_FAIL=1
     fi
     if [ "$_SR_FAIL" != "0" ]; then
         echo "[!] 状态恢复不完整，备份保留在 $_SR_DIR，请手动检查。" >&2
@@ -10022,19 +10240,6 @@ download_install_script() {
     return 0
 }
 
-# 版本比较（点分数字）：$1 < $2 时返回 0
-sb_version_lt() {
-    awk -v a="$1" -v b="$2" 'BEGIN {
-        na = split(a, A, "."); nb = split(b, B, ".")
-        n = (na > nb ? na : nb)
-        for (i = 1; i <= n; i++) {
-            x = (i <= na ? A[i] + 0 : 0); y = (i <= nb ? B[i] + 0 : 0)
-            if (x < y) exit 0
-            if (x > y) exit 1
-        }
-        exit 1
-    }'
-}
 
 update_kernel() {
 
@@ -11085,6 +11290,38 @@ gen_lock_acquire() {
 }
 gen_lock_acquire || exit 1
 
+ipv6_valid() {
+    _IP6="${1:-}"
+    case "$_IP6" in ''|*[!0-9A-Fa-f:.]*) return 1 ;; esac
+    _IP6="$(printf '%s' "$_IP6" | tr 'A-F' 'a-f')"
+    printf '%s
+' "$_IP6" | awk -F: '
+    {
+        if (index($0, ":::") > 0) exit 1
+        if (index($0, ".") > 0) exit 1
+        n = split($0, parts, "::")
+        if (n > 2) exit 1
+        total = 0
+        if (n == 2) {
+            if (parts[1] != "") {
+                m = split(parts[1], a, ":")
+                for (i = 1; i <= m; i++) if (length(a[i]) < 1 || length(a[i]) > 4) exit 1
+                total += m
+            }
+            if (parts[2] != "") {
+                m = split(parts[2], b, ":")
+                for (i = 1; i <= m; i++) if (length(b[i]) < 1 || length(b[i]) > 4) exit 1
+                total += m
+            }
+            if (total >= 8) exit 1
+        } else {
+            m = split($0, a, ":")
+            if (m != 8) exit 1
+            for (i = 1; i <= m; i++) if (length(a[i]) < 1 || length(a[i]) > 4) exit 1
+        }
+        exit 0
+    }'
+}
 ip_valid() {
     _IP_ORIG="${1:-}"
     case "$_IP_ORIG" in
@@ -11095,7 +11332,7 @@ ip_valid() {
         _IP_L="$(printf '%s' "$1" | tr 'A-F' 'a-f')"
         case "$_IP_L" in
             ::|::1|fc*|fd*|fe8*|fe9*|fea*|feb*|ff*|2001:db8:*) return 1 ;;
-            *:*) return 0 ;;
+            *:*) ipv6_valid "$_IP_L"; return $? ;;
             *) return 1 ;;
         esac
     fi
@@ -11368,8 +11605,10 @@ SNELLEOF
             gen_skip "AnyTLS 密码/SNI"
         else
             PASSWORD_ENC="$(url_encode "$PASSWORD")"
+            PIN_QUERY=""
+            [ -n "$CERT_PIN" ] && PIN_QUERY="&pinSHA256=$CERT_PIN"
             printf '%s\n' \
-                "anytls://${PASSWORD_ENC}@${HOST}:${PORT}?${TLS_INSECURE}security=tls&sni=${SNI}&fp=chrome&type=tcp&headerType=none#${REMARK}" \
+                "anytls://${PASSWORD_ENC}@${HOST}:${PORT}?${TLS_INSECURE}security=tls&sni=${SNI}&fp=chrome&type=tcp&headerType=none${PIN_QUERY}#${REMARK}" \
                 > "$LINK_DIR/$TAG.txt"
         fi
         ;;
