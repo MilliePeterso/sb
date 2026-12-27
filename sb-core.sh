@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.62"
+SCRIPT_VERSION="2026.12.27.63"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -510,6 +510,16 @@ random_password() {
     fi
 }
 
+normalize_uint() {
+    _NU="${1:-}"
+    case "$_NU" in
+        ''|*[!0-9]*) printf '%s' "$_NU"; return 0 ;;
+    esac
+    _NU="$(printf '%s' "$_NU" | sed 's/^0*//')"
+    [ -n "$_NU" ] || _NU=0
+    printf '%s' "$_NU"
+}
+
 valid_port() {
     case "${1:-}" in
         ''|*[!0-9]*) return 1 ;;
@@ -533,6 +543,17 @@ sb_kill_pidfile() {
         kill "${3:--9}" "$_KP_PID" 2>/dev/null || true
     fi
     rm -f "$1"
+}
+
+# 订阅子进程可能是 httpd 或 HTTPS 的 openssl s_server。
+sb_kill_subscription_child() {
+    _KSC_PID="$(cat "$BASE/.subscription-httpd.pid" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_KSC_PID" ]; then
+        if sb_pid_is "$_KSC_PID" "httpd" || sb_pid_is "$_KSC_PID" "openssl"; then
+            kill -9 "$_KSC_PID" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$BASE/.subscription-httpd.pid"
 }
 
 # 端口实际占用检测（.50）：读 /proc/net/{tcp,tcp6,udp,udp6} 本地端口，
@@ -3138,6 +3159,7 @@ add_hysteria2() {
             printf "上行 Mbps（留空=不限制）："
             IFS= read -r UP || UP=""
             UP="$(printf '%s' "$UP" | tr -d '[:space:]')"
+            UP="$(normalize_uint "$UP")"
             case "$UP" in
                 ''|*[!0-9]*) ;;
                 *) break ;;
@@ -3150,6 +3172,7 @@ add_hysteria2() {
             printf "下行 Mbps（留空=不限制）："
             IFS= read -r DOWN || DOWN=""
             DOWN="$(printf '%s' "$DOWN" | tr -d '[:space:]')"
+            DOWN="$(normalize_uint "$DOWN")"
             case "$DOWN" in
                 ''|*[!0-9]*) ;;
                 *) break ;;
@@ -3567,7 +3590,7 @@ _rebuild_config_locked() {
                           elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
                               .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
                           else . end)))) |
-                .rules = ((.rules // []) + ($w[0].route.rules // [])))
+                .rules = (($w[0].route.rules // []) + (.rules // [])))
         ' "$TMP" > "$TMP.warp-route" 2>/dev/null; then
             mv -f "$TMP.warp-route" "$TMP"
         else
@@ -3702,8 +3725,10 @@ _rebuild_config_locked() {
 rebuild_lock_acquire() {
     _RBL_DIR="$BASE/.rebuild.lock"
     _RBL_TRIES=0
+    _RBL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
     while ! mkdir "$_RBL_DIR" 2>/dev/null; do
         _RBL_PID="$(cat "$_RBL_DIR/pid" 2>/dev/null | tr -d ' \r\n')"
+        _RBL_SAVED="$(sed -n '1p' "$_RBL_DIR/start" 2>/dev/null | tr -d ' \r\n')"
         case "$_RBL_PID" in
             ''|*[!0-9]*)
                 _RBL_TRIES=$((_RBL_TRIES + 1))
@@ -3713,7 +3738,13 @@ rebuild_lock_acquire() {
                 fi
                 ;;
             *)
-                if ! kill -0 "$_RBL_PID" 2>/dev/null; then
+                if [ -n "$_RBL_SAVED" ]; then
+                    _RBL_NOW="$(awk '{print $22}' "/proc/$_RBL_PID/stat" 2>/dev/null || true)"
+                    if [ -z "$_RBL_NOW" ] || [ "$_RBL_NOW" != "$_RBL_SAVED" ]; then
+                        rm -rf "$_RBL_DIR"
+                        continue
+                    fi
+                elif ! kill -0 "$_RBL_PID" 2>/dev/null; then
                     rm -rf "$_RBL_DIR"
                     continue
                 fi
@@ -3727,6 +3758,7 @@ rebuild_lock_acquire() {
         sleep 1
     done
     printf '%s\n' "$$" > "$_RBL_DIR/pid" 2>/dev/null || true
+    [ -n "$_RBL_MY_START" ] && printf '%s\n' "$_RBL_MY_START" > "$_RBL_DIR/start" 2>/dev/null || true
     return 0
 }
 rebuild_lock_release() {
@@ -3762,18 +3794,50 @@ ARGO_DOMAIN_FILE="$BASE/argo-domain"
 CFIP_FILE="$BASE/argo-cfip"
 CFPORT_FILE="$BASE/argo-cfport"
 
+# 证书来源（与主脚本/链接生成器共用 cert-source.conf / cert-name）
+CERT_DIR="$BASE/cert"
+CERT_DEFAULT_SNI="www.analog.com"
+CERT_SNI="$CERT_DEFAULT_SNI"
+CERT_CRT=""
+CERT_KEY=""
 CERT_INSECURE="1"
-CERT_SNI="www.analog.com"
-[ -f "$BASE/cert-source.conf" ] && . "$BASE/cert-source.conf"
+CERT_SRC_CONF="$BASE/cert-source.conf"
+CERT_NAME_FILE="$BASE/cert-name"
+
+cert_file_base() {
+    printf '%s' "$1" | tr ':' '_'
+}
+
+cert_apply_name() {
+    _BASE_NAME="$(cert_file_base "$CERT_SNI")"
+    CERT_CRT="$CERT_DIR/$_BASE_NAME.crt"
+    CERT_KEY="$CERT_DIR/$_BASE_NAME.key"
+}
+
+if [ -s "$CERT_NAME_FILE" ]; then
+    _N="$(sed -n '1p' "$CERT_NAME_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$_N" ] && CERT_SNI="$_N"
+fi
+cert_apply_name
+[ -f "$CERT_SRC_CONF" ] && . "$CERT_SRC_CONF"
+if [ ! -s "$CERT_CRT" ] || [ ! -s "$CERT_KEY" ]; then
+    CERT_SNI="$CERT_DEFAULT_SNI"
+    CERT_INSECURE="1"
+    cert_apply_name
+fi
 if [ "$CERT_INSECURE" = "0" ]; then INS=false; else INS=true; fi
 # Clash/Mihomo 自签节点同时写证书 pin；真证书续期后指纹会变，不写。
 CERT_PIN=""
-if [ "$CERT_INSECURE" = "1" ] && command -v openssl >/dev/null 2>&1; then
-    _CERT_CRT="${CERT_CRT:-$BASE/cert/$(printf '%s' "$CERT_SNI" | tr ':' '_').crt}"
-    if [ -s "$_CERT_CRT" ]; then
-        CERT_PIN="$(openssl x509 -in "$_CERT_CRT" -noout -fingerprint -sha256 2>/dev/null |
-            awk -F= 'NR==1 { gsub(":", "", $2); print tolower($2) }')"
-    fi
+if [ "$CERT_INSECURE" = "1" ] && command -v openssl >/dev/null 2>&1 && [ -s "$CERT_CRT" ]; then
+    CERT_PIN="$(openssl x509 -in "$CERT_CRT" -noout -fingerprint -sha256 2>/dev/null |
+        awk -F= 'NR==1 { gsub(":", "", $2); print tolower($2) }')"
+fi
+# 只有受信任真证书才自动切 HTTPS；自签证书客户端无法直接验证，
+# 继续使用 HTTP，避免订阅地址变成客户端不可用的自签 HTTPS。
+SUB_SCHEME="http"
+if [ "$CERT_INSECURE" = "0" ] && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] &&
+   command -v openssl >/dev/null 2>&1; then
+    SUB_SCHEME="https"
 fi
 
 # 订阅文件含节点凭据：新建文件默认 600（index.html/目录在下面显式放宽）
@@ -4449,10 +4513,22 @@ if [ ! -s "$GROUP_TMP" ]; then
     exit 1
 fi
 chmod 600 "$ENDPOINT"/* 2>/dev/null || true
+# 逐个替换文件前先备份旧端点；中途失败时恢复完整旧版，避免新旧混合。
+_SUB_BAK="$BASE/.sub-endpoint.bak.$$"
+_SUB_HAVE_OLD=0
+rm -rf "$_SUB_BAK"
+if [ -d "$ENDPOINT_FINAL" ]; then
+    if ! cp -a "$ENDPOINT_FINAL" "$_SUB_BAK"; then
+        echo "[!] 无法备份旧订阅，保留旧订阅。" >&2
+        rm -rf "$ENDPOINT" "$_SUB_BAK"
+        exit 1
+    fi
+    _SUB_HAVE_OLD=1
+fi
 # 不删除 token 目录本身：逐个原子替换订阅文件，避免替换窗口内端点整体消失。
 mkdir -p "$ENDPOINT_FINAL" || {
     echo "[!] 无法创建订阅目录，保留旧订阅。" >&2
-    rm -rf "$ENDPOINT"
+    rm -rf "$ENDPOINT" "$_SUB_BAK"
     exit 1
 }
 chmod 711 "$SUB_DIR" "$ENDPOINT_FINAL"
@@ -4473,9 +4549,13 @@ for _SUB_NEW in "$ENDPOINT"/*; do
     printf '%s\n' "$_SUB_NAME" >> "$_SUB_NEW_LIST"
 done
 if [ "$_SUB_REPLACE_FAILED" = "1" ]; then
-    echo "[!] 订阅替换失败，保留旧订阅。" >&2
+    echo "[!] 订阅替换失败，正在恢复旧订阅。" >&2
     rm -f "$_SUB_NEW_LIST"
-    rm -rf "$ENDPOINT"
+    rm -rf "$ENDPOINT_FINAL"
+    if [ "$_SUB_HAVE_OLD" = "1" ] && [ -d "$_SUB_BAK" ]; then
+        mv -f "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || true
+    fi
+    rm -rf "$_SUB_BAK" "$ENDPOINT"
     exit 1
 fi
 for _SUB_OLD in "$ENDPOINT_FINAL"/*; do
@@ -4484,7 +4564,7 @@ for _SUB_OLD in "$ENDPOINT_FINAL"/*; do
     grep -qxF "$_SUB_OLD_NAME" "$_SUB_NEW_LIST" 2>/dev/null || rm -f "$_SUB_OLD"
 done
 rm -f "$_SUB_NEW_LIST"
-rm -rf "$ENDPOINT"
+rm -rf "$_SUB_BAK" "$ENDPOINT"
 # 新端点就绪后再清理旧 token 目录。
 for _OLD_SUB in "$SUB_DIR"/*; do
     [ -d "$_OLD_SUB" ] || continue
@@ -4501,8 +4581,8 @@ printf '%s\n' "$SUB_PORT" > "$BASE/sub-port"
     printf '%s\n' "IP=$IP"
     printf '%s\n' "PORT=$SUB_PORT"
     printf '%s\n' "TOKEN=$TOKEN"
-    [ -f "$ENDPOINT/v2ray" ] && printf '%s\n' "V2RAY_URL=http://$HOST:$SUB_PORT/$TOKEN/v2ray"
-    [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=http://$HOST:$SUB_PORT/$TOKEN/clash.yaml"
+    [ -f "$ENDPOINT/v2ray" ] && printf '%s\n' "V2RAY_URL=$SUB_SCHEME://$HOST:$SUB_PORT/$TOKEN/v2ray"
+    [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=$SUB_SCHEME://$HOST:$SUB_PORT/$TOKEN/clash.yaml"
 } > "$BASE/subscription.info"
 chmod 600 "$BASE/subscription.info" 2>/dev/null || true
 
@@ -4512,7 +4592,7 @@ rm -f "$LINK_TMP" "$YAML_TMP" "$GROUP_TMP" "$VIDEO_GROUP_TMP" "$BASE/.sub-out.$$
 
 SUBEOF
 
-    if [ ! -s "$_SUB_GEN_TMP" ] || ! chmod 755 "$_SUB_GEN_TMP" 2>/dev/null; then
+    if [ ! -s "$_SUB_GEN_TMP" ] || ! sh -n "$_SUB_GEN_TMP" 2>/dev/null || ! chmod 755 "$_SUB_GEN_TMP" 2>/dev/null; then
         rm -f "$_SUB_GEN_TMP"
         echo "[!] 订阅生成器写入失败。" >&2
         return 1
@@ -4529,6 +4609,7 @@ SUBEOF
 #!/bin/sh
 
 BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+SUB_DIR="$BASE/subscription"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
 CHILD=""
@@ -4545,6 +4626,40 @@ elif [ -x /usr/sbin/httpd ]; then
 elif command -v httpd >/dev/null 2>&1; then
     HTTPD_MODE="direct"
     HTTPD_BIN="$(command -v httpd)"
+fi
+
+# 只有受信任真证书才用 openssl s_server 提供 HTTPS；自签证书保持 HTTP。
+TLS_MODE=0
+CERT_DIR="$BASE/cert"
+CERT_DEFAULT_SNI="www.analog.com"
+CERT_SNI="$CERT_DEFAULT_SNI"
+CERT_CRT=""
+CERT_KEY=""
+CERT_INSECURE="1"
+CERT_SRC_CONF="$BASE/cert-source.conf"
+CERT_NAME_FILE="$BASE/cert-name"
+cert_file_base() {
+    printf '%s' "$1" | tr ':' '_'
+}
+cert_apply_name() {
+    _BASE_NAME="$(cert_file_base "$CERT_SNI")"
+    CERT_CRT="$CERT_DIR/$_BASE_NAME.crt"
+    CERT_KEY="$CERT_DIR/$_BASE_NAME.key"
+}
+if [ -s "$CERT_NAME_FILE" ]; then
+    _N="$(sed -n '1p' "$CERT_NAME_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$_N" ] && CERT_SNI="$_N"
+fi
+cert_apply_name
+[ -f "$CERT_SRC_CONF" ] && . "$CERT_SRC_CONF"
+if [ ! -s "$CERT_CRT" ] || [ ! -s "$CERT_KEY" ]; then
+    CERT_SNI="$CERT_DEFAULT_SNI"
+    CERT_INSECURE="1"
+    cert_apply_name
+fi
+if [ "$CERT_INSECURE" = "0" ] && [ -s "$CERT_CRT" ] && [ -s "$CERT_KEY" ] &&
+   command -v openssl >/dev/null 2>&1; then
+    TLS_MODE=1
 fi
 
 sb_pid_is() {
@@ -4568,7 +4683,7 @@ echo $$ > "$LOCK"
 
 if [ -s "$PIDFILE" ]; then
     _OLD_HTTPD="$(cat "$PIDFILE" 2>/dev/null | tr -d ' \r\n')"
-    if sb_pid_is "$_OLD_HTTPD" "httpd"; then
+    if sb_pid_is "$_OLD_HTTPD" "httpd" || sb_pid_is "$_OLD_HTTPD" "openssl"; then
         kill -9 "$_OLD_HTTPD" 2>/dev/null || true
     fi
     rm -f "$PIDFILE"
@@ -4613,7 +4728,7 @@ while :; do
             continue
             ;;
     esac
-    if [ -z "$HTTPD_MODE" ]; then
+    if [ "$TLS_MODE" != "1" ] && [ -z "$HTTPD_MODE" ]; then
         note_failure "未找到 busybox httpd/httpd"
         continue
     fi
@@ -4622,7 +4737,9 @@ while :; do
         *:*) BIND="[::]:$PORT" ;;
         *) BIND="$PORT" ;;
     esac
-    if [ "$HTTPD_MODE" = "busybox" ]; then
+    if [ "$TLS_MODE" = "1" ]; then
+        ( cd "$SUB_DIR" && exec openssl s_server -quiet -accept "$BIND" -cert "$CERT_CRT" -key "$CERT_KEY" -WWW ) &
+    elif [ "$HTTPD_MODE" = "busybox" ]; then
         busybox httpd -f -p "$BIND" -h "$BASE/subscription" &
     else
         "$HTTPD_BIN" -f -p "$BIND" -h "$BASE/subscription" &
@@ -4660,7 +4777,7 @@ while :; do
 done
 SERVEREOF
 
-    if [ ! -s "$_SUB_SRV_TMP" ] || ! chmod 755 "$_SUB_SRV_TMP" 2>/dev/null; then
+    if [ ! -s "$_SUB_SRV_TMP" ] || ! sh -n "$_SUB_SRV_TMP" 2>/dev/null || ! chmod 755 "$_SUB_SRV_TMP" 2>/dev/null; then
         rm -f "$_SUB_SRV_TMP"
         echo "[!] 订阅服务脚本写入失败。" >&2
         return 1
@@ -4677,7 +4794,7 @@ start_subscription_server() {
     if [ "$OS_ID" = "alpine" ] || ! systemd_running; then
         if [ -x "$SUB_SCRIPT" ]; then
             sb_kill_pidfile "$SUB_LOCK" "serve-subscription.sh" -9
-            sb_kill_pidfile "$SUB_PID_FILE" "httpd" -9
+            sb_kill_subscription_child
             sleep 1
             nohup "$SUB_SCRIPT" >/dev/null 2>&1 &
         fi
@@ -4740,7 +4857,7 @@ _OOM="$(cat "$BASE/oom-score" 2>/dev/null || echo 800)"
 echo "$_OOM" > /proc/self/oom_score_adj 2>/dev/null || true
 exec /usr/local/bin/sing-box run -c "$BASE/config.json"
 SBSTART
-    if [ ! -s "$_START_TMP" ] || ! chmod 755 "$_START_TMP" 2>/dev/null; then
+    if [ ! -s "$_START_TMP" ] || ! sh -n "$_START_TMP" 2>/dev/null || ! chmod 755 "$_START_TMP" 2>/dev/null; then
         rm -f "$_START_TMP"
         echo "[!] 无法安装 sing-box 启动包装器。" >&2
         return 1
@@ -4799,7 +4916,7 @@ sleep 2
 echo \$(cat $BASE/oom-score 2>/dev/null || echo $SB_OOM_ADJ) > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null
 SDEOF
 
-        if [ ! -s "$_LOCALD_TMP" ] || ! chmod 755 "$_LOCALD_TMP" 2>/dev/null; then
+        if [ ! -s "$_LOCALD_TMP" ] || ! sh -n "$_LOCALD_TMP" 2>/dev/null || ! chmod 755 "$_LOCALD_TMP" 2>/dev/null; then
             rm -f "$_LOCALD_TMP"
             echo "[!] Alpine local.d 启动脚本写入失败。" >&2
             return 1
@@ -4966,6 +5083,7 @@ run_selection() {
             return 1
         fi
         [ -n "$BASE_PORT" ] || BASE_PORT="$DEFAULT_PORT"
+        BASE_PORT="$(normalize_uint "$BASE_PORT")"
 
         valid_port "$BASE_PORT" || {
             echo "端口必须是 1-65535 的数字。"
@@ -5677,7 +5795,7 @@ block_cn_lock_release
 exit "$_RC"
 BLOCKCN
 
-    if [ ! -s "$_BC_TMP" ] || ! chmod 755 "$_BC_TMP" 2>/dev/null; then
+    if [ ! -s "$_BC_TMP" ] || ! sh -n "$_BC_TMP" 2>/dev/null || ! chmod 755 "$_BC_TMP" 2>/dev/null; then
         rm -f "$_BC_TMP"
         echo "[!] 回国屏蔽脚本写入失败。" >&2
         return 1
@@ -6325,7 +6443,11 @@ run_quick_supervisor() {
             _QFAILS=0
             wait "$_QCHILD" 2>/dev/null
             _QCHILD=""
-            [ "$_QSTOP" -eq 0 ] && sleep 1
+            if [ "$_QSTOP" -eq 0 ]; then
+                # 子进程退出后立即撤掉旧域名并刷新订阅，重扫期间不发布死域名。
+                argo_unpublish_domain
+                sleep 1
+            fi
         else
             kill "$_QCHILD" 2>/dev/null || true
             wait "$_QCHILD" 2>/dev/null || true
@@ -6817,7 +6939,8 @@ EOF
 # host/sni 仍为隧道域名。两处生成器共读 argo-cfip/argo-cfport 文件。
 set_cfip() {
     _CFIP="$(normalize_domain "$1")"
-    _CFPORT="${2:-443}"
+    _CFPORT="$(printf '%s' "${2:-443}" | sed 's/^0*//')"
+    [ -n "$_CFPORT" ] || _CFPORT=0
     if [ -z "$_CFIP" ]; then
         rm -f "$CFIP_FILE" "$CFPORT_FILE"
         echo "[+] 已关闭优选域名/IP，恢复使用隧道域名:443。"
@@ -6983,7 +7106,7 @@ ARGOCTL
         return 1
     fi
     sed -i "s|^ARGOCTL_VERSION=.*|ARGOCTL_VERSION=\"$SCRIPT_VERSION\"|" "$_AC_TMP"
-    if ! chmod 755 "$_AC_TMP" 2>/dev/null || ! mv -f "$_AC_TMP" "$ARGO_CTL"; then
+    if ! sh -n "$_AC_TMP" 2>/dev/null || ! chmod 755 "$_AC_TMP" 2>/dev/null || ! mv -f "$_AC_TMP" "$ARGO_CTL"; then
         rm -f "$_AC_TMP"
         echo "[!] Argo 管理脚本替换失败。" >&2
         return 1
@@ -7144,7 +7267,7 @@ install_manager() {
 exec /usr/local/bin/sing-box-manager
 EOF
 
-    if ! chmod 755 "$_SB_ENTRY_TMP" 2>/dev/null || ! mv -f "$_SB_ENTRY_TMP" /usr/local/bin/sb; then
+    if ! sh -n "$_SB_ENTRY_TMP" 2>/dev/null || ! chmod 755 "$_SB_ENTRY_TMP" 2>/dev/null || ! mv -f "$_SB_ENTRY_TMP" /usr/local/bin/sb; then
         rm -f "$_SB_ENTRY_TMP"
         echo "[!] sb 入口脚本替换失败。" >&2
         return 1
@@ -7676,8 +7799,18 @@ service_stop() {
         kill $(pgrep -f ^$BIN) 2>/dev/null || true
         # PID 身份校验后再杀，防 PID 复用误杀（.50）
         sb_kill_pidfile "$BASE/.subscription.lock" "serve-subscription.sh" -9
-        sb_kill_pidfile "$BASE/.subscription-httpd.pid" "httpd" -9
+        sb_kill_subscription_child
     fi
+}
+
+sb_kill_subscription_child() {
+    _KSC_PID="$(cat "$BASE/.subscription-httpd.pid" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_KSC_PID" ]; then
+        if sb_pid_is "$_KSC_PID" "httpd" || sb_pid_is "$_KSC_PID" "openssl"; then
+            kill -9 "$_KSC_PID" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$BASE/.subscription-httpd.pid"
 }
 
 # 订阅服务存活：systemd 看 unit，非 systemd 看 wrapper 进程身份
@@ -7700,7 +7833,7 @@ service_restart() {
     else
         kill $(pgrep -f ^$BIN) 2>/dev/null || true
         sb_kill_pidfile "$BASE/.subscription.lock" "serve-subscription.sh" -9
-        sb_kill_pidfile "$BASE/.subscription-httpd.pid" "httpd" -9
+        sb_kill_subscription_child
         sleep 1
         if [ -x "$BASE/sing-box-start.sh" ]; then
             nohup "$BASE/sing-box-start.sh" > /dev/null 2>&1 &
@@ -8038,7 +8171,7 @@ _rebuild_locked() {
                           elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
                               .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
                           else . end)))) |
-                .rules = ((.rules // []) + ($w[0].route.rules // [])))
+                .rules = (($w[0].route.rules // []) + (.rules // [])))
         ' "$BASE/config.tmp.json" > "$BASE/config.tmp.warp-route.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.warp-route.json" "$BASE/config.tmp.json"
         else
@@ -8179,8 +8312,10 @@ _rebuild_locked() {
 rebuild_lock_acquire() {
     _RBL_DIR="$BASE/.rebuild.lock"
     _RBL_TRIES=0
+    _RBL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
     while ! mkdir "$_RBL_DIR" 2>/dev/null; do
         _RBL_PID="$(cat "$_RBL_DIR/pid" 2>/dev/null | tr -d ' \r\n')"
+        _RBL_SAVED="$(sed -n '1p' "$_RBL_DIR/start" 2>/dev/null | tr -d ' \r\n')"
         case "$_RBL_PID" in
             ''|*[!0-9]*)
                 _RBL_TRIES=$((_RBL_TRIES + 1))
@@ -8190,7 +8325,13 @@ rebuild_lock_acquire() {
                 fi
                 ;;
             *)
-                if ! kill -0 "$_RBL_PID" 2>/dev/null; then
+                if [ -n "$_RBL_SAVED" ]; then
+                    _RBL_NOW="$(awk '{print $22}' "/proc/$_RBL_PID/stat" 2>/dev/null || true)"
+                    if [ -z "$_RBL_NOW" ] || [ "$_RBL_NOW" != "$_RBL_SAVED" ]; then
+                        rm -rf "$_RBL_DIR"
+                        continue
+                    fi
+                elif ! kill -0 "$_RBL_PID" 2>/dev/null; then
                     rm -rf "$_RBL_DIR"
                     continue
                 fi
@@ -8204,6 +8345,7 @@ rebuild_lock_acquire() {
         sleep 1
     done
     printf '%s\n' "$$" > "$_RBL_DIR/pid" 2>/dev/null || true
+    [ -n "$_RBL_MY_START" ] && printf '%s\n' "$_RBL_MY_START" > "$_RBL_DIR/start" 2>/dev/null || true
     return 0
 }
 rebuild_lock_release() {
@@ -8217,6 +8359,16 @@ rebuild() {
     return "$_RBRC"
 }
 
+
+normalize_uint() {
+    _NU="${1:-}"
+    case "$_NU" in
+        ''|*[!0-9]*) printf '%s' "$_NU"; return 0 ;;
+    esac
+    _NU="$(printf '%s' "$_NU" | sed 's/^0*//')"
+    [ -n "$_NU" ] || _NU=0
+    printf '%s' "$_NU"
+}
 client_detect_ipv4() {
     for _U in https://api.ipify.org https://ipv4.icanhazip.com https://ipinfo.io/ip; do
         _A="$(curl -4 -fsSL --max-time 5 "$_U" 2>/dev/null | tr -d ' \r\n' || true)"
@@ -8938,6 +9090,8 @@ state_backup() {
             : > "$_SBK_DIR/$(basename "$_SBK_F").absent"
         fi
     done
+    # 状态回滚必须连同已重建的 config.json 一起恢复，否则面板状态与运行配置分离。
+    [ -f "$BASE/config.json" ] && cp -p "$BASE/config.json" "$_SBK_DIR/config.json" 2>/dev/null || true
     printf '%s' "$_SBK_DIR"
 }
 state_restore() {
@@ -8949,6 +9103,11 @@ state_restore() {
             rm -f "$_SR_F"
         fi
     done
+    if [ -f "$_SR_DIR/config.json" ]; then
+        cp -p "$_SR_DIR/config.json" "$BASE/config.json" 2>/dev/null || true
+        chmod 600 "$BASE/config.json" 2>/dev/null || true
+        service_restart >/dev/null 2>&1 || true
+    fi
     rm -rf "$_SR_DIR"
 }
 state_discard() {
@@ -9171,6 +9330,7 @@ outbound_add() {
     esac
     printf "端口: "
     IFS= read -r _OPORT
+    _OPORT="$(normalize_uint "$_OPORT")"
     case "$_OPORT" in
         ''|*[!0-9]*) echo "端口不合法。"; pause; return 0 ;;
     esac
@@ -9567,12 +9727,29 @@ update_kernel() {
         fi
     fi
 
+    # 重启失败时恢复旧内核、旧配置与旧 metadata。
+    _PREV_CFG="$BASE/.kernel-previous-config.$$"
+    _PREV_CFG_OK=0
+    if [ -f "$BASE/config.json" ]; then
+        if cp -p "$BASE/config.json" "$_PREV_CFG" 2>/dev/null; then
+            _PREV_CFG_OK=1
+        else
+            echo "无法备份当前配置，已中止内核更新。"
+            rm -rf "$TMP"
+            rm -f "$_PREV_BIN"
+            return 1
+        fi
+    fi
+    _PREV_VER="$(cat "$BASE/sing-box-version" 2>/dev/null || true)"
+    _PREV_FLAVOR="$(cat "$BASE/kernel-flavor" 2>/dev/null || true)"
+    _PREV_GVISOR="$(cat "$BASE/kernel-gvisor" 2>/dev/null || true)"
+
     service_stop 2>/dev/null || true
 
     if ! mv -f "$SB" "$BIN"; then
         echo "内核替换失败。"
         rm -rf "$TMP"
-        rm -f "$_PREV_BIN"
+        rm -f "$_PREV_BIN" "$_PREV_CFG"
         service_restart >/dev/null 2>&1 || true
         return 1
     fi
@@ -9591,15 +9768,12 @@ update_kernel() {
         else
             echo "配置校验失败，且没有可恢复的旧内核。"
         fi
-        rm -f "$_PREV_BIN"
+        rm -f "$_PREV_BIN" "$_PREV_CFG"
         return 1
     fi
 
-    service_restart
-    rm -f "$_PREV_BIN"
-
-    rm -f "$BASE/update-hint" "$BASE/.last-update-check"
-
+    # 先落新内核 metadata，再按新 flavor 重算分档，最后重启；
+    # lite 内核不会继续继承 48/96MiB 的旧 GOMEMLIMIT。
     printf '%s\n' "$V" > "$BASE/sing-box-version"
     printf '%s\n' "$_TARGET_FLAVOR" > "$BASE/kernel-flavor"
     if [ "$_TARGET_FLAVOR" = "extended" ]; then
@@ -9607,6 +9781,34 @@ update_kernel() {
     else
         printf '%s\n' 0 > "$BASE/kernel-gvisor" 2>/dev/null || true
     fi
+    sb_memory_tier
+    if ! service_restart; then
+        echo "[!] 新内核启动失败，正在回滚旧内核、旧配置与旧内存分档..." >&2
+        service_stop >/dev/null 2>&1 || true
+        if [ -n "$_PREV_BIN" ] && [ -f "$_PREV_BIN" ]; then
+            mv -f "$_PREV_BIN" "$BIN" 2>/dev/null || cp -p "$_PREV_BIN" "$BIN" 2>/dev/null || true
+            chown 0:0 "$BIN" 2>/dev/null || true
+            chmod 755 "$BIN" 2>/dev/null || true
+        fi
+        if [ -n "$_PREV_VER" ]; then printf '%s\n' "$_PREV_VER" > "$BASE/sing-box-version"; else rm -f "$BASE/sing-box-version"; fi
+        if [ -n "$_PREV_FLAVOR" ]; then printf '%s\n' "$_PREV_FLAVOR" > "$BASE/kernel-flavor"; else rm -f "$BASE/kernel-flavor"; fi
+        if [ -n "$_PREV_GVISOR" ]; then printf '%s\n' "$_PREV_GVISOR" > "$BASE/kernel-gvisor"; else rm -f "$BASE/kernel-gvisor"; fi
+        if [ "$_PREV_CFG_OK" = "1" ] && [ -f "$_PREV_CFG" ]; then
+            cp -p "$_PREV_CFG" "$BASE/config.json" 2>/dev/null || true
+            chmod 600 "$BASE/config.json" 2>/dev/null || true
+        fi
+        sb_memory_tier
+        if service_restart >/dev/null 2>&1; then
+            echo "[+] 已回滚旧内核并恢复旧服务。" >&2
+        else
+            echo "[!] 旧内核回滚后服务仍未能启动，请检查 $BASE/config.json。" >&2
+        fi
+        rm -f "$_PREV_CFG"
+        return 1
+    fi
+    rm -f "$_PREV_BIN" "$_PREV_CFG"
+
+    rm -f "$BASE/update-hint" "$BASE/.last-update-check"
 
     echo
     echo "$_KLABEL 已更新到 $V（$_TARGET_FLAVOR）"
@@ -10186,7 +10388,7 @@ while :; do
                 fi
                 rm -f /etc/init.d/sing-box
                 rm -f /etc/local.d/sing-box.start
-                crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -v "block-cn.sh" | crontab - 2>/dev/null || true
+                crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -v "block-cn.sh" | crontab - 2>/dev/null || true
 
                 exit 0
             fi
@@ -10208,7 +10410,7 @@ EOF
     sed -i "s|^DEPLOY_REPO=.*|DEPLOY_REPO=\"$DEPLOY_REPO\"|" "$_MGR_TMP"
     sed -i "s|^KERNEL_REPO=.*|KERNEL_REPO=\"$KERNEL_REPO\"|" "$_MGR_TMP"
     sed -i "s|^KERNEL_REPO_LITE=.*|KERNEL_REPO_LITE=\"$KERNEL_REPO_LITE\"|" "$_MGR_TMP"
-    if ! chmod 755 "$_MGR_TMP" 2>/dev/null || ! mv -f "$_MGR_TMP" /usr/local/bin/sing-box-manager; then
+    if ! sh -n "$_MGR_TMP" 2>/dev/null || ! chmod 755 "$_MGR_TMP" 2>/dev/null || ! mv -f "$_MGR_TMP" /usr/local/bin/sing-box-manager; then
         rm -f "$_MGR_TMP"
         echo "[!] 管理器脚本替换失败。" >&2
         return 1
@@ -10696,7 +10898,7 @@ if [ -x "$BASE/generate-subscription.sh" ]; then
 fi
 EOF
 
-    if [ ! -s "$_LINK_TMP" ] || ! chmod 755 "$_LINK_TMP" 2>/dev/null; then
+    if [ ! -s "$_LINK_TMP" ] || ! sh -n "$_LINK_TMP" 2>/dev/null || ! chmod 755 "$_LINK_TMP" 2>/dev/null; then
         rm -f "$_LINK_TMP"
         echo "[!] 链接生成器写入失败。" >&2
         return 1
@@ -10912,6 +11114,14 @@ initial_setup() {
     if ! ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
         echo
         echo "没有生成协议配置，安装中止。"
+        exit 1
+    fi
+    _MISSING_PROTOCOLS=""
+    for _MP in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+        [ -s "$INBOUND_DIR/$_MP.json" ] || _MISSING_PROTOCOLS="$_MISSING_PROTOCOLS $_MP"
+    done
+    if [ -n "$_MISSING_PROTOCOLS" ]; then
+        echo "缺少协议配置：$_MISSING_PROTOCOLS，安装中止。" >&2
         exit 1
     fi
 
