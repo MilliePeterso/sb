@@ -1,16 +1,25 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.80`（定版）。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.81`（定版）。
 
 ## 安装
 
 Alpine / Debian / Ubuntu，root 运行：
 
 ```bash
-# 先下载到临时文件并检查非空，避免下载失败时 sh 执行空脚本却返回 0
-wget -qO /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh' && [ -s /tmp/sb-install.sh ] && SB_AUTO_INSTALL=1 sh /tmp/sb-install.sh
-# 只有 curl 时：
-curl -fsSL -o /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh' && [ -s /tmp/sb-install.sh ] && SB_AUTO_INSTALL=1 sh /tmp/sb-install.sh
+# 下载到临时文件
+wget -qO /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh'
+```
+```bash
+# 检查非空和语法后再执行
+[ -s /tmp/sb-install.sh ] && sh -n /tmp/sb-install.sh && SB_AUTO_INSTALL=1 sh /tmp/sb-install.sh
+```
+```bash
+# 没有 wget 时改用 curl
+curl -fsSL -o /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh'
+```
+```bash
+[ -s /tmp/sb-install.sh ] && sh -n /tmp/sb-install.sh && SB_AUTO_INSTALL=1 sh /tmp/sb-install.sh
 ```
 
 - 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有协议。

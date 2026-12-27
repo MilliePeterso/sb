@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.80"
+SCRIPT_VERSION="2026.12.27.81"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -11592,15 +11592,14 @@ node_subscription_menu() {
     done
 }
 
-if [ "${1:-}" = "--refresh-script" ]; then
-    download_install_script
-    exit $?
-fi
-
 # 管理面板全局操作锁：阻止两个交互面板同时修改配置。面板不等待、
 # 不继承父进程令牌（嵌套面板应被拒绝，子进程由本面板 acquire 后 export）。
-SB_GLOBAL_LOCK_WAIT=0
-unset SB_GLOBAL_LOCK_TOKEN
+if [ "${1:-}" = "--refresh-script" ]; then
+    SB_GLOBAL_LOCK_WAIT=30
+else
+    SB_GLOBAL_LOCK_WAIT=0
+    unset SB_GLOBAL_LOCK_TOKEN
+fi
 GLOBAL_LOCK="$BASE/.global-operation.lock"
 GLOBAL_LOCK_HELD=0
 # 全局操作锁（.78 统一实现）：主脚本/面板/两生成器共用同一份文本。
@@ -11714,6 +11713,16 @@ global_lock_acquire() {
         fi
     done
 }
+
+if [ "${1:-}" = "--refresh-script" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "参数 --refresh-script 不接受额外参数。" >&2
+        exit 2
+    fi
+    global_lock_acquire || exit 1
+    download_install_script
+    exit $?
+fi
 
 # 首屏先用本地/缓存信息，网络检测放后台，避免进入菜单前等待
 load_panel_netinfo_cache
@@ -13056,6 +13065,37 @@ initial_setup() {
 
 main() {
 
+    case "${1:-}" in
+        --refresh-script|--update-components|--cert|--install|--add-config)
+            if [ "$#" -ne 1 ]; then
+                echo "参数 ${1} 不接受额外参数。" >&2
+                exit 2
+            fi
+            ;;
+        --set-cert-dir)
+            if [ "$#" -gt 2 ]; then
+                echo "参数 --set-cert-dir 最多接受一个证书目录。" >&2
+                exit 2
+            fi
+            ;;
+        --auto-install|"")
+            if [ "$#" -gt 1 ]; then
+                echo "参数 ${1:-（无参数）} 不接受额外参数。" >&2
+                exit 2
+            fi
+            ;;
+        *)
+            echo "未知参数：$1" >&2
+            exit 2
+            ;;
+    esac
+
+    if [ "${1:-}" = "--refresh-script" ]; then
+        global_lock_acquire || exit 1
+        download_install_script
+        exit $?
+    fi
+
     if [ "${1:-}" = "--update-components" ]; then
         global_lock_acquire || exit 1
         SB_DEFER_VERSION=1
@@ -13066,23 +13106,36 @@ main() {
             exit 1
         }
         _UP_OK=1
+        _UP_HAS_INBOUND=0
+        for _UP_IF in "$INBOUND_DIR"/*.json; do
+            [ -f "$_UP_IF" ] || continue
+            [ "$_UP_IF" = "$ARGO_INBOUND_FILE" ] && continue
+            [ "$_UP_IF" = "$ARGO_LEGACY_INBOUND_FILE" ] && continue
+            _UP_HAS_INBOUND=1
+            break
+        done
         install_service || { echo "[!] 服务配置更新失败。" >&2; _UP_OK=0; }
         install_link_generator || { echo "[!] 链接生成器更新失败。" >&2; _UP_OK=0; }
         install_manager || { echo "[!] 管理器更新失败。" >&2; _UP_OK=0; }
         if [ -x "$BIN" ]; then
             install_argo_support || { echo "[!] Argo 隧道准备失败。" >&2; _UP_OK=0; }
         fi
-        SB_ROTATE_CERT=1 apply_protocol_defaults
-        ensure_default_dns
+        SB_ROTATE_CERT=1 apply_protocol_defaults || _UP_OK=0
+        ensure_default_dns || _UP_OK=0
 
         # 先更新规则集，再重建配置并启动服务，避免重启后才更新导致仍需二次重启
         _CN_SRS_BEFORE="$(sb_srs_fingerprint)"
-        if [ -f "$BASE/route.json" ] && sh "$BASE/block-cn.sh" update >/dev/null 2>&1; then
-            echo "回国流量屏蔽规则集已更新。"
+        if [ -f "$BASE/route.json" ]; then
+            if sh "$BASE/block-cn.sh" update >/dev/null 2>&1; then
+                echo "回国流量屏蔽规则集已更新。"
+            else
+                echo "[!] 回国流量屏蔽规则集更新失败。" >&2
+                _UP_OK=0
+            fi
         fi
 
-        fix_credential_perms
-        if ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
+        fix_credential_perms || _UP_OK=0
+        if [ "$_UP_HAS_INBOUND" = "1" ]; then
             if rebuild_config; then
                 start_service || _UP_OK=0
             elif sb_srs_rollback_if_changed "$_CN_SRS_BEFORE"; then
@@ -13099,15 +13152,28 @@ main() {
             _UP_OK=0
             echo "[!] 未发现入站配置，组件更新未完成。" >&2
         fi
-        if [ "$_UP_OK" != "1" ]; then
-            echo "组件更新失败（配置校验或服务启动未通过），版本号未更新。" >&2
-            exit 1
-        fi
         start_subscription_server
+        _UP_SUB_WAIT=0
+        while ! subscription_running && [ "$_UP_SUB_WAIT" -lt 5 ]; do
+            sleep 1
+            _UP_SUB_WAIT=$((_UP_SUB_WAIT + 1))
+        done
+        if ! subscription_running; then
+            echo "[!] 订阅服务未运行，组件更新未完成。" >&2
+            _UP_OK=0
+        fi
         if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ] && ! kernel_lite_mode; then
             "$ARGO_CTL" restart >/dev/null 2>&1 || true
         fi
-        printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version"
+        if [ "$_UP_OK" != "1" ]; then
+            echo "组件更新失败（配置校验、服务或订阅未通过），版本号未更新。" >&2
+            exit 1
+        fi
+        if ! printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version" ||
+           ! grep -qxF "$SCRIPT_VERSION" "$BASE/script-version" 2>/dev/null; then
+            echo "[!] 无法写入组件版本号。" >&2
+            exit 1
+        fi
         rm -f "$BASE/update-hint" "$BASE/.last-update-check"
 
         echo "组件已更新。"
@@ -13143,14 +13209,6 @@ main() {
         initial_setup
         exit $?
     fi
-
-    case "${1:-}" in
-        ""|--auto-install) ;;
-        *)
-            echo "未知参数：$1" >&2
-            exit 2
-            ;;
-    esac
 
     _FORCE_AUTO=0
     case "${SB_AUTO_INSTALL:-0}" in
