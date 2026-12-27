@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.75"
+SCRIPT_VERSION="2026.12.27.77"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -442,6 +442,7 @@ global_lock_release() {
     GLOBAL_LOCK_HELD=0
     if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
         rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+        unset SB_GLOBAL_LOCK_TOKEN
     fi
 }
 global_lock_acquire() {
@@ -452,6 +453,12 @@ global_lock_acquire() {
             rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
             return 1
         fi
+        _GL_TOKEN="$$:$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            return 1
+        fi
+        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
         GLOBAL_LOCK_HELD=1
         trap 'global_lock_release' EXIT
         trap 'exit 130' INT
@@ -461,7 +468,10 @@ global_lock_acquire() {
     _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
     _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
     if [ "$_GL_PID" = "$$" ]; then return 0; fi
-    if [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
+    if [ -f "$GLOBAL_LOCK/token" ]; then
+        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' \r\n')"
+        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then return 0; fi
+    elif [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
     _GL_TRY=0
     while :; do
         _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
@@ -552,7 +562,7 @@ prune_auto_backups() {
 # \$ 保证生成/保存时不展开，续期执行时才求值。acme.sh 包装器生成的
 # reloadcmd 与此保持同形，存量配置靠 migrate_acme_reloadcmd 迁移。
 sb_acme_reloadcmd() {
-    printf '%s' "if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi; if pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1 && [ -x $BASE/generate-links.sh ]; then $BASE/generate-links.sh >/dev/null 2>&1 || true; fi"
+    printf '%s' "if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi; if pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1 && [ -x $BASE/generate-links.sh ]; then if $BASE/generate-links.sh >/dev/null 2>&1; then rm -f $BASE/.cert-pin-dirty; else : > $BASE/.cert-pin-dirty; fi; else : > $BASE/.cert-pin-dirty; fi"
 }
 
 # 存量迁移：重写 ~/.acme.sh 域名配置里本脚本烘焙的旧 reloadcmd
@@ -1873,13 +1883,13 @@ cert_covers_sni() {
 
 cert_chain_verify() {
     _CC_CRT="$1"
-    command_exists openssl || return 0
+    command_exists openssl || return 1
     cert_is_selfsigned "$_CC_CRT" && return 0
     _CC_CA=""
     for _CC_F in "${SSL_CERT_FILE:-}" /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
         [ -n "$_CC_F" ] && [ -s "$_CC_F" ] && { _CC_CA="$_CC_F"; break; }
     done
-    [ -n "$_CC_CA" ] || return 0
+    [ -n "$_CC_CA" ] || return 1
     _CC_BLOCKS="$(grep -c 'BEGIN CERTIFICATE' "$_CC_CRT" 2>/dev/null)"
     case "$_CC_BLOCKS" in ''|*[!0-9]*) _CC_BLOCKS=1 ;; esac
     if [ "$_CC_BLOCKS" -ge 2 ]; then
@@ -2679,6 +2689,20 @@ apply_vless_reality_profile() {
 migrate_cert_and_reality() {
     command_exists jq || return 0
     load_cert_source
+
+    # 存量外部证书状态自愈：旧版按“非自签”写 insecure=0 的私有 CA/
+    # 缺中间链证书，升级后必须重新按系统信任链判定，避免客户端无 pin 失败。
+    if [ "$CERT_EXTERNAL" = "1" ] && [ -s "$CERT_CRT" ]; then
+        _CERT_INSECURE_NOW="0"
+        if cert_is_selfsigned "$CERT_CRT" || ! cert_chain_verify "$CERT_CRT"; then
+            _CERT_INSECURE_NOW="1"
+        fi
+        if [ "$CERT_INSECURE" != "$_CERT_INSECURE_NOW" ]; then
+            CERT_INSECURE="$_CERT_INSECURE_NOW"
+            write_cert_source
+            echo "[+] 已按当前证书链重算证书 insecure/pin 状态。"
+        fi
+    fi
 
     # --- Reality dest 甄别 ---
     if [ ! -s "$REALITY_SNI_FILE" ]; then
@@ -4016,6 +4040,11 @@ _rebuild_config_locked() {
     if [ -x "$BASE/generate-links.sh" ]; then
         if ! "$BASE/generate-links.sh" >/dev/null; then
             echo "[!] 链接/订阅生成失败，已保留旧版；本次配置重建失败。" >&2
+            if [ "${_SV_STOPPED:-0}" = "1" ]; then
+                start_service >/dev/null 2>&1 || true
+            else
+                rm -f "$BASE/.maintenance"
+            fi
             return 1
         fi
     fi
@@ -4242,6 +4271,7 @@ global_lock_release() {
     GLOBAL_LOCK_HELD=0
     if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
         rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+        unset SB_GLOBAL_LOCK_TOKEN
     fi
 }
 global_lock_acquire() {
@@ -4252,6 +4282,12 @@ global_lock_acquire() {
             rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
             return 1
         fi
+        _GL_TOKEN="$$:$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            return 1
+        fi
+        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
         GLOBAL_LOCK_HELD=1
         trap 'global_lock_release' EXIT
         trap 'exit 130' INT
@@ -4261,7 +4297,10 @@ global_lock_acquire() {
     _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
     _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
     if [ "$_GL_PID" = "$$" ]; then return 0; fi
-    if [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
+    if [ -f "$GLOBAL_LOCK/token" ]; then
+        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' \r\n')"
+        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then return 0; fi
+    elif [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
     _GL_TRY=0
     while :; do
         _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
@@ -5206,6 +5245,7 @@ SUBEOF
 #!/bin/sh
 
 BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+unset SB_GLOBAL_LOCK_TOKEN
 SUB_DIR="$BASE/subscription"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
@@ -5533,7 +5573,7 @@ install_cron_autostart() {
     CRON_LINE="@reboot $BASE/sing-box-start.sh > /dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo $SB_OOM_ADJ) > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null"
     WATCHDOG="* * * * * MP=\$(cat $BASE/.maintenance 2>/dev/null); if [ -n \"\$MP\" ] && grep -qaE 'sb.sh|sing-box-manager|block-cn' /proc/\$MP/cmdline 2>/dev/null; then :; elif pgrep -f ^$BIN >/dev/null 2>&1; then :; else { $BASE/sing-box-start.sh > /dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo $SB_OOM_ADJ) > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }; fi"
     SUB_CRON="@reboot $SUB_SCRIPT > /dev/null 2>&1 &"
-    SUB_WATCHDOG="* * * * * MP=\$(cat $BASE/.maintenance 2>/dev/null); if [ -n \"\$MP\" ] && grep -qaE 'sb.sh|sing-box-manager|block-cn' /proc/\$MP/cmdline 2>/dev/null; then :; elif pgrep -f $SUB_SCRIPT >/dev/null 2>&1; then :; else { $SUB_SCRIPT > /dev/null 2>&1 & }; fi"
+    SUB_WATCHDOG="* * * * * MP=\$(cat $BASE/.maintenance 2>/dev/null); if [ -n \"\$MP\" ] && grep -qaE 'sb.sh|sing-box-manager|block-cn' /proc/\$MP/cmdline 2>/dev/null; then :; elif pgrep -f $SUB_SCRIPT >/dev/null 2>&1; then :; else { $SUB_SCRIPT > /dev/null 2>&1 & }; fi; if [ -f $BASE/.cert-pin-dirty ] && pgrep -f ^$BIN >/dev/null 2>&1; then [ -x $BASE/generate-links.sh ] && $BASE/generate-links.sh >/dev/null 2>&1 && rm -f $BASE/.cert-pin-dirty; fi"
 
     (
         crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" || true
@@ -5555,6 +5595,7 @@ install_service() {
     cat > "$_START_TMP" <<'SBSTART'
 #!/bin/sh
 BASE=/etc/sing-box
+unset SB_GLOBAL_LOCK_TOKEN
 # 开机按当前可用内存和内核类型重新分档，避免升降配后沿用旧值。
 _MT_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
 case "$_MT_KB" in ''|*[!0-9]*) _MT_KB="" ;; esac
@@ -5946,7 +5987,7 @@ add_config_menu() {
     if rebuild_config; then
         start_service
     else
-        echo "配置未生效，服务保持原状。"
+        echo "配置未完全应用，服务已重新拉起，请检查日志。"
     fi
 }
 
@@ -7229,6 +7270,7 @@ quick_wait_ready() {
 }
 
 run_quick_supervisor() {
+    unset SB_GLOBAL_LOCK_TOKEN
     _PORT="$(argo_port)"
     _QSTOP=0
     _QCHILD=""
@@ -7296,6 +7338,7 @@ run_quick_supervisor() {
 # 与 quick supervisor 同构。token 经环境变量 TUNNEL_TOKEN 传入，
 # 不出现在命令行（ps 不可见）。
 run_fixed_supervisor() {
+    unset SB_GLOBAL_LOCK_TOKEN
     _FSTOP=0
     _FCHILD=""
     _FBACKOFF=5
@@ -9191,6 +9234,11 @@ _rebuild_locked() {
     if [ -x "$BASE/generate-links.sh" ]; then
         if ! "$BASE/generate-links.sh" >/dev/null; then
             echo "[!] 链接/订阅生成失败，已保留旧版；本次配置重建失败。" >&2
+            if [ "${_MGR_STOPPED:-0}" = "1" ]; then
+                service_restart >/dev/null 2>&1 || true
+            else
+                rm -f "$BASE/.maintenance"
+            fi
             return 1
         fi
     fi
@@ -9917,16 +9965,22 @@ show_links() {
 
 warp_normalize_rule_sets() {
     [ -s "$WARP_ROUTE_FILE" ] || return 0
-    if ! jq -e '.route.rules[]? | select((.rule_set | type) == "string")' "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
-        return 0
-    fi
-    if jq '
-        .route.rules = ((.route.rules // []) |
-            map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end))
+    _WN_ROUTE="$BASE/route.json"
+    [ -s "$_WN_ROUTE" ] || _WN_ROUTE=/dev/null
+    if jq --slurpfile r "$_WN_ROUTE" '
+        (((.route.rule_set // []) | map(.tag)) + (if ($r | length) > 0 then (($r[0].route.rule_set // []) | map(.tag)) else [] end)) as $decl
+        | .route.rules = ((.route.rules // []) |
+            map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end) |
+            map(select((.rule_set == null) or
+                ([.rule_set[]? | select(. as $t | ($decl | index($t)) == null)] | length == 0))))
     ' "$WARP_ROUTE_FILE" > "$WARP_ROUTE_FILE.tmp" 2>/dev/null; then
-        mv -f "$WARP_ROUTE_FILE.tmp" "$WARP_ROUTE_FILE"
-        chmod 600 "$WARP_ROUTE_FILE" 2>/dev/null || true
-        echo "[+] 已将 WARP rule_set 字符串规范为数组。"
+        if ! cmp -s "$WARP_ROUTE_FILE.tmp" "$WARP_ROUTE_FILE"; then
+            mv -f "$WARP_ROUTE_FILE.tmp" "$WARP_ROUTE_FILE"
+            chmod 600 "$WARP_ROUTE_FILE" 2>/dev/null || true
+            echo "[+] 已规范化 WARP rule_set 并移除引用未声明 tag 的规则。"
+        else
+            rm -f "$WARP_ROUTE_FILE.tmp"
+        fi
         return 0
     fi
     rm -f "$WARP_ROUTE_FILE.tmp"
@@ -11367,6 +11421,13 @@ global_lock_acquire() {
             echo "[!] 无法写入全局操作锁，已拒绝本次操作。" >&2
             return 1
         fi
+        _GL_TOKEN="$$:$_GL_MY_START"
+        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            echo "[!] 无法写入全局操作锁令牌，已拒绝本次操作。" >&2
+            return 1
+        fi
+        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
         return 0
     fi
     _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
@@ -11418,6 +11479,13 @@ global_lock_acquire() {
             echo "[!] 无法写入全局操作锁，已拒绝本次操作。" >&2
             return 1
         fi
+        _GL_TOKEN="$$:$_GL_MY_START"
+        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            echo "[!] 无法写入全局操作锁令牌，已拒绝本次操作。" >&2
+            return 1
+        fi
+        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
         return 0
     fi
     echo "[!] 未能取得全局操作锁，请稍后重试。" >&2
@@ -11429,6 +11497,7 @@ global_lock_release() {
     _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
     if [ "$_GL_PID" = "$$" ] && { [ -z "$_GL_START" ] || [ "$_GL_START" = "$_GL_MY_START" ]; }; then
         rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+        unset SB_GLOBAL_LOCK_TOKEN
     fi
 }
 
@@ -11484,6 +11553,7 @@ while :; do
         *) ARGO_STATUS="${C_RED}${ARGO_STATUS}${C_RESET}" ;;
     esac
 
+    warp_normalize_rule_sets >/dev/null 2>&1 || true
     WARP_COUNT=0
     if [ -s "$WARP_ROUTE_FILE" ]; then
         WARP_COUNT="$(jq -r '[.route.rules[]? | select(.rule_set != null) | .rule_set[]?] | unique | length' "$WARP_ROUTE_FILE" 2>/dev/null)"
@@ -11857,6 +11927,7 @@ global_lock_release() {
     GLOBAL_LOCK_HELD=0
     if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
         rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+        unset SB_GLOBAL_LOCK_TOKEN
     fi
 }
 global_lock_acquire() {
@@ -11867,6 +11938,12 @@ global_lock_acquire() {
             rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
             return 1
         fi
+        _GL_TOKEN="$$:$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            return 1
+        fi
+        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
         GLOBAL_LOCK_HELD=1
         trap 'global_lock_release' EXIT
         trap 'exit 130' INT
@@ -11876,7 +11953,10 @@ global_lock_acquire() {
     _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
     _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
     if [ "$_GL_PID" = "$$" ]; then return 0; fi
-    if [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
+    if [ -f "$GLOBAL_LOCK/token" ]; then
+        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' \r\n')"
+        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then return 0; fi
+    elif [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
     _GL_TRY=0
     while :; do
         _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
@@ -12494,6 +12574,7 @@ initial_setup() {
         "$CERT_DIR" \
         "$BASE/info"
 
+    global_lock_acquire || return 1
     load_cert_source
 
     detect_os
