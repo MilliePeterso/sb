@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.85"
+SCRIPT_VERSION="2026.12.27.86"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -121,7 +121,6 @@ REALITY_SNI="$CERT_DEFAULT_SNI"
 REALITY_SNI_FILE="$BASE/reality-sni"
 CERT_ORIGIN_FILE="$BASE/cert-origin"
 ACME_CERT_DIR="$BASE/acme"
-CERT_SERVICE="https://ssl.641666.xyz/generate"
 
 mkdir -p "$BASE"
 
@@ -265,11 +264,6 @@ cert_valid_name() {
     esac
 
     return 0
-}
-
-# base64url（无 padding）：URL 里传域名/IP 用
-cert_b64url() {
-    printf '%s' "$1" | base64 | tr -d '\r\n=' | tr '+/' '-_'
 }
 
 # 记住用户选的证书域名，下次运行沿用
@@ -1616,9 +1610,9 @@ generate_certificate() {
     echo
     echo "域名：$CERT_SNI"
 
-    # 私钥必须在本机生成：旧版优先向远程证书服务索取现成私钥，服务方
-    # 理论上可留存该私钥并冒充节点。现改为 openssl 本地生成优先，
-    # 远程服务只在 openssl 不可用且安装失败时兜底，并明确警告。
+    # 私钥只在本机生成，绝不向任何远程服务索取现成私钥：服务方
+    # 理论上可留存该私钥并冒充节点。openssl 不可用时明确报错中止，
+    # 保留原状态，不静默降级。
     command_exists openssl || {
         if [ "$OS_ID" = "alpine" ]; then
             apk add openssl >/dev/null 2>&1
@@ -1686,53 +1680,20 @@ EOF
         }
     fi
 
-    _CERT_GENERATED_LOCAL=0
-    if [ -s "$KEY" ] && [ -s "$CRT" ]; then
-        _CERT_GENERATED_LOCAL=1
-        printf '%s\n' "local" > "$CERT_ORIGIN_FILE" 2>/dev/null || true
-        chmod 600 "$CERT_ORIGIN_FILE" 2>/dev/null || true
-    fi
-
     if [ ! -s "$KEY" ] || [ ! -s "$CRT" ]; then
-        echo "[!] openssl 本地生成不可用，回退远程证书服务。"
-        echo "[!] 警告：该服务的私钥由远程生成，服务方理论上可留存；建议装好 openssl 后重新生成自签证书。"
-
-        # 域名经 base64url 编码后放在 d 参数，服务端会校验格式
-        CERT_ENC="$(cert_b64url "$CERT_SNI")"
-        CERT_JSON="$(curl -fsSL --max-time 30 "$CERT_SERVICE?d=$CERT_ENC" 2>/dev/null || true)"
-
-        if [ -n "$CERT_JSON" ]; then
-            printf '%s' "$CERT_JSON" | jq -r '.certificate_pem // empty' > "$CRT" 2>/dev/null
-            printf '%s' "$CERT_JSON" | jq -r '.private_key_pem // empty' > "$KEY" 2>/dev/null
-
-            # 服务端拒绝时返回 {"error": "..."}，把原因带给用户
-            if [ ! -s "$CRT" ] || [ ! -s "$KEY" ]; then
-                CERT_ERR="$(printf '%s' "$CERT_JSON" | jq -r '.error // empty' 2>/dev/null)"
-                [ -n "$CERT_ERR" ] && echo "[!] 证书服务拒绝：$CERT_ERR"
-                rm -f "$CRT" "$KEY"
-            fi
+        rm -f "$CRT" "$KEY"
+        if command_exists openssl; then
+            echo "[!] 本机自签证书生成失败，已中止，未写入新证书。" >&2
+            echo "    请检查磁盘空间与 $CERT_DIR 写权限后重试，或改用 acme 真证书 / 外部证书目录。" >&2
+        else
+            echo "[!] 本机无 openssl 且自动安装失败，无法生成自签证书，已中止。" >&2
+            echo "    请先安装 openssl 后重试，或改用 acme 真证书 / 外部证书目录。" >&2
         fi
-    fi
-
-    if [ ! -s "$KEY" ] || [ ! -s "$CRT" ]; then
-        echo "证书生成失败。"
         return 1
     fi
 
-    if [ "$_CERT_GENERATED_LOCAL" != "1" ] && command_exists openssl; then
-        if ! cert_validate_pair "$CRT" "$KEY" "$CERT_SNI"; then
-            rm -f "$CRT" "$KEY"
-            echo "远程证书未通过配对/SAN/有效期校验，已拒绝落盘。"
-            return 1
-        fi
-    fi
-
-    if [ "$_CERT_GENERATED_LOCAL" != "1" ]; then
-        # 走到这里说明用了远程兜底；标记来源，下次更新脚本时
-        # 若 openssl 可用会自动轮换为本机私钥。
-        printf '%s\n' "remote" > "$CERT_ORIGIN_FILE" 2>/dev/null || true
-        chmod 600 "$CERT_ORIGIN_FILE" 2>/dev/null || true
-    fi
+    printf '%s\n' "local" > "$CERT_ORIGIN_FILE" 2>/dev/null || true
+    chmod 600 "$CERT_ORIGIN_FILE" 2>/dev/null || true
 
     chmod 600 "$KEY"
     chmod 644 "$CRT"
@@ -1993,7 +1954,8 @@ cert_is_selfsigned() {
 }
 
 # 读取证书来源标记（generate_certificate / set_cert_dir 写入）：
-# local=本机生成，remote=远程证书服务兜底，external=外部目录。
+# local=本机生成，external=外部目录；remote 仅为旧版存量标记
+# （远程获取路径已删除，存量证书更新时轮换为本机生成，无 openssl 时保留）。
 # 文件缺失/为空/未知取值时输出空串，由调用方回退推断。
 cert_origin_value() {
     [ -f "$CERT_ORIGIN_FILE" ] || return 0
@@ -2412,6 +2374,9 @@ cert_menu() {
         echo "  域名：$CERT_SNI"
     else
         echo "当前：脚本自签证书（$CERT_SNI，客户端跳过验证或固定 PEM）"
+        if [ "$(cert_origin_value)" = "remote" ]; then
+            echo "  注意：当前证书为旧版远程获取，继续可用；更新脚本或重新生成时将换为本机生成（需更新订阅）。"
+        fi
     fi
 
     echo "  【证书操作】"
@@ -2705,13 +2670,12 @@ apply_vless_reality_profile() {
 #    用户手工改过的 dest（与证书域名不同）予以保留并落盘。
 # 2) 外部证书 SNI 错写修正：IP 证书旧版错填默认域名时按 IP SAN 修正；
 #    泛域名证书若现有 SNI 不被覆盖则警告人工处理，不猜主机名。
-# 3) 存量自签证书轮换：远程证书服务的私钥可能被服务方留存。
-#    以 cert-origin 来源标记判定：remote 必轮换（不受一次性标记
-#    .cert-rotated-41 拦截，远程兜底后生成的也算），local/external
+# 3) 存量自签证书轮换：旧版远程获取的私钥可能被服务方留存
+#    （该路径已删除）。以 cert-origin 来源标记判定：remote 必轮换
+#    （不受一次性标记 .cert-rotated-41 拦截），local/external
 #    不轮换（本机 RSA 回退生成也不误换指纹）；标记缺失/未知时才
-#    回退旧推断——非 EC P-384 的存量自签一次性轮换为本机生成
-#    （远程兜底本身保留，仅 openssl 不可用时使用，见
-#    generate_certificate）。
+#    回退旧推断——非 EC P-384 的存量自签一次性轮换为本机生成。
+#    无 openssl 时保留旧证书继续可用，不强制更换。
 migrate_cert_and_reality() {
     command_exists jq || return 0
     load_cert_source
@@ -2813,8 +2777,8 @@ migrate_cert_and_reality() {
     # --- 存量自签轮换（仅 --update-components 路径，SB_ROTATE_CERT=1） ---
     [ "${SB_ROTATE_CERT:-0}" = "1" ] || return 0
     _CERT_ORIGIN="$(cert_origin_value)"
-    # 一次性标记只拦截推断路径：来源明确为 remote 的证书即使在
-    # 标记落盘之后才由远程兜底生成，也必须轮换。
+    # 一次性标记只拦截推断路径：来源明确为旧版 remote 的证书
+    # 必须轮换为本机生成。
     if [ "$_CERT_ORIGIN" != "remote" ] && [ -f "$BASE/.cert-rotated-41" ]; then
         return 0
     fi
@@ -2834,7 +2798,7 @@ migrate_cert_and_reality() {
             return 0
             ;;
         remote)
-            # 远程来源：无论曲线是否为 P-384 都轮换为本机私钥。
+            # 旧版远程来源：无论曲线是否为 P-384 都轮换为本机私钥。
             ;;
         *)
             # 标记缺失/未知：回退旧推断。已是 EC P-384 视为上一版
@@ -2850,9 +2814,9 @@ migrate_cert_and_reality() {
     esac
     if ! command_exists openssl; then
         if [ "$_CERT_ORIGIN" = "remote" ]; then
-            echo "[!] 当前自签证书来自远程证书服务，但本机无 openssl，暂保留；装好 openssl 后更新脚本会自动轮换。"
+            echo "[!] 当前自签证书为旧版远程获取，但本机无 openssl，暂保留继续可用；装好 openssl 后更新脚本会自动轮换为本机生成。"
         else
-            echo "[!] 存量自签证书可能来自远程证书服务，但本机无 openssl，暂保留；装好 openssl 后更新脚本会自动轮换。"
+            echo "[!] 存量自签证书可能为旧版远程获取，但本机无 openssl，暂保留继续可用；装好 openssl 后更新脚本会自动轮换为本机生成。"
         fi
         return 0
     fi
@@ -2868,9 +2832,8 @@ migrate_cert_and_reality() {
     chmod 700 "$_BAK_DIR" 2>/dev/null || true
     rm -f "$CERT_CRT" "$CERT_KEY"
     if generate_certificate; then
-        # generate_certificate 在 openssl 可用时必然本地生成；万一
-        # 又落到远程兜底（来源仍为 remote）则不落一次性标记，
-        # 下次更新继续尝试轮换。
+        # generate_certificate 只在本机生成；来源标记已更新为
+        # local 时落一次性标记，避免重复轮换。
         if [ "$(cert_origin_value)" != "remote" ]; then
             printf '%s\n' "done" > "$BASE/.cert-rotated-41" 2>/dev/null || true
         fi
