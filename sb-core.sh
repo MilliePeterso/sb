@@ -415,29 +415,17 @@ sb_memory_tier
 
 GLOBAL_LOCK="$BASE/.global-operation.lock"
 GLOBAL_LOCK_HELD=0
-is_ancestor_of_me() {
-    _IA_PID="${1:-}"
-    [ -n "$_IA_PID" ] || return 1
-    [ -r "/proc/$_IA_PID/stat" ] || return 1
-    _IA_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    if [ -n "$_IA_START" ]; then
-        _IA_CUR="$(awk '{print $22}' "/proc/$_IA_PID/stat" 2>/dev/null || true)"
-        [ "$_IA_CUR" = "$_IA_START" ] || return 1
-    fi
-    _IA_P=$$
-    while [ "$_IA_P" -gt 1 ]; do
-        _IA_PP="$(awk '{print $4}' "/proc/$_IA_P/stat" 2>/dev/null || true)"
-        case "$_IA_PP" in ''|*[!0-9]*) return 1 ;; esac
-        [ "$_IA_PP" = "$_IA_PID" ] && return 0
-        [ "$_IA_PP" -gt 1 ] || return 1
-        _IA_P="$_IA_PP"
-    done
-    return 1
-}
+# 全局操作锁（.78 统一实现）：主脚本/面板/两生成器共用同一份文本。
+# 持有者写 pid+start+token 并 export 令牌，同步子进程凭令牌复用；
+# 后台守护拉起时清除令牌，不借血缘绕锁。stale 回收走 mv 核验，
+# 回收后重新 mkdir 并补写 token/export。等待上限 SB_GLOBAL_LOCK_WAIT
+# 秒（面板设 0 立即拒绝，其余默认 30）。
 global_lock_release() {
     [ "$GLOBAL_LOCK_HELD" = "1" ] || return 0
-    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
     _GLR_MY="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
     GLOBAL_LOCK_HELD=0
     if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
@@ -446,67 +434,95 @@ global_lock_release() {
     fi
 }
 global_lock_acquire() {
-    [ "${SB_GLOBAL_LOCK_HELD:-0}" = "1" ] && return 0
-    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-           ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            return 1
-        fi
-        _GL_TOKEN="$$:$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            return 1
-        fi
-        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
-        GLOBAL_LOCK_HELD=1
-        trap 'global_lock_release' EXIT
-        trap 'exit 130' INT
-        trap 'exit 143' TERM
-        return 0
-    fi
-    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    if [ "$_GL_PID" = "$$" ]; then return 0; fi
-    if [ -f "$GLOBAL_LOCK/token" ]; then
-        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' \r\n')"
-        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then return 0; fi
-    elif [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
-    _GL_TRY=0
+    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    _GL_WAIT_MAX="${SB_GLOBAL_LOCK_WAIT:-30}"
+    case "$_GL_WAIT_MAX" in ''|*[!0-9]*) _GL_WAIT_MAX=30 ;; esac
+    _GL_WAITED=0
+    _GL_EMPTY=0
+    _GL_LOOP=0
     while :; do
-        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
-            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
-            if [ "$_GL_CUR" = "$_GL_START" ]; then
-                _GL_TRY=$((_GL_TRY + 1))
-                [ "$_GL_TRY" -gt 30 ] && return 1
-                sleep 1
-                continue
-            fi
-        fi
-        _GL_TRY=$((_GL_TRY + 1))
-        if [ "$_GL_TRY" -gt 5 ]; then
-            _GL_NOW="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-            _GL_NOWS="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-            if [ "$_GL_NOW" = "$_GL_PID" ] && [ "$_GL_NOWS" = "$_GL_START" ]; then
-                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            fi
-            _GL_TRY=0
-        else
-            sleep 1
-        fi
+        _GL_LOOP=$((_GL_LOOP + 1))
+        [ "$_GL_LOOP" -gt 180 ] && return 1
         if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-            if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-               ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+            _GL_TOKEN="$$:$_GL_MY_START"
+            if ! printf '%s
+' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+               ! printf '%s
+' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null ||
+               ! printf '%s
+' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
                 rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
                 return 1
             fi
+            SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
             GLOBAL_LOCK_HELD=1
             trap 'global_lock_release' EXIT
             trap 'exit 130' INT
             trap 'exit 143' TERM
             return 0
+        fi
+        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' 
+')"
+        if [ "$_GL_PID" = "$$" ] && [ -n "$_GL_MY_START" ] && [ "$_GL_START" = "$_GL_MY_START" ]; then
+            SB_GLOBAL_LOCK_TOKEN="$$:$_GL_MY_START"; export SB_GLOBAL_LOCK_TOKEN
+            GLOBAL_LOCK_HELD=1
+            trap 'global_lock_release' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            return 0
+        fi
+        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ -n "$_GL_TFILE" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then
+            return 0
+        fi
+        case "$_GL_PID" in ''|*[!0-9]*) _GL_PID="" ;; esac
+        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
+            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+            if [ -n "$_GL_CUR" ] && [ "$_GL_CUR" = "$_GL_START" ]; then
+                _GL_EMPTY=0
+                if [ "$_GL_WAITED" -ge "$_GL_WAIT_MAX" ]; then
+                    echo "[!] 全局操作锁正被使用（PID $_GL_PID），请稍后重试。" >&2
+                    return 1
+                fi
+                sleep 1
+                _GL_WAITED=$((_GL_WAITED + 1))
+                continue
+            fi
+        fi
+        if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
+            _GL_EMPTY=$((_GL_EMPTY + 1))
+            if [ "$_GL_EMPTY" -le 5 ]; then
+                sleep 1
+                continue
+            fi
+        fi
+        _GL_PID2="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+        _GL_START2="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+        if [ "$_GL_PID2" != "$_GL_PID" ] || [ "$_GL_START2" != "$_GL_START" ]; then
+            sleep 1
+            continue
+        fi
+        _GL_STALE="$GLOBAL_LOCK.stale.$$"
+        rm -rf "$_GL_STALE" 2>/dev/null || true
+        if mv "$GLOBAL_LOCK" "$_GL_STALE" 2>/dev/null; then
+            _GL_MP="$(cat "$_GL_STALE/pid" 2>/dev/null | tr -d ' 
+')"
+            _GL_MS="$(cat "$_GL_STALE/start" 2>/dev/null | tr -d ' 
+')"
+            if [ "$_GL_MP" = "$_GL_PID" ] && [ "$_GL_MS" = "$_GL_START" ]; then
+                rm -rf "$_GL_STALE" 2>/dev/null || true
+                _GL_EMPTY=0
+            else
+                mv "$_GL_STALE" "$GLOBAL_LOCK" 2>/dev/null || true
+                sleep 1
+            fi
+        else
+            sleep 1
         fi
     done
 }
@@ -562,7 +578,7 @@ prune_auto_backups() {
 # \$ 保证生成/保存时不展开，续期执行时才求值。acme.sh 包装器生成的
 # reloadcmd 与此保持同形，存量配置靠 migrate_acme_reloadcmd 迁移。
 sb_acme_reloadcmd() {
-    printf '%s' "if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi; if pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1 && [ -x $BASE/generate-links.sh ]; then if $BASE/generate-links.sh >/dev/null 2>&1; then rm -f $BASE/.cert-pin-dirty; else : > $BASE/.cert-pin-dirty; fi; else : > $BASE/.cert-pin-dirty; fi"
+    printf '%s' "if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi; if pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1 && [ -x $BASE/generate-links.sh ]; then if $BASE/generate-links.sh >/dev/null 2>&1; then rm -f $BASE/.cert-pin-dirty $BASE/.cert-pin-dirty.state; else date +%s > $BASE/.cert-pin-dirty; rm -f $BASE/.cert-pin-dirty.state; fi; else date +%s > $BASE/.cert-pin-dirty; rm -f $BASE/.cert-pin-dirty.state; fi"
 }
 
 # 存量迁移：重写 ~/.acme.sh 域名配置里本脚本烘焙的旧 reloadcmd
@@ -4244,29 +4260,17 @@ ye() {
 # 传 SB_GEN_LOCK_HELD=1 跳过重复加锁。
 GLOBAL_LOCK="$BASE/.global-operation.lock"
 GLOBAL_LOCK_HELD=0
-is_ancestor_of_me() {
-    _IA_PID="${1:-}"
-    [ -n "$_IA_PID" ] || return 1
-    [ -r "/proc/$_IA_PID/stat" ] || return 1
-    _IA_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    if [ -n "$_IA_START" ]; then
-        _IA_CUR="$(awk '{print $22}' "/proc/$_IA_PID/stat" 2>/dev/null || true)"
-        [ "$_IA_CUR" = "$_IA_START" ] || return 1
-    fi
-    _IA_P=$$
-    while [ "$_IA_P" -gt 1 ]; do
-        _IA_PP="$(awk '{print $4}' "/proc/$_IA_P/stat" 2>/dev/null || true)"
-        case "$_IA_PP" in ''|*[!0-9]*) return 1 ;; esac
-        [ "$_IA_PP" = "$_IA_PID" ] && return 0
-        [ "$_IA_PP" -gt 1 ] || return 1
-        _IA_P="$_IA_PP"
-    done
-    return 1
-}
+# 全局操作锁（.78 统一实现）：主脚本/面板/两生成器共用同一份文本。
+# 持有者写 pid+start+token 并 export 令牌，同步子进程凭令牌复用；
+# 后台守护拉起时清除令牌，不借血缘绕锁。stale 回收走 mv 核验，
+# 回收后重新 mkdir 并补写 token/export。等待上限 SB_GLOBAL_LOCK_WAIT
+# 秒（面板设 0 立即拒绝，其余默认 30）。
 global_lock_release() {
     [ "$GLOBAL_LOCK_HELD" = "1" ] || return 0
-    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
     _GLR_MY="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
     GLOBAL_LOCK_HELD=0
     if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
@@ -4275,67 +4279,95 @@ global_lock_release() {
     fi
 }
 global_lock_acquire() {
-    [ "${SB_GLOBAL_LOCK_HELD:-0}" = "1" ] && return 0
-    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-           ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            return 1
-        fi
-        _GL_TOKEN="$$:$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            return 1
-        fi
-        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
-        GLOBAL_LOCK_HELD=1
-        trap 'global_lock_release' EXIT
-        trap 'exit 130' INT
-        trap 'exit 143' TERM
-        return 0
-    fi
-    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    if [ "$_GL_PID" = "$$" ]; then return 0; fi
-    if [ -f "$GLOBAL_LOCK/token" ]; then
-        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' \r\n')"
-        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then return 0; fi
-    elif [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
-    _GL_TRY=0
+    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    _GL_WAIT_MAX="${SB_GLOBAL_LOCK_WAIT:-30}"
+    case "$_GL_WAIT_MAX" in ''|*[!0-9]*) _GL_WAIT_MAX=30 ;; esac
+    _GL_WAITED=0
+    _GL_EMPTY=0
+    _GL_LOOP=0
     while :; do
-        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
-            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
-            if [ "$_GL_CUR" = "$_GL_START" ]; then
-                _GL_TRY=$((_GL_TRY + 1))
-                [ "$_GL_TRY" -gt 30 ] && return 1
-                sleep 1
-                continue
-            fi
-        fi
-        _GL_TRY=$((_GL_TRY + 1))
-        if [ "$_GL_TRY" -gt 5 ]; then
-            _GL_NOW="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-            _GL_NOWS="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-            if [ "$_GL_NOW" = "$_GL_PID" ] && [ "$_GL_NOWS" = "$_GL_START" ]; then
-                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            fi
-            _GL_TRY=0
-        else
-            sleep 1
-        fi
+        _GL_LOOP=$((_GL_LOOP + 1))
+        [ "$_GL_LOOP" -gt 180 ] && return 1
         if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-            if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-               ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+            _GL_TOKEN="$$:$_GL_MY_START"
+            if ! printf '%s
+' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+               ! printf '%s
+' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null ||
+               ! printf '%s
+' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
                 rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
                 return 1
             fi
+            SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
             GLOBAL_LOCK_HELD=1
             trap 'global_lock_release' EXIT
             trap 'exit 130' INT
             trap 'exit 143' TERM
             return 0
+        fi
+        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' 
+')"
+        if [ "$_GL_PID" = "$$" ] && [ -n "$_GL_MY_START" ] && [ "$_GL_START" = "$_GL_MY_START" ]; then
+            SB_GLOBAL_LOCK_TOKEN="$$:$_GL_MY_START"; export SB_GLOBAL_LOCK_TOKEN
+            GLOBAL_LOCK_HELD=1
+            trap 'global_lock_release' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            return 0
+        fi
+        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ -n "$_GL_TFILE" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then
+            return 0
+        fi
+        case "$_GL_PID" in ''|*[!0-9]*) _GL_PID="" ;; esac
+        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
+            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+            if [ -n "$_GL_CUR" ] && [ "$_GL_CUR" = "$_GL_START" ]; then
+                _GL_EMPTY=0
+                if [ "$_GL_WAITED" -ge "$_GL_WAIT_MAX" ]; then
+                    echo "[!] 全局操作锁正被使用（PID $_GL_PID），请稍后重试。" >&2
+                    return 1
+                fi
+                sleep 1
+                _GL_WAITED=$((_GL_WAITED + 1))
+                continue
+            fi
+        fi
+        if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
+            _GL_EMPTY=$((_GL_EMPTY + 1))
+            if [ "$_GL_EMPTY" -le 5 ]; then
+                sleep 1
+                continue
+            fi
+        fi
+        _GL_PID2="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+        _GL_START2="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+        if [ "$_GL_PID2" != "$_GL_PID" ] || [ "$_GL_START2" != "$_GL_START" ]; then
+            sleep 1
+            continue
+        fi
+        _GL_STALE="$GLOBAL_LOCK.stale.$$"
+        rm -rf "$_GL_STALE" 2>/dev/null || true
+        if mv "$GLOBAL_LOCK" "$_GL_STALE" 2>/dev/null; then
+            _GL_MP="$(cat "$_GL_STALE/pid" 2>/dev/null | tr -d ' 
+')"
+            _GL_MS="$(cat "$_GL_STALE/start" 2>/dev/null | tr -d ' 
+')"
+            if [ "$_GL_MP" = "$_GL_PID" ] && [ "$_GL_MS" = "$_GL_START" ]; then
+                rm -rf "$_GL_STALE" 2>/dev/null || true
+                _GL_EMPTY=0
+            else
+                mv "$_GL_STALE" "$GLOBAL_LOCK" 2>/dev/null || true
+                sleep 1
+            fi
+        else
+            sleep 1
         fi
     done
 }
@@ -5565,6 +5597,78 @@ show_subscription_info() {
 # Service
 # ==========================================================
 
+# ACME pin dirty 重试（.78）：续期后链接/pin 刷新失败时由 reloadcmd
+# 写 dirty 标记（内容为代次时间戳），本 helper 由 systemd timer 或
+# 非 systemd 的 SUB_WATCHDOG cron 每分钟调用，带退避重试 generate-links。
+# 成功后仅当标记内容未变才清除，避免清掉重试期间新写入的标记。
+install_cert_pin_retry() {
+    _CPR_TMP="$BASE/cert-pin-retry.sh.tmp.$$"
+    rm -f "$_CPR_TMP"
+    cat > "$_CPR_TMP" <<CPR_EOF
+#!/bin/sh
+BASE=$BASE
+unset SB_GLOBAL_LOCK_TOKEN
+DIRTY="\$BASE/.cert-pin-dirty"
+STATE="\$BASE/.cert-pin-dirty.state"
+LOCK="\$BASE/.cert-pin-retry.lock"
+[ -f "\$DIRTY" ] || { rm -f "\$STATE"; exit 0; }
+pgrep -f ^$BIN >/dev/null 2>&1 || exit 0
+[ -x "\$BASE/generate-links.sh" ] || exit 0
+if ! mkdir "\$LOCK" 2>/dev/null; then
+    _LP="\$(cat "\$LOCK/pid" 2>/dev/null | tr -d ' \\r\\n')"
+    case "\$_LP" in ''|*[!0-9]*) _LP="" ;; esac
+    if [ -n "\$_LP" ] && [ -r "/proc/\$_LP/stat" ]; then exit 0; fi
+    rm -rf "\$LOCK" 2>/dev/null || true
+    mkdir "\$LOCK" 2>/dev/null || exit 0
+fi
+printf '%s\\n' "\$\$" > "\$LOCK/pid" 2>/dev/null || true
+trap 'rm -rf "\$LOCK" 2>/dev/null || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+_ATT=0
+_NEXT=0
+if [ -f "\$STATE" ]; then
+    _ATT="\$(sed -n 's/^ATTEMPTS=//p' "\$STATE" 2>/dev/null | head -n 1 | tr -d ' \\r\\n')"
+    _NEXT="\$(sed -n 's/^NEXT=//p' "\$STATE" 2>/dev/null | head -n 1 | tr -d ' \\r\\n')"
+fi
+case "\$_ATT" in ''|*[!0-9]*) _ATT=0 ;; esac
+case "\$_NEXT" in ''|*[!0-9]*) _NEXT=0 ;; esac
+_NOW="\$(date +%s 2>/dev/null)"
+case "\$_NOW" in ''|*[!0-9]*) _NOW=0 ;; esac
+[ "\$_NOW" -lt "\$_NEXT" ] && exit 0
+_GEN="\$(cat "\$DIRTY" 2>/dev/null)"
+if "\$BASE/generate-links.sh" >/dev/null 2>&1; then
+    if [ "\$(cat "\$DIRTY" 2>/dev/null)" = "\$_GEN" ]; then
+        rm -f "\$DIRTY" "\$STATE"
+    fi
+    exit 0
+fi
+_ATT=\$((_ATT + 1))
+case "\$_ATT" in
+    1) _DELAY=1 ;;
+    2) _DELAY=2 ;;
+    3) _DELAY=4 ;;
+    4) _DELAY=8 ;;
+    5) _DELAY=16 ;;
+    6) _DELAY=32 ;;
+    *) _DELAY=60 ;;
+esac
+printf 'ATTEMPTS=%s\\nNEXT=%s\\n' "\$_ATT" "\$((_NOW + _DELAY * 60))" > "\$STATE.tmp.\$\$" 2>/dev/null &&
+    mv -f "\$STATE.tmp.\$\$" "\$STATE" 2>/dev/null || rm -f "\$STATE.tmp.\$\$"
+exit 0
+CPR_EOF
+    if [ ! -s "$_CPR_TMP" ] || ! sh -n "$_CPR_TMP" 2>/dev/null || ! chmod 755 "$_CPR_TMP" 2>/dev/null; then
+        rm -f "$_CPR_TMP"
+        echo "[!] 无法安装证书 pin 重试脚本。" >&2
+        return 1
+    fi
+    mv -f "$_CPR_TMP" "$BASE/cert-pin-retry.sh" || {
+        rm -f "$_CPR_TMP"
+        echo "[!] 无法替换证书 pin 重试脚本。" >&2
+        return 1
+    }
+}
+
 install_cron_autostart() {
 
     _ICA_WITH_REBOOT="${1:-1}"
@@ -5573,7 +5677,7 @@ install_cron_autostart() {
     CRON_LINE="@reboot $BASE/sing-box-start.sh > /dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo $SB_OOM_ADJ) > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null"
     WATCHDOG="* * * * * MP=\$(cat $BASE/.maintenance 2>/dev/null); if [ -n \"\$MP\" ] && grep -qaE 'sb.sh|sing-box-manager|block-cn' /proc/\$MP/cmdline 2>/dev/null; then :; elif pgrep -f ^$BIN >/dev/null 2>&1; then :; else { $BASE/sing-box-start.sh > /dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo $SB_OOM_ADJ) > /proc/\$(pgrep -f ^$BIN | head -1)/oom_score_adj 2>/dev/null; }; fi"
     SUB_CRON="@reboot $SUB_SCRIPT > /dev/null 2>&1 &"
-    SUB_WATCHDOG="* * * * * MP=\$(cat $BASE/.maintenance 2>/dev/null); if [ -n \"\$MP\" ] && grep -qaE 'sb.sh|sing-box-manager|block-cn' /proc/\$MP/cmdline 2>/dev/null; then :; elif pgrep -f $SUB_SCRIPT >/dev/null 2>&1; then :; else { $SUB_SCRIPT > /dev/null 2>&1 & }; fi; if [ -f $BASE/.cert-pin-dirty ] && pgrep -f ^$BIN >/dev/null 2>&1; then [ -x $BASE/generate-links.sh ] && $BASE/generate-links.sh >/dev/null 2>&1 && rm -f $BASE/.cert-pin-dirty; fi"
+    SUB_WATCHDOG="* * * * * MP=\$(cat $BASE/.maintenance 2>/dev/null); if [ -n \"\$MP\" ] && grep -qaE 'sb.sh|sing-box-manager|block-cn' /proc/\$MP/cmdline 2>/dev/null; then :; elif pgrep -f $SUB_SCRIPT >/dev/null 2>&1; then :; else { $SUB_SCRIPT > /dev/null 2>&1 & }; fi; [ -x $BASE/cert-pin-retry.sh ] && $BASE/cert-pin-retry.sh >/dev/null 2>&1"
 
     (
         crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" || true
@@ -5588,6 +5692,7 @@ install_service() {
 
     sb_memory_tier
     install_subscription_support || return 1
+    install_cert_pin_retry || return 1
 
     # 运行时读取内存档位：升降配后不必重装 systemd/cron/local.d。
     _START_TMP="$BASE/sing-box-start.sh.tmp.$$"
@@ -5666,8 +5771,8 @@ SBSTART
 
         # Alpine 64MB 内存下 OpenRC 容易出问题，改用 crontab 开机自启（参考部署指南 2.5）
         rm -f /etc/init.d/sing-box
-        rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service
-        rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service
+        rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service /etc/systemd/system/sing-box-cert-pin-retry.service /etc/systemd/system/sing-box-cert-pin-retry.timer
+        rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service /etc/systemd/system/timers.target.wants/sing-box-cert-pin-retry.timer
 
         _ALPINE_USE_LOCAL=0
         if [ -x /etc/init.d/local ] && command_exists rc-update; then
@@ -5756,16 +5861,40 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
 
+        cat > /etc/systemd/system/sing-box-cert-pin-retry.service <<EOF
+[Unit]
+Description=sing-box certificate pin link retry
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=$BASE/cert-pin-retry.sh
+EOF
+
+        cat > /etc/systemd/system/sing-box-cert-pin-retry.timer <<EOF
+[Unit]
+Description=Retry sing-box certificate pin link refresh
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+Unit=sing-box-cert-pin-retry.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
         systemctl daemon-reload
         systemctl enable sing-box sing-box-sub >/dev/null 2>&1
+        systemctl enable --now sing-box-cert-pin-retry.timer >/dev/null 2>&1 || true
         if command_exists crontab; then
-            crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | crontab - 2>/dev/null || true
+            crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || true
         fi
     else
 
         # 无 systemd 时清掉残留的 systemd 入口，避免以后 systemd 启动后与 cron 重复拉起服务
-        rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service
-        rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service
+        rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service /etc/systemd/system/sing-box-cert-pin-retry.service /etc/systemd/system/sing-box-cert-pin-retry.timer
+        rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service /etc/systemd/system/timers.target.wants/sing-box-cert-pin-retry.timer
 
         if install_cron_autostart; then
             if command_exists crond && ! pgrep -x crond >/dev/null 2>&1; then
@@ -11410,95 +11539,122 @@ if [ "${1:-}" = "--refresh-script" ]; then
     exit $?
 fi
 
-# 管理面板全局操作锁：阻止两个交互面板同时修改配置。
+# 管理面板全局操作锁：阻止两个交互面板同时修改配置。面板不等待、
+# 不继承父进程令牌（嵌套面板应被拒绝，子进程由本面板 acquire 后 export）。
+SB_GLOBAL_LOCK_WAIT=0
+unset SB_GLOBAL_LOCK_TOKEN
 GLOBAL_LOCK="$BASE/.global-operation.lock"
-global_lock_acquire() {
-    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
-    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-           ! printf '%s\n' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            echo "[!] 无法写入全局操作锁，已拒绝本次操作。" >&2
-            return 1
-        fi
-        _GL_TOKEN="$$:$_GL_MY_START"
-        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            echo "[!] 无法写入全局操作锁令牌，已拒绝本次操作。" >&2
-            return 1
-        fi
-        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
-        return 0
-    fi
-    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    if [ "$_GL_PID" = "$$" ] && [ -n "$_GL_MY_START" ] && [ "$_GL_START" = "$_GL_MY_START" ]; then
-        return 0
-    fi
-    if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
-        _GL_EMPTY_WAIT=0
-        while [ "$_GL_EMPTY_WAIT" -lt 5 ]; do
-            sleep 1
-            _GL_EMPTY_WAIT=$((_GL_EMPTY_WAIT + 1))
-            _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-            _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-            if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ]; then
-                break
-            fi
-        done
-        # 空 pid/start 超过 5 秒，按陈旧锁继续走下面的复核/回收流程。
-    fi
-    if [ -r "/proc/$_GL_PID/stat" ]; then
-        _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
-        if [ -n "$_GL_CUR" ] && [ "$_GL_CUR" = "$_GL_START" ]; then
-            echo "[!] 另一个管理面板正在操作（PID $_GL_PID），请稍后重试。" >&2
-            return 1
-        fi
-    fi
-    _GL_PID2="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GL_START2="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    if [ "$_GL_PID2" = "$_GL_PID" ] && [ "$_GL_START2" = "$_GL_START" ]; then
-        _GL_STALE="$GLOBAL_LOCK.stale.$$"
-        rm -rf "$_GL_STALE" 2>/dev/null || true
-        if mv "$GLOBAL_LOCK" "$_GL_STALE" 2>/dev/null; then
-            _GL_MP="$(cat "$_GL_STALE/pid" 2>/dev/null | tr -d ' \r\n')"
-            _GL_MS="$(cat "$_GL_STALE/start" 2>/dev/null | tr -d ' \r\n')"
-            if [ "$_GL_MP" = "$_GL_PID" ] && [ "$_GL_MS" = "$_GL_START" ]; then
-                rm -rf "$_GL_STALE" 2>/dev/null || true
-            else
-                mv "$_GL_STALE" "$GLOBAL_LOCK" 2>/dev/null || true
-                echo "[!] 全局操作锁正被使用，请稍后重试。" >&2
-                return 1
-            fi
-        fi
-    fi
-    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-           ! printf '%s\n' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            echo "[!] 无法写入全局操作锁，已拒绝本次操作。" >&2
-            return 1
-        fi
-        _GL_TOKEN="$$:$_GL_MY_START"
-        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            echo "[!] 无法写入全局操作锁令牌，已拒绝本次操作。" >&2
-            return 1
-        fi
-        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
-        return 0
-    fi
-    echo "[!] 未能取得全局操作锁，请稍后重试。" >&2
-    return 1
-}
+GLOBAL_LOCK_HELD=0
+# 全局操作锁（.78 统一实现）：主脚本/面板/两生成器共用同一份文本。
+# 持有者写 pid+start+token 并 export 令牌，同步子进程凭令牌复用；
+# 后台守护拉起时清除令牌，不借血缘绕锁。stale 回收走 mv 核验，
+# 回收后重新 mkdir 并补写 token/export。等待上限 SB_GLOBAL_LOCK_WAIT
+# 秒（面板设 0 立即拒绝，其余默认 30）。
 global_lock_release() {
-    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
-    if [ "$_GL_PID" = "$$" ] && { [ -z "$_GL_START" ] || [ "$_GL_START" = "$_GL_MY_START" ]; }; then
+    [ "$GLOBAL_LOCK_HELD" = "1" ] || return 0
+    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+    _GLR_MY="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    GLOBAL_LOCK_HELD=0
+    if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
         rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
         unset SB_GLOBAL_LOCK_TOKEN
     fi
+}
+global_lock_acquire() {
+    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    _GL_WAIT_MAX="${SB_GLOBAL_LOCK_WAIT:-30}"
+    case "$_GL_WAIT_MAX" in ''|*[!0-9]*) _GL_WAIT_MAX=30 ;; esac
+    _GL_WAITED=0
+    _GL_EMPTY=0
+    _GL_LOOP=0
+    while :; do
+        _GL_LOOP=$((_GL_LOOP + 1))
+        [ "$_GL_LOOP" -gt 180 ] && return 1
+        if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+            _GL_TOKEN="$$:$_GL_MY_START"
+            if ! printf '%s
+' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+               ! printf '%s
+' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null ||
+               ! printf '%s
+' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
+                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+                return 1
+            fi
+            SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
+            GLOBAL_LOCK_HELD=1
+            trap 'global_lock_release' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            return 0
+        fi
+        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' 
+')"
+        if [ "$_GL_PID" = "$$" ] && [ -n "$_GL_MY_START" ] && [ "$_GL_START" = "$_GL_MY_START" ]; then
+            SB_GLOBAL_LOCK_TOKEN="$$:$_GL_MY_START"; export SB_GLOBAL_LOCK_TOKEN
+            GLOBAL_LOCK_HELD=1
+            trap 'global_lock_release' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            return 0
+        fi
+        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ -n "$_GL_TFILE" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then
+            return 0
+        fi
+        case "$_GL_PID" in ''|*[!0-9]*) _GL_PID="" ;; esac
+        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
+            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+            if [ -n "$_GL_CUR" ] && [ "$_GL_CUR" = "$_GL_START" ]; then
+                _GL_EMPTY=0
+                if [ "$_GL_WAITED" -ge "$_GL_WAIT_MAX" ]; then
+                    echo "[!] 全局操作锁正被使用（PID $_GL_PID），请稍后重试。" >&2
+                    return 1
+                fi
+                sleep 1
+                _GL_WAITED=$((_GL_WAITED + 1))
+                continue
+            fi
+        fi
+        if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
+            _GL_EMPTY=$((_GL_EMPTY + 1))
+            if [ "$_GL_EMPTY" -le 5 ]; then
+                sleep 1
+                continue
+            fi
+        fi
+        _GL_PID2="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+        _GL_START2="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+        if [ "$_GL_PID2" != "$_GL_PID" ] || [ "$_GL_START2" != "$_GL_START" ]; then
+            sleep 1
+            continue
+        fi
+        _GL_STALE="$GLOBAL_LOCK.stale.$$"
+        rm -rf "$_GL_STALE" 2>/dev/null || true
+        if mv "$GLOBAL_LOCK" "$_GL_STALE" 2>/dev/null; then
+            _GL_MP="$(cat "$_GL_STALE/pid" 2>/dev/null | tr -d ' 
+')"
+            _GL_MS="$(cat "$_GL_STALE/start" 2>/dev/null | tr -d ' 
+')"
+            if [ "$_GL_MP" = "$_GL_PID" ] && [ "$_GL_MS" = "$_GL_START" ]; then
+                rm -rf "$_GL_STALE" 2>/dev/null || true
+                _GL_EMPTY=0
+            else
+                mv "$_GL_STALE" "$GLOBAL_LOCK" 2>/dev/null || true
+                sleep 1
+            fi
+        else
+            sleep 1
+        fi
+    done
 }
 
 # 首屏先用本地/缓存信息，网络检测放后台，避免进入菜单前等待
@@ -11728,12 +11884,12 @@ while :; do
                 service_stop 2>/dev/null || true
                 # 卸载窗口先写维护锁并移除 watchdog，防止 cron 在删二进制/配置期间拉起服务。
                 printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null || true
-                crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -v "block-cn.sh" | crontab - 2>/dev/null || true
+                crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -v "block-cn.sh" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || true
                 if systemd_running; then
-                    systemctl disable sing-box sing-box-sub sing-box-argo 2>/dev/null || true
+                    systemctl disable sing-box sing-box-sub sing-box-argo sing-box-cert-pin-retry.timer 2>/dev/null || true
                 fi
-                rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service /etc/systemd/system/sing-box-argo.service
-                rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service /etc/systemd/system/multi-user.target.wants/sing-box-argo.service
+                rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service /etc/systemd/system/sing-box-argo.service /etc/systemd/system/sing-box-cert-pin-retry.service /etc/systemd/system/sing-box-cert-pin-retry.timer
+                rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service /etc/systemd/system/multi-user.target.wants/sing-box-argo.service /etc/systemd/system/timers.target.wants/sing-box-cert-pin-retry.timer
                 if systemd_running; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
                 rm -f /etc/init.d/sing-box /etc/local.d/sing-box.start
                 uninstall_acme_state
@@ -11756,20 +11912,23 @@ while :; do
                 uninstall_acme_state
 
                 if systemd_running; then
-                    systemctl disable sing-box sing-box-sub sing-box-argo 2>/dev/null || true
+                    systemctl disable sing-box sing-box-sub sing-box-argo sing-box-cert-pin-retry.timer 2>/dev/null || true
                 fi
                 rm -f /etc/systemd/system/sing-box.service
                 rm -f /etc/systemd/system/sing-box-sub.service
                 rm -f /etc/systemd/system/sing-box-argo.service
+                rm -f /etc/systemd/system/sing-box-cert-pin-retry.service
+                rm -f /etc/systemd/system/sing-box-cert-pin-retry.timer
                 rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service
                 rm -f /etc/systemd/system/multi-user.target.wants/sing-box-sub.service
                 rm -f /etc/systemd/system/multi-user.target.wants/sing-box-argo.service
+                rm -f /etc/systemd/system/timers.target.wants/sing-box-cert-pin-retry.timer
                 if systemd_running; then
                     systemctl daemon-reload
                 fi
                 rm -f /etc/init.d/sing-box
                 rm -f /etc/local.d/sing-box.start
-                crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -v "block-cn.sh" | crontab - 2>/dev/null || true
+                crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -v "block-cn.sh" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || true
 
                 exit 0
             fi
@@ -11900,29 +12059,17 @@ ye() {
 # 并发锁（.50）：与 generate-subscription 共用，防同时刷新互相删文件
 GLOBAL_LOCK="$BASE/.global-operation.lock"
 GLOBAL_LOCK_HELD=0
-is_ancestor_of_me() {
-    _IA_PID="${1:-}"
-    [ -n "$_IA_PID" ] || return 1
-    [ -r "/proc/$_IA_PID/stat" ] || return 1
-    _IA_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    if [ -n "$_IA_START" ]; then
-        _IA_CUR="$(awk '{print $22}' "/proc/$_IA_PID/stat" 2>/dev/null || true)"
-        [ "$_IA_CUR" = "$_IA_START" ] || return 1
-    fi
-    _IA_P=$$
-    while [ "$_IA_P" -gt 1 ]; do
-        _IA_PP="$(awk '{print $4}' "/proc/$_IA_P/stat" 2>/dev/null || true)"
-        case "$_IA_PP" in ''|*[!0-9]*) return 1 ;; esac
-        [ "$_IA_PP" = "$_IA_PID" ] && return 0
-        [ "$_IA_PP" -gt 1 ] || return 1
-        _IA_P="$_IA_PP"
-    done
-    return 1
-}
+# 全局操作锁（.78 统一实现）：主脚本/面板/两生成器共用同一份文本。
+# 持有者写 pid+start+token 并 export 令牌，同步子进程凭令牌复用；
+# 后台守护拉起时清除令牌，不借血缘绕锁。stale 回收走 mv 核验，
+# 回收后重新 mkdir 并补写 token/export。等待上限 SB_GLOBAL_LOCK_WAIT
+# 秒（面板设 0 立即拒绝，其余默认 30）。
 global_lock_release() {
     [ "$GLOBAL_LOCK_HELD" = "1" ] || return 0
-    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
     _GLR_MY="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
     GLOBAL_LOCK_HELD=0
     if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
@@ -11931,67 +12078,95 @@ global_lock_release() {
     fi
 }
 global_lock_acquire() {
-    [ "${SB_GLOBAL_LOCK_HELD:-0}" = "1" ] && return 0
-    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-           ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            return 1
-        fi
-        _GL_TOKEN="$$:$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-        if ! printf '%s\n' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
-            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            return 1
-        fi
-        SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
-        GLOBAL_LOCK_HELD=1
-        trap 'global_lock_release' EXIT
-        trap 'exit 130' INT
-        trap 'exit 143' TERM
-        return 0
-    fi
-    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-    if [ "$_GL_PID" = "$$" ]; then return 0; fi
-    if [ -f "$GLOBAL_LOCK/token" ]; then
-        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' \r\n')"
-        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then return 0; fi
-    elif [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
-    _GL_TRY=0
+    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    _GL_WAIT_MAX="${SB_GLOBAL_LOCK_WAIT:-30}"
+    case "$_GL_WAIT_MAX" in ''|*[!0-9]*) _GL_WAIT_MAX=30 ;; esac
+    _GL_WAITED=0
+    _GL_EMPTY=0
+    _GL_LOOP=0
     while :; do
-        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
-            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
-            if [ "$_GL_CUR" = "$_GL_START" ]; then
-                _GL_TRY=$((_GL_TRY + 1))
-                [ "$_GL_TRY" -gt 30 ] && return 1
-                sleep 1
-                continue
-            fi
-        fi
-        _GL_TRY=$((_GL_TRY + 1))
-        if [ "$_GL_TRY" -gt 5 ]; then
-            _GL_NOW="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-            _GL_NOWS="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-            if [ "$_GL_NOW" = "$_GL_PID" ] && [ "$_GL_NOWS" = "$_GL_START" ]; then
-                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
-            fi
-            _GL_TRY=0
-        else
-            sleep 1
-        fi
+        _GL_LOOP=$((_GL_LOOP + 1))
+        [ "$_GL_LOOP" -gt 180 ] && return 1
         if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
-            if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
-               ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+            _GL_TOKEN="$$:$_GL_MY_START"
+            if ! printf '%s
+' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+               ! printf '%s
+' "$_GL_MY_START" > "$GLOBAL_LOCK/start" 2>/dev/null ||
+               ! printf '%s
+' "$_GL_TOKEN" > "$GLOBAL_LOCK/token" 2>/dev/null; then
                 rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
                 return 1
             fi
+            SB_GLOBAL_LOCK_TOKEN="$_GL_TOKEN"; export SB_GLOBAL_LOCK_TOKEN
             GLOBAL_LOCK_HELD=1
             trap 'global_lock_release' EXIT
             trap 'exit 130' INT
             trap 'exit 143' TERM
             return 0
+        fi
+        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+        _GL_TFILE="$(cat "$GLOBAL_LOCK/token" 2>/dev/null | tr -d ' 
+')"
+        if [ "$_GL_PID" = "$$" ] && [ -n "$_GL_MY_START" ] && [ "$_GL_START" = "$_GL_MY_START" ]; then
+            SB_GLOBAL_LOCK_TOKEN="$$:$_GL_MY_START"; export SB_GLOBAL_LOCK_TOKEN
+            GLOBAL_LOCK_HELD=1
+            trap 'global_lock_release' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            return 0
+        fi
+        if [ -n "${SB_GLOBAL_LOCK_TOKEN:-}" ] && [ -n "$_GL_TFILE" ] && [ "$_GL_TFILE" = "$SB_GLOBAL_LOCK_TOKEN" ]; then
+            return 0
+        fi
+        case "$_GL_PID" in ''|*[!0-9]*) _GL_PID="" ;; esac
+        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
+            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+            if [ -n "$_GL_CUR" ] && [ "$_GL_CUR" = "$_GL_START" ]; then
+                _GL_EMPTY=0
+                if [ "$_GL_WAITED" -ge "$_GL_WAIT_MAX" ]; then
+                    echo "[!] 全局操作锁正被使用（PID $_GL_PID），请稍后重试。" >&2
+                    return 1
+                fi
+                sleep 1
+                _GL_WAITED=$((_GL_WAITED + 1))
+                continue
+            fi
+        fi
+        if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
+            _GL_EMPTY=$((_GL_EMPTY + 1))
+            if [ "$_GL_EMPTY" -le 5 ]; then
+                sleep 1
+                continue
+            fi
+        fi
+        _GL_PID2="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' 
+')"
+        _GL_START2="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' 
+')"
+        if [ "$_GL_PID2" != "$_GL_PID" ] || [ "$_GL_START2" != "$_GL_START" ]; then
+            sleep 1
+            continue
+        fi
+        _GL_STALE="$GLOBAL_LOCK.stale.$$"
+        rm -rf "$_GL_STALE" 2>/dev/null || true
+        if mv "$GLOBAL_LOCK" "$_GL_STALE" 2>/dev/null; then
+            _GL_MP="$(cat "$_GL_STALE/pid" 2>/dev/null | tr -d ' 
+')"
+            _GL_MS="$(cat "$_GL_STALE/start" 2>/dev/null | tr -d ' 
+')"
+            if [ "$_GL_MP" = "$_GL_PID" ] && [ "$_GL_MS" = "$_GL_START" ]; then
+                rm -rf "$_GL_STALE" 2>/dev/null || true
+                _GL_EMPTY=0
+            else
+                mv "$_GL_STALE" "$GLOBAL_LOCK" 2>/dev/null || true
+                sleep 1
+            fi
+        else
+            sleep 1
         fi
     done
 }
