@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.84`（定版）。
+五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.85`（定版）。
 
 ## 安装
 
@@ -69,7 +69,7 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 
 ## Argo（备用）
 
-- 临时隧道自动创建、扫描域名，DNS 就绪才发布节点，失败自动重建；换域名后客户端需更新订阅。
+- 临时隧道自动创建、扫描域名，DNS 就绪才发布节点，失败自动重建；换域名后客户端需更新订阅。128MB 及以上另有端到端探活（约 5 分钟一次，连续 2 次不通判定假活并撤发布重扫），64MB 仅进程自愈。
 - 固定隧道：菜单 `5` 添加，token 可粘贴 Cloudflare 安装命令自动提取；Public Hostname 指向 `http://127.0.0.1:8001`。域名不变，免更新订阅；128MB 及以上完整模式下固定隧道进程退出会自动重启、就绪才发布节点。
 - 无可用域名时不生成 Argo 节点。低内存机不建议启动 Argo。
 

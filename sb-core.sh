@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.84"
+SCRIPT_VERSION="2026.12.27.85"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -7181,6 +7181,7 @@ TUNNEL_YML="$BASE/argo-tunnel.yml"
 TUNNEL_JSON="$BASE/argo-tunnel.json"
 PIDFILE="$BASE/argo.pid"
 INBOUND="$BASE/inbounds/vless-argo.json"
+GLOBAL_LOCK="$BASE/.global-operation.lock"
 UNIT="/etc/systemd/system/sing-box-argo.service"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
@@ -7459,12 +7460,129 @@ quick_wait_ready() {
     return 1
 }
 
+# 临时隧道端到端探活（.85）：就绪校验只看 Registered 日志+DNS，
+# 进程活着但隧道不通的假活发现不了。128MB+（argo_full_mode，与固定
+# 隧道自愈同口径）发布后约每 5 分钟真走一遍 临时域名->Cloudflare
+# 边缘->cloudflared->回源 WS 入站：对入站 WS 路径发升级请求，
+# 回源 sing-box 应答（101 或拒绝普通请求的 400/401/403/426）算通；
+# Cloudflare 隧道错误码（502/503/504/52x/530）与无应答算不通。
+# 一次失败 30 秒后复探，连续 2 次判定假活，走现有撤发布->重建->
+# 重扫路径；重建退避递增封顶 60 秒防限流。64MB 不探活保持原样，
+# 固定隧道不探活。面板持锁/维护窗口跳过本轮，不误杀。
+# 间隔可用环境变量覆盖（测试/调优），默认 300/30 秒。
+QUICK_PROBE_STATUS_FILE="$BASE/argo-probe-status"
+QUICK_PROBE_INTERVAL="${ARGO_QUICK_PROBE_INTERVAL:-300}"
+case "$QUICK_PROBE_INTERVAL" in ''|*[!0-9]*|0) QUICK_PROBE_INTERVAL=300 ;; esac
+QUICK_PROBE_RECHECK="${ARGO_QUICK_PROBE_RECHECK:-30}"
+case "$QUICK_PROBE_RECHECK" in ''|*[!0-9]*|0) QUICK_PROBE_RECHECK=30 ;; esac
+
+quick_probe_record() {
+    # $1=结果(ok/fail/rebuild/skip) $2=说明
+    printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$1" "${2:-}" \
+        > "$QUICK_PROBE_STATUS_FILE.tmp.$$" 2>/dev/null &&
+        mv -f "$QUICK_PROBE_STATUS_FILE.tmp.$$" "$QUICK_PROBE_STATUS_FILE" 2>/dev/null ||
+        rm -f "$QUICK_PROBE_STATUS_FILE.tmp.$$"
+    chmod 644 "$QUICK_PROBE_STATUS_FILE" 2>/dev/null || true
+}
+
+quick_probe_status_text() {
+    if [ "$(argo_mode)" != "quick" ]; then
+        printf '%s' "固定隧道不探活"
+        return 0
+    fi
+    if ! argo_full_mode; then
+        printf '%s' "64MB 不探活（仅进程自愈）"
+        return 0
+    fi
+    _QP_S="$(sed -n '1p' "$QUICK_PROBE_STATUS_FILE" 2>/dev/null)"
+    if [ -n "$_QP_S" ]; then
+        printf '%s' "$_QP_S"
+    else
+        printf '%s' "128MB+ 每 $((QUICK_PROBE_INTERVAL / 60)) 分钟端到端探活，暂无记录"
+    fi
+}
+
+# 面板持锁/维护窗口判定：命中则跳过本轮探活，不误杀。
+quick_probe_busy() {
+    if [ -s "$BASE/.maintenance" ]; then
+        _QB_MPID="$(cat "$BASE/.maintenance" 2>/dev/null | tr -d ' \r\n')"
+        case "$_QB_MPID" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ -r "/proc/$_QB_MPID/cmdline" ] &&
+                   tr '\0' ' ' < "/proc/$_QB_MPID/cmdline" 2>/dev/null |
+                   grep -Eq 'sb\.sh|sing-box-manager|block-cn'; then
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+    _QB_LPID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    case "$_QB_LPID" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$_QB_LPID" != "$$" ] && kill -0 "$_QB_LPID" 2>/dev/null; then
+                return 0
+            fi
+            ;;
+    esac
+    return 1
+}
+
+# 单次端到端探活：$1=临时域名。回源应答算通，隧道错误/无应答算不通。
+quick_probe_once() {
+    _QP_D="$1"
+    case "$_QP_D" in
+        *.trycloudflare.com) ;;
+        *) return 1 ;;
+    esac
+    command -v curl >/dev/null 2>&1 || return 1
+    _QP_PATH="$(jq -r '.transport.path // empty' "$INBOUND" 2>/dev/null | head -n 1)"
+    case "$_QP_PATH" in
+        /*) ;;
+        *) _QP_PATH="/vless-argo" ;;
+    esac
+    _QP_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+        --connect-timeout 4 --max-time 8 \
+        -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+        -H 'Sec-WebSocket-Version: 13' \
+        -H 'Sec-WebSocket-Key: c2ItcHJvYmUtcHJvYmU=' \
+        "https://$_QP_D$_QP_PATH" 2>/dev/null)"
+    case "$_QP_CODE" in
+        101|400|401|403|404|426) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# 可中断睡眠：stop 信号后尽快返回，不拖住退出。
+quick_sleep() {
+    _QS_LEFT="$1"
+    while [ "$_QSTOP" -eq 0 ] && [ "$_QS_LEFT" -gt 0 ]; do
+        if [ "$_QS_LEFT" -gt 5 ]; then
+            sleep 5
+            _QS_LEFT=$((_QS_LEFT - 5))
+        else
+            sleep "$_QS_LEFT"
+            _QS_LEFT=0
+        fi
+    done
+}
+
+# 子进程是否已退出（含僵尸：kill -0 对僵尸仍成功，须查 /proc 状态）。
+quick_child_exited() {
+    [ -n "${_QCHILD:-}" ] || return 0
+    kill -0 "$_QCHILD" 2>/dev/null || return 0
+    _QC_STATE="$(awk '{print $3}' "/proc/$_QCHILD/stat" 2>/dev/null)"
+    [ "$_QC_STATE" = "Z" ]
+}
+
 run_quick_supervisor() {
     unset SB_GLOBAL_LOCK_TOKEN
     _PORT="$(argo_port)"
     _QSTOP=0
     _QCHILD=""
     _QFAILS=0
+    _QPROBE_BACKOFF=5
     _QPROTO_INDEX=1
     trap '_QSTOP=1; [ -n "${_QCHILD:-}" ] && kill "$_QCHILD" 2>/dev/null || true; [ -n "${LOG_TRIMMER_PID:-}" ] && kill "$LOG_TRIMMER_PID" 2>/dev/null || true' HUP INT TERM
 
@@ -7488,12 +7606,51 @@ run_quick_supervisor() {
                 "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
             fi
             _QFAILS=0
-            wait "$_QCHILD" 2>/dev/null
-            _QCHILD=""
-            if [ "$_QSTOP" -eq 0 ]; then
-                # 子进程退出后立即撤掉旧域名并刷新订阅，重扫期间不发布死域名。
+            # 发布后守候子进程；128MB+ 叠加端到端探活治假活，
+            # 64MB 与原样一致只等进程退出（进程自愈）。
+            _QPROBE_FAILS=0
+            _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_INTERVAL ))
+            _QREBUILD=0
+            while [ "$_QSTOP" -eq 0 ] && ! quick_child_exited; do
+                if argo_full_mode && [ "$(date +%s)" -ge "$_QPROBE_NEXT" ]; then
+                    if quick_probe_busy; then
+                        quick_probe_record skip "面板/维护中跳过本轮 $_QD"
+                        _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_RECHECK ))
+                    elif quick_probe_once "$_QD"; then
+                        _QPROBE_FAILS=0
+                        _QPROBE_BACKOFF=5
+                        quick_probe_record ok "$_QD"
+                        _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_INTERVAL ))
+                    else
+                        _QPROBE_FAILS=$((_QPROBE_FAILS + 1))
+                        if [ "$_QPROBE_FAILS" -ge 2 ]; then
+                            quick_probe_record rebuild "连续2次探活失败判定假活 $_QD"
+                            _QREBUILD=1
+                            break
+                        fi
+                        quick_probe_record fail "第1次探活失败待复探 $_QD"
+                        _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_RECHECK ))
+                    fi
+                fi
+                sleep 5
+            done
+            if [ "$_QREBUILD" = "1" ] && [ "$_QSTOP" -eq 0 ]; then
+                # 假活：先撤发布再杀子进程重建重扫，退避防限流。
                 argo_unpublish_domain
-                sleep 1
+                kill "$_QCHILD" 2>/dev/null || true
+                wait "$_QCHILD" 2>/dev/null || true
+                _QCHILD=""
+                quick_sleep "$_QPROBE_BACKOFF"
+                _QPROBE_BACKOFF=$((_QPROBE_BACKOFF * 2))
+                [ "$_QPROBE_BACKOFF" -gt 60 ] && _QPROBE_BACKOFF=60
+            else
+                wait "$_QCHILD" 2>/dev/null
+                _QCHILD=""
+                if [ "$_QSTOP" -eq 0 ]; then
+                    # 子进程退出后立即撤掉旧域名并刷新订阅，重扫期间不发布死域名。
+                    argo_unpublish_domain
+                    sleep 1
+                fi
             fi
         else
             kill "$_QCHILD" 2>/dev/null || true
@@ -8056,6 +8213,9 @@ argo_menu() {
         printf '%b\n' "  Argo 状态: ${C_CYAN}${_STATUS}${C_RESET}"
         printf '%b\n' "  当前模式: ${C_CYAN}${_MODE_LABEL}${C_RESET}"
         printf '%b\n' "  当前域名: ${C_CYAN}${_DOMAIN_NOW}${C_RESET}"
+        if [ "$(argo_mode)" = "quick" ]; then
+            printf '%b\n' "  临时探活: ${C_CYAN}$(quick_probe_status_text)${C_RESET}"
+        fi
         echo
         printf '%b\n' "${C_GREEN}1. 启动Argo服务${C_RESET}"
         printf '%b\n' "${C_GREEN}2. 停止Argo服务${C_RESET}"
