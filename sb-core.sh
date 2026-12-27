@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.79"
+SCRIPT_VERSION="2026.12.27.80"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -3876,6 +3876,22 @@ _rebuild_config_locked() {
         fi
     fi
 
+    # 默认启用持久 DNS 缓存，不依赖 WARP 是否启用（.80）。
+    if jq --arg cache "$BASE/cache.db" '
+        .experimental = ((.experimental // {}) |
+            .cache_file = ((.cache_file // {}) |
+                .enabled = true |
+                .path = $cache |
+                .store_dns = true |
+                del(.store_rdrc, .rdrc_timeout)))
+    ' "$TMP" > "$TMP.cache" 2>/dev/null; then
+        mv -f "$TMP.cache" "$TMP"
+    else
+        rm -f "$TMP.cache" "$TMP"
+        echo "DNS 缓存配置合并失败。"
+        return 1
+    fi
+
     if warp_merge_enabled; then
 
         if jq --slurpfile w "$WARP_ENDPOINTS_FILE" --arg cache "$BASE/cache.db" '
@@ -4257,7 +4273,7 @@ ye() {
 }
 # 并发锁（.50）：与 generate-links 共用同一把锁，防面板 rebuild 与
 # Argo supervisor 同时刷新时互相删文件生成空订阅。links 调用本脚本时
-# 传 SB_GEN_LOCK_HELD=1 跳过重复加锁。
+# 生成器锁写 pid/start/token；同步子进程凭 token 跳过重复加锁。
 GLOBAL_LOCK="$BASE/.global-operation.lock"
 GLOBAL_LOCK_HELD=0
 # 全局操作锁（.78 统一实现）：主脚本/面板/两生成器共用同一份文本。
@@ -4376,14 +4392,33 @@ GEN_LOCK_HELD=0
 gen_lock_release() {
     if [ "$GEN_LOCK_HELD" = "1" ]; then
         GEN_LOCK_HELD=0
-        if [ "$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')" = "$$" ]; then
+        _GL_RPID="$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')"
+        _GL_RTOK="$(cat "$GEN_LOCK_DIR/token" 2>/dev/null | tr -d ' \r\n')"
+        if [ "$_GL_RPID" = "$$" ] && [ "$_GL_RTOK" = "${SB_GEN_LOCK_TOKEN:-}" ]; then
             rm -rf "$GEN_LOCK_DIR"
         fi
+        unset SB_GEN_LOCK_TOKEN
     fi
     global_lock_release
 }
 gen_lock_acquire() {
-    [ "${SB_GEN_LOCK_HELD:-0}" = "1" ] && return 0
+    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    if [ -n "${SB_GEN_LOCK_TOKEN:-}" ] && [ -f "$GEN_LOCK_DIR/token" ]; then
+        _GL_TFILE="$(cat "$GEN_LOCK_DIR/token" 2>/dev/null | tr -d ' \r\n')"
+        if [ "$_GL_TFILE" = "$SB_GEN_LOCK_TOKEN" ]; then
+            _GL_TP="${_GL_TFILE%%:*}"
+            _GL_TS="${_GL_TFILE#*:}"
+            case "$_GL_TP" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if [ -r "/proc/$_GL_TP/stat" ]; then
+                        _GL_TC="$(awk '{print $22}' "/proc/$_GL_TP/stat" 2>/dev/null || true)"
+                        [ -n "$_GL_TC" ] && [ "$_GL_TC" = "$_GL_TS" ] && return 0
+                    fi
+                    ;;
+            esac
+        fi
+    fi
     _GL_WAIT=0
     while ! mkdir "$GEN_LOCK_DIR" 2>/dev/null; do
         _GL_PID="$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')"
@@ -4415,7 +4450,14 @@ gen_lock_acquire() {
             sleep 1
         fi
     done
-    printf '%s\n' "$$" > "$GEN_LOCK_DIR/pid" 2>/dev/null || { rmdir "$GEN_LOCK_DIR" 2>/dev/null; return 1; }
+    _GL_TOKEN="$$:$_GL_MY_START"
+    if ! printf '%s\n' "$$" > "$GEN_LOCK_DIR/pid" 2>/dev/null ||
+       ! printf '%s\n' "$_GL_MY_START" > "$GEN_LOCK_DIR/start" 2>/dev/null ||
+       ! printf '%s\n' "$_GL_TOKEN" > "$GEN_LOCK_DIR/token" 2>/dev/null; then
+        rm -rf "$GEN_LOCK_DIR" 2>/dev/null || true
+        return 1
+    fi
+    SB_GEN_LOCK_TOKEN="$_GL_TOKEN"; export SB_GEN_LOCK_TOKEN
     GEN_LOCK_HELD=1
     trap 'gen_lock_release' EXIT
     trap 'exit 130' INT
@@ -9179,6 +9221,22 @@ _rebuild_locked() {
         fi
     fi
 
+    # 默认启用持久 DNS 缓存，不依赖 WARP 是否启用（.80）。
+    if jq --arg cache "$BASE/cache.db" '
+        .experimental = ((.experimental // {}) |
+            .cache_file = ((.cache_file // {}) |
+                .enabled = true |
+                .path = $cache |
+                .store_dns = true |
+                del(.store_rdrc, .rdrc_timeout)))
+    ' "$BASE/config.tmp.json" > "$BASE/config.tmp.cache.json" 2>/dev/null; then
+        mv -f "$BASE/config.tmp.cache.json" "$BASE/config.tmp.json"
+    else
+        rm -f "$BASE/config.tmp.cache.json" "$BASE/config.tmp.json"
+        echo "DNS 缓存配置合并失败。"
+        return 1
+    fi
+
     if warp_merge_enabled; then
 
         if jq --slurpfile w "$WARP_ENDPOINTS_FILE" --arg cache "$BASE/cache.db" '
@@ -12175,14 +12233,33 @@ GEN_LOCK_HELD=0
 gen_lock_release() {
     if [ "$GEN_LOCK_HELD" = "1" ]; then
         GEN_LOCK_HELD=0
-        if [ "$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')" = "$$" ]; then
+        _GL_RPID="$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')"
+        _GL_RTOK="$(cat "$GEN_LOCK_DIR/token" 2>/dev/null | tr -d ' \r\n')"
+        if [ "$_GL_RPID" = "$$" ] && [ "$_GL_RTOK" = "${SB_GEN_LOCK_TOKEN:-}" ]; then
             rm -rf "$GEN_LOCK_DIR"
         fi
+        unset SB_GEN_LOCK_TOKEN
     fi
     global_lock_release
 }
 gen_lock_acquire() {
-    [ "${SB_GEN_LOCK_HELD:-0}" = "1" ] && return 0
+    _GL_MY_START="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    if [ -n "${SB_GEN_LOCK_TOKEN:-}" ] && [ -f "$GEN_LOCK_DIR/token" ]; then
+        _GL_TFILE="$(cat "$GEN_LOCK_DIR/token" 2>/dev/null | tr -d ' \r\n')"
+        if [ "$_GL_TFILE" = "$SB_GEN_LOCK_TOKEN" ]; then
+            _GL_TP="${_GL_TFILE%%:*}"
+            _GL_TS="${_GL_TFILE#*:}"
+            case "$_GL_TP" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if [ -r "/proc/$_GL_TP/stat" ]; then
+                        _GL_TC="$(awk '{print $22}' "/proc/$_GL_TP/stat" 2>/dev/null || true)"
+                        [ -n "$_GL_TC" ] && [ "$_GL_TC" = "$_GL_TS" ] && return 0
+                    fi
+                    ;;
+            esac
+        fi
+    fi
     _GL_WAIT=0
     while ! mkdir "$GEN_LOCK_DIR" 2>/dev/null; do
         _GL_PID="$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')"
@@ -12214,7 +12291,14 @@ gen_lock_acquire() {
             sleep 1
         fi
     done
-    printf '%s\n' "$$" > "$GEN_LOCK_DIR/pid" 2>/dev/null || { rmdir "$GEN_LOCK_DIR" 2>/dev/null; return 1; }
+    _GL_TOKEN="$$:$_GL_MY_START"
+    if ! printf '%s\n' "$$" > "$GEN_LOCK_DIR/pid" 2>/dev/null ||
+       ! printf '%s\n' "$_GL_MY_START" > "$GEN_LOCK_DIR/start" 2>/dev/null ||
+       ! printf '%s\n' "$_GL_TOKEN" > "$GEN_LOCK_DIR/token" 2>/dev/null; then
+        rm -rf "$GEN_LOCK_DIR" 2>/dev/null || true
+        return 1
+    fi
+    SB_GEN_LOCK_TOKEN="$_GL_TOKEN"; export SB_GEN_LOCK_TOKEN
     GEN_LOCK_HELD=1
     trap 'gen_lock_release' EXIT
     trap 'exit 130' INT
@@ -12349,6 +12433,21 @@ fi
 CERT_PIN=""
 if [ "$CERT_INSECURE" = "1" ]; then
     CERT_PIN="$(openssl x509 -in "$CERT_CRT" -noout -fingerprint -sha256 2>/dev/null | awk -F= 'NR==1 { gsub(":", "", $2); print tolower($2) }')"
+fi
+# AnyTLS/Hy2 在自签模式下依赖 pin；pin 计算失败时不能先发布“成功”链接。
+if [ "$CERT_INSECURE" = "1" ] && [ -z "$CERT_PIN" ]; then
+    _PIN_REQUIRED=0
+    for _PIN_FILE in "$BASE/inbounds"/*.json; do
+        [ -f "$_PIN_FILE" ] || continue
+        case "$(jq -r '.type // empty' "$_PIN_FILE" 2>/dev/null)" in
+            anytls|hysteria2) _PIN_REQUIRED=1; break ;;
+        esac
+    done
+    if [ "$_PIN_REQUIRED" = "1" ]; then
+        echo "[!] 无法计算证书 pin，保留旧链接。" >&2
+        rm -rf "$LINK_DIR"
+        exit 1
+    fi
 fi
 
 for FILE in "$BASE/inbounds"/*.json; do
@@ -12636,7 +12735,7 @@ rm -rf "$_LINK_OLD"
 LINK_DIR="$LINK_DIR_FINAL"
 
 if [ -x "$BASE/generate-subscription.sh" ]; then
-    if ! SB_GEN_LOCK_HELD=1 SERVER_IP="$IP" "$BASE/generate-subscription.sh" >/dev/null; then
+    if ! SERVER_IP="$IP" "$BASE/generate-subscription.sh" >/dev/null; then
         echo "[!] 订阅生成失败，已保留旧订阅（链接已更新）。" >&2
         exit 1
     fi
@@ -12996,6 +13095,9 @@ main() {
             else
                 _UP_OK=0
             fi
+        else
+            _UP_OK=0
+            echo "[!] 未发现入站配置，组件更新未完成。" >&2
         fi
         if [ "$_UP_OK" != "1" ]; then
             echo "组件更新失败（配置校验或服务启动未通过），版本号未更新。" >&2
@@ -13041,6 +13143,14 @@ main() {
         initial_setup
         exit $?
     fi
+
+    case "${1:-}" in
+        ""|--auto-install) ;;
+        *)
+            echo "未知参数：$1" >&2
+            exit 2
+            ;;
+    esac
 
     _FORCE_AUTO=0
     case "${SB_AUTO_INSTALL:-0}" in
