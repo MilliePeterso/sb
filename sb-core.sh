@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.74"
+SCRIPT_VERSION="2026.12.27.75"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -413,6 +413,94 @@ sb_memory_tier() {
 }
 sb_memory_tier
 
+GLOBAL_LOCK="$BASE/.global-operation.lock"
+GLOBAL_LOCK_HELD=0
+is_ancestor_of_me() {
+    _IA_PID="${1:-}"
+    [ -n "$_IA_PID" ] || return 1
+    [ -r "/proc/$_IA_PID/stat" ] || return 1
+    _IA_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_IA_START" ]; then
+        _IA_CUR="$(awk '{print $22}' "/proc/$_IA_PID/stat" 2>/dev/null || true)"
+        [ "$_IA_CUR" = "$_IA_START" ] || return 1
+    fi
+    _IA_P=$$
+    while [ "$_IA_P" -gt 1 ]; do
+        _IA_PP="$(awk '{print $4}' "/proc/$_IA_P/stat" 2>/dev/null || true)"
+        case "$_IA_PP" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$_IA_PP" = "$_IA_PID" ] && return 0
+        [ "$_IA_PP" -gt 1 ] || return 1
+        _IA_P="$_IA_PP"
+    done
+    return 1
+}
+global_lock_release() {
+    [ "$GLOBAL_LOCK_HELD" = "1" ] || return 0
+    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_MY="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    GLOBAL_LOCK_HELD=0
+    if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
+        rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+    fi
+}
+global_lock_acquire() {
+    [ "${SB_GLOBAL_LOCK_HELD:-0}" = "1" ] && return 0
+    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+           ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            return 1
+        fi
+        GLOBAL_LOCK_HELD=1
+        trap 'global_lock_release' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        return 0
+    fi
+    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    if [ "$_GL_PID" = "$$" ]; then return 0; fi
+    if [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
+    _GL_TRY=0
+    while :; do
+        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
+            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+            if [ "$_GL_CUR" = "$_GL_START" ]; then
+                _GL_TRY=$((_GL_TRY + 1))
+                [ "$_GL_TRY" -gt 30 ] && return 1
+                sleep 1
+                continue
+            fi
+        fi
+        _GL_TRY=$((_GL_TRY + 1))
+        if [ "$_GL_TRY" -gt 5 ]; then
+            _GL_NOW="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+            _GL_NOWS="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+            if [ "$_GL_NOW" = "$_GL_PID" ] && [ "$_GL_NOWS" = "$_GL_START" ]; then
+                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            fi
+            _GL_TRY=0
+        else
+            sleep 1
+        fi
+        if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+            if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+               ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+                return 1
+            fi
+            GLOBAL_LOCK_HELD=1
+            trap 'global_lock_release' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            return 0
+        fi
+    done
+}
+
 # 拉起 sing-box 后补写 OOM adj：读落盘 oom-score（内存分档结果），
 # 缺失/非法时回退当前分档值。写法与 watchdog/local.d 一致（pgrep 首个 pid）。
 sb_apply_oom_adj() {
@@ -464,7 +552,7 @@ prune_auto_backups() {
 # \$ 保证生成/保存时不展开，续期执行时才求值。acme.sh 包装器生成的
 # reloadcmd 与此保持同形，存量配置靠 migrate_acme_reloadcmd 迁移。
 sb_acme_reloadcmd() {
-    printf '%s' "if [ -x $BASE/generate-links.sh ]; then $BASE/generate-links.sh >/dev/null 2>&1 || true; fi; if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi"
+    printf '%s' "if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi; if pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1 && [ -x $BASE/generate-links.sh ]; then $BASE/generate-links.sh >/dev/null 2>&1 || true; fi"
 }
 
 # 存量迁移：重写 ~/.acme.sh 域名配置里本脚本烘焙的旧 reloadcmd
@@ -1377,9 +1465,12 @@ install_singbox() {
         rm -f "$_BIN_TMP"
         rm -rf "$TMP"
         if [ -n "$_BIN_OLD" ] && [ -f "$_BIN_OLD" ]; then
-            cp -p "$_BIN_OLD" "$BIN" 2>/dev/null || true
-            chmod 755 "$BIN" 2>/dev/null || true
-            rm -f "$_BIN_OLD"
+            if cp -p "$_BIN_OLD" "$BIN" 2>/dev/null; then
+                chmod 755 "$BIN" 2>/dev/null || true
+                rm -f "$_BIN_OLD"
+            else
+                echo "[!] 旧内核恢复失败，备份保留在 $_BIN_OLD。" >&2
+            fi
         fi
         exit 1
     fi
@@ -1406,9 +1497,13 @@ install_singbox() {
     if [ "$_INSTALL_OK" != "1" ]; then
         echo "[!] 新内核验证或 metadata 写入失败，正在恢复旧内核。" >&2
         if [ -n "$_BIN_OLD" ] && [ -f "$_BIN_OLD" ]; then
-            cp -p "$_BIN_OLD" "$BIN" 2>/dev/null || true
-            chown 0:0 "$BIN" 2>/dev/null || true
-            chmod 755 "$BIN" 2>/dev/null || true
+            if cp -p "$_BIN_OLD" "$BIN" 2>/dev/null; then
+                chown 0:0 "$BIN" 2>/dev/null || true
+                chmod 755 "$BIN" 2>/dev/null || true
+                rm -f "$_BIN_OLD"
+            else
+                echo "[!] 旧内核恢复失败，备份保留在 $_BIN_OLD。" >&2
+            fi
         else
             rm -f "$BIN"
         fi
@@ -1416,7 +1511,7 @@ install_singbox() {
         if [ -n "$_OLD_FLAVOR" ]; then printf '%s\n' "$_OLD_FLAVOR" > "$BASE/kernel-flavor" 2>/dev/null || true; else rm -f "$BASE/kernel-flavor" 2>/dev/null || true; fi
         if [ -n "$_OLD_GVISOR" ]; then printf '%s\n' "$_OLD_GVISOR" > "$BASE/kernel-gvisor" 2>/dev/null || true; else rm -f "$BASE/kernel-gvisor" 2>/dev/null || true; fi
         rm -rf "$TMP"
-        rm -f "$_BIN_OLD"
+        # 只有恢复成功才在分支内删除备份；失败时保留给人工处理。
         exit 1
     fi
     rm -rf "$TMP"
@@ -2171,8 +2266,8 @@ set_cert_dir() {
     CERT_INSECURE="0"
     CERT_EXTERNAL="1"
 
-    # 自签证书（issuer == subject）仍需客户端跳过验证
-    if cert_is_selfsigned "$CERT_CRT"; then
+    # 自签、私有 CA 或缺少中间链：客户端系统信任库无法验证，必须启用跳过验证/证书 pin。
+    if cert_is_selfsigned "$CERT_CRT" || ! cert_chain_verify "$CERT_CRT"; then
         CERT_INSECURE="1"
     fi
     if ! printf '%s\n' "external" > "$CERT_ORIGIN_FILE" 2>/dev/null; then
@@ -3766,7 +3861,9 @@ _rebuild_config_locked() {
             . as $root
             | (($root.route.rules // []) | to_entries | map(select((.value.rule_set == "geoip-cn") or ((.value.rule_set | type) == "array" and (.value.rule_set | index("geoip-cn")) != null))) | last) as $gel
             | (if $gel == null then null else $gel.key end) as $gi
-            | (($w[0].route.rules // []) | map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end)) as $wr
+            | (($w[0].route.rules // []) | map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end)) as $wrraw
+            | ((($root.route.rule_set // []) | map(.tag)) + (($w[0].route.rule_set // []) | map(.tag))) as $decl
+            | ($wrraw | map(select((.rule_set == null) or ([.rule_set[]? | select(. as $t | ($decl | index($t)) == null)] | length == 0)))) as $wr
             | .route = ((.route // {}) |
                 # 只声明已启用服务的规则集（.50）：未启用的不下载、不耦合启动
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
@@ -3917,8 +4014,12 @@ _rebuild_config_locked() {
     reset_route_final_if_stale "$_FINAL"
 
     if [ -x "$BASE/generate-links.sh" ]; then
-        "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
+        if ! "$BASE/generate-links.sh" >/dev/null; then
+            echo "[!] 链接/订阅生成失败，已保留旧版；本次配置重建失败。" >&2
+            return 1
+        fi
     fi
+    return 0
 }
 
 rebuild_lock_acquire() {
@@ -4112,14 +4213,103 @@ ye() {
 # 并发锁（.50）：与 generate-links 共用同一把锁，防面板 rebuild 与
 # Argo supervisor 同时刷新时互相删文件生成空订阅。links 调用本脚本时
 # 传 SB_GEN_LOCK_HELD=1 跳过重复加锁。
+GLOBAL_LOCK="$BASE/.global-operation.lock"
+GLOBAL_LOCK_HELD=0
+is_ancestor_of_me() {
+    _IA_PID="${1:-}"
+    [ -n "$_IA_PID" ] || return 1
+    [ -r "/proc/$_IA_PID/stat" ] || return 1
+    _IA_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_IA_START" ]; then
+        _IA_CUR="$(awk '{print $22}' "/proc/$_IA_PID/stat" 2>/dev/null || true)"
+        [ "$_IA_CUR" = "$_IA_START" ] || return 1
+    fi
+    _IA_P=$$
+    while [ "$_IA_P" -gt 1 ]; do
+        _IA_PP="$(awk '{print $4}' "/proc/$_IA_P/stat" 2>/dev/null || true)"
+        case "$_IA_PP" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$_IA_PP" = "$_IA_PID" ] && return 0
+        [ "$_IA_PP" -gt 1 ] || return 1
+        _IA_P="$_IA_PP"
+    done
+    return 1
+}
+global_lock_release() {
+    [ "$GLOBAL_LOCK_HELD" = "1" ] || return 0
+    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_MY="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    GLOBAL_LOCK_HELD=0
+    if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
+        rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+    fi
+}
+global_lock_acquire() {
+    [ "${SB_GLOBAL_LOCK_HELD:-0}" = "1" ] && return 0
+    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+           ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            return 1
+        fi
+        GLOBAL_LOCK_HELD=1
+        trap 'global_lock_release' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        return 0
+    fi
+    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    if [ "$_GL_PID" = "$$" ]; then return 0; fi
+    if [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
+    _GL_TRY=0
+    while :; do
+        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
+            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+            if [ "$_GL_CUR" = "$_GL_START" ]; then
+                _GL_TRY=$((_GL_TRY + 1))
+                [ "$_GL_TRY" -gt 30 ] && return 1
+                sleep 1
+                continue
+            fi
+        fi
+        _GL_TRY=$((_GL_TRY + 1))
+        if [ "$_GL_TRY" -gt 5 ]; then
+            _GL_NOW="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+            _GL_NOWS="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+            if [ "$_GL_NOW" = "$_GL_PID" ] && [ "$_GL_NOWS" = "$_GL_START" ]; then
+                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            fi
+            _GL_TRY=0
+        else
+            sleep 1
+        fi
+        if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+            if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+               ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+                return 1
+            fi
+            GLOBAL_LOCK_HELD=1
+            trap 'global_lock_release' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            return 0
+        fi
+    done
+}
 GEN_LOCK_DIR="$BASE/.generate.lock"
 GEN_LOCK_HELD=0
 gen_lock_release() {
-    [ "$GEN_LOCK_HELD" = "1" ] || return 0
-    GEN_LOCK_HELD=0
-    if [ "$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')" = "$$" ]; then
-        rm -rf "$GEN_LOCK_DIR"
+    if [ "$GEN_LOCK_HELD" = "1" ]; then
+        GEN_LOCK_HELD=0
+        if [ "$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')" = "$$" ]; then
+            rm -rf "$GEN_LOCK_DIR"
+        fi
     fi
+    global_lock_release
 }
 gen_lock_acquire() {
     [ "${SB_GEN_LOCK_HELD:-0}" = "1" ] && return 0
@@ -4161,6 +4351,7 @@ gen_lock_acquire() {
     trap 'exit 143' TERM
     return 0
 }
+global_lock_acquire || exit 1
 gen_lock_acquire || exit 1
 # 分享链接文件若是旧生成器留下的空/null 参数版本，不再转发进订阅
 append_link() {
@@ -5147,11 +5338,6 @@ while ! ln "$_LOCK_TMP" "$LOCK" 2>/dev/null; do
 done
 rm -f "$_LOCK_TMP"
 
-# 启动时刷新链接/订阅，确保证书文件在离线期间变化后 pin 与 v2ray 订阅同步。
-if [ -x "$BASE/generate-links.sh" ]; then
-    "$BASE/generate-links.sh" >/dev/null 2>&1 || true
-fi
-
 if [ -s "$PIDFILE" ]; then
     _OLD_HTTPD="$(cat "$PIDFILE" 2>/dev/null | tr -d ' \r\n')"
     if sb_pid_is "$_OLD_HTTPD" "httpd" || sb_pid_is "$_OLD_HTTPD" "openssl"; then
@@ -5199,9 +5385,7 @@ while :; do
     if [ -f "$BASE/sub-https" ] && https_cert_ok; then _TLS_NOW=1; fi
     if [ "$_TLS_NOW" != "$TLS_MODE" ]; then
         TLS_MODE="$_TLS_NOW"
-        if [ -x "$BASE/generate-links.sh" ]; then
-            "$BASE/generate-links.sh" >/dev/null 2>&1 || true
-        elif [ -x "$BASE/generate-subscription.sh" ]; then
+        if [ -x "$BASE/generate-subscription.sh" ]; then
             "$BASE/generate-subscription.sh" >/dev/null 2>&1 || true
         fi
     fi
@@ -5259,9 +5443,6 @@ while :; do
         if [ "$TLS_MODE" = "1" ]; then
             _CUR_CERT_SIG="$(cert_sig)"
             if [ -n "$_CERT_SIG" ] && [ -n "$_CUR_CERT_SIG" ] && [ "$_CUR_CERT_SIG" != "$_CERT_SIG" ]; then
-                if [ -x "$BASE/generate-links.sh" ]; then
-                    "$BASE/generate-links.sh" >/dev/null 2>&1 || true
-                fi
                 kill "$CHILD" 2>/dev/null
                 _PORT_CHANGED=1
                 break
@@ -8851,7 +9032,9 @@ _rebuild_locked() {
             . as $root
             | (($root.route.rules // []) | to_entries | map(select((.value.rule_set == "geoip-cn") or ((.value.rule_set | type) == "array" and (.value.rule_set | index("geoip-cn")) != null))) | last) as $gel
             | (if $gel == null then null else $gel.key end) as $gi
-            | (($w[0].route.rules // []) | map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end)) as $wr
+            | (($w[0].route.rules // []) | map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end)) as $wrraw
+            | ((($root.route.rule_set // []) | map(.tag)) + (($w[0].route.rule_set // []) | map(.tag))) as $decl
+            | ($wrraw | map(select((.rule_set == null) or ([.rule_set[]? | select(. as $t | ($decl | index($t)) == null)] | length == 0)))) as $wr
             | .route = ((.route // {}) |
                 # 只声明已启用服务的规则集（.50）：未启用的不下载、不耦合启动
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
@@ -9006,8 +9189,12 @@ _rebuild_locked() {
     reset_route_final_if_stale "$_FINAL"
 
     if [ -x "$BASE/generate-links.sh" ]; then
-        "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
+        if ! "$BASE/generate-links.sh" >/dev/null; then
+            echo "[!] 链接/订阅生成失败，已保留旧版；本次配置重建失败。" >&2
+            return 1
+        fi
     fi
+    return 0
 }
 
 
@@ -11188,13 +11375,17 @@ global_lock_acquire() {
         return 0
     fi
     if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
-        sleep 1
-        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
-        if [ -z "$_GL_PID" ] || [ -z "$_GL_START" ]; then
-            echo "[!] 全局操作锁正在被创建，请稍后重试。" >&2
-            return 1
-        fi
+        _GL_EMPTY_WAIT=0
+        while [ "$_GL_EMPTY_WAIT" -lt 5 ]; do
+            sleep 1
+            _GL_EMPTY_WAIT=$((_GL_EMPTY_WAIT + 1))
+            _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+            _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+            if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ]; then
+                break
+            fi
+        done
+        # 空 pid/start 超过 5 秒，按陈旧锁继续走下面的复核/回收流程。
     fi
     if [ -r "/proc/$_GL_PID/stat" ]; then
         _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
@@ -11637,14 +11828,103 @@ ye() {
     printf '%s' "$1" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 # 并发锁（.50）：与 generate-subscription 共用，防同时刷新互相删文件
+GLOBAL_LOCK="$BASE/.global-operation.lock"
+GLOBAL_LOCK_HELD=0
+is_ancestor_of_me() {
+    _IA_PID="${1:-}"
+    [ -n "$_IA_PID" ] || return 1
+    [ -r "/proc/$_IA_PID/stat" ] || return 1
+    _IA_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_IA_START" ]; then
+        _IA_CUR="$(awk '{print $22}' "/proc/$_IA_PID/stat" 2>/dev/null || true)"
+        [ "$_IA_CUR" = "$_IA_START" ] || return 1
+    fi
+    _IA_P=$$
+    while [ "$_IA_P" -gt 1 ]; do
+        _IA_PP="$(awk '{print $4}' "/proc/$_IA_P/stat" 2>/dev/null || true)"
+        case "$_IA_PP" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$_IA_PP" = "$_IA_PID" ] && return 0
+        [ "$_IA_PP" -gt 1 ] || return 1
+        _IA_P="$_IA_PP"
+    done
+    return 1
+}
+global_lock_release() {
+    [ "$GLOBAL_LOCK_HELD" = "1" ] || return 0
+    _GLR_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    _GLR_MY="$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)"
+    GLOBAL_LOCK_HELD=0
+    if [ "$_GLR_PID" = "$$" ] && { [ -z "$_GLR_START" ] || [ "$_GLR_START" = "$_GLR_MY" ]; }; then
+        rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+    fi
+}
+global_lock_acquire() {
+    [ "${SB_GLOBAL_LOCK_HELD:-0}" = "1" ] && return 0
+    if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+        if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+           ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+            rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            return 1
+        fi
+        GLOBAL_LOCK_HELD=1
+        trap 'global_lock_release' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        return 0
+    fi
+    _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+    _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+    if [ "$_GL_PID" = "$$" ]; then return 0; fi
+    if [ -n "$_GL_PID" ] && is_ancestor_of_me "$_GL_PID"; then return 0; fi
+    _GL_TRY=0
+    while :; do
+        _GL_PID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+        _GL_START="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+        if [ -n "$_GL_PID" ] && [ -n "$_GL_START" ] && [ -r "/proc/$_GL_PID/stat" ]; then
+            _GL_CUR="$(awk '{print $22}' "/proc/$_GL_PID/stat" 2>/dev/null || true)"
+            if [ "$_GL_CUR" = "$_GL_START" ]; then
+                _GL_TRY=$((_GL_TRY + 1))
+                [ "$_GL_TRY" -gt 30 ] && return 1
+                sleep 1
+                continue
+            fi
+        fi
+        _GL_TRY=$((_GL_TRY + 1))
+        if [ "$_GL_TRY" -gt 5 ]; then
+            _GL_NOW="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
+            _GL_NOWS="$(cat "$GLOBAL_LOCK/start" 2>/dev/null | tr -d ' \r\n')"
+            if [ "$_GL_NOW" = "$_GL_PID" ] && [ "$_GL_NOWS" = "$_GL_START" ]; then
+                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+            fi
+            _GL_TRY=0
+        else
+            sleep 1
+        fi
+        if mkdir "$GLOBAL_LOCK" 2>/dev/null; then
+            if ! printf '%s\n' "$$" > "$GLOBAL_LOCK/pid" 2>/dev/null ||
+               ! printf '%s\n' "$(awk '{print $22}' "/proc/$$/stat" 2>/dev/null || true)" > "$GLOBAL_LOCK/start" 2>/dev/null; then
+                rm -rf "$GLOBAL_LOCK" 2>/dev/null || true
+                return 1
+            fi
+            GLOBAL_LOCK_HELD=1
+            trap 'global_lock_release' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            return 0
+        fi
+    done
+}
 GEN_LOCK_DIR="$BASE/.generate.lock"
 GEN_LOCK_HELD=0
 gen_lock_release() {
-    [ "$GEN_LOCK_HELD" = "1" ] || return 0
-    GEN_LOCK_HELD=0
-    if [ "$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')" = "$$" ]; then
-        rm -rf "$GEN_LOCK_DIR"
+    if [ "$GEN_LOCK_HELD" = "1" ]; then
+        GEN_LOCK_HELD=0
+        if [ "$(cat "$GEN_LOCK_DIR/pid" 2>/dev/null | tr -d ' \r\n')" = "$$" ]; then
+            rm -rf "$GEN_LOCK_DIR"
+        fi
     fi
+    global_lock_release
 }
 gen_lock_acquire() {
     [ "${SB_GEN_LOCK_HELD:-0}" = "1" ] && return 0
@@ -11686,6 +11966,7 @@ gen_lock_acquire() {
     trap 'exit 143' TERM
     return 0
 }
+global_lock_acquire || exit 1
 gen_lock_acquire || exit 1
 
 ipv6_valid() {
@@ -12421,6 +12702,7 @@ initial_setup() {
 main() {
 
     if [ "${1:-}" = "--update-components" ]; then
+        global_lock_acquire || exit 1
         SB_DEFER_VERSION=1
         export SB_DEFER_VERSION
         detect_os
@@ -12475,6 +12757,7 @@ main() {
     fi
 
     if [ "${1:-}" = "--cert" ]; then
+        global_lock_acquire || exit 1
         detect_os
         load_cert_source
         cert_menu
@@ -12483,6 +12766,7 @@ main() {
     fi
 
     if [ "${1:-}" = "--set-cert-dir" ]; then
+        global_lock_acquire || exit 1
         detect_os
         load_cert_source
         set_cert_dir "${2:-}" || exit 1
@@ -12490,6 +12774,7 @@ main() {
     fi
 
     if [ "${1:-}" = "--add-config" ]; then
+        global_lock_acquire || exit 1
         detect_os
         add_config_menu
         show_links
