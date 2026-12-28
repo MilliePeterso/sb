@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.86`（定版）。
+五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.87`（定版）。
 
 ## 安装
 
@@ -44,12 +44,12 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 
 | 协议 | 默认端口 |
 | --- | --- |
-| Vless-tcp-reality-enc | TCP 40443 |
-| Vless-xhttp-reality-enc | TCP 40444 |
-| Snell v6 | TCP 40445 |
+| Reality | TCP 40443 |
+| XHTTP | TCP 40444 |
+| Snell | TCP 40445 |
 | AnyTLS | TCP 40446 |
 | Hysteria2 | UDP 40447 |
-| VLESS-Argo | 本机 127.0.0.1:8001（隧道回源） |
+| Argo | 本机 127.0.0.1:8001（隧道回源） |
 | 订阅 | TCP 40442（首个节点端口前一位） |
 
 客户端要求：Mihomo 1.19.34+；v2rayN 用 Xray-core 25.9.5+。官方 sing-box 不支持 XHTTP / VLESS Encryption / Snell v6，必须用扩展内核。
@@ -59,8 +59,8 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 - Clash/Mihomo：`http://<IP>:<订阅端口>/<token>/clash.yaml`；v2ray：同路径 `/v2ray`（无 Snell）。默认 HTTP；菜单 `4` → `4` 可一键切换 HTTPS：需受信任证书链、serverAuth、SAN 覆盖用于 URL 的证书域名且未过期，非泛域名；切换后旧地址失效，需重新导入订阅。自签证书不启用 HTTPS。
 - 菜单 `4` → `3` 可轮换订阅 token；轮换后旧订阅地址立即失效。
 - Clash/Mihomo 自签 TLS 节点写入证书 SHA-256 `fingerprint`，v2ray 链接保留 `pinSHA256`，不再只靠跳过证书校验。
-- 节点顺序：tcp-reality → xhttp-reality → Snell → AnyTLS → Hy2 → VLESS-Argo（域名可用时）。
-- 故障切换组每 15 秒健康检查，连接失败立即触发切换。订阅默认只监听本机（`allow-lan: false`）。
+- 节点顺序：Reality → XHTTP → Snell → AnyTLS → Hysteria2 → Argo（域名可用时）。
+- 故障切换组每 30 秒健康检查，连接失败立即触发切换；影音社交组访问时才检查（60 秒）。订阅默认只监听本机（`allow-lan: false`）。
 - 手机主用建议开订阅自动更新：Argo 临时隧道换域名后靠它同步。
 
 ## Argo（备用）

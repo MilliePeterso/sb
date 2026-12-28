@@ -12,9 +12,9 @@
 #   Ubuntu
 #
 # Protocol:
-#   Vless-tcp-reality-enc（VLESS + TCP + REALITY + Vision + VLESS Encryption）
-#   Vless-xhttp-reality-enc（VLESS + XHTTP + REALITY + Vision + VLESS Encryption）
-#   Snell v6（流量塑形混淆）
+#   Reality（VLESS + TCP + REALITY + Vision + VLESS Encryption）
+#   XHTTP（VLESS + XHTTP + REALITY + Vision + VLESS Encryption）
+#   Snell（v6 流量塑形混淆）
 #   AnyTLS（TLS + 填充方案）
 #   Hysteria2（TLS + Salamander QUIC 混淆）
 #   VLESS-WS（Argo 隧道，经 Cloudflare Tunnel 回源；.42 起由 VMess-WS 升级）
@@ -29,7 +29,7 @@
 #   - Default dual DNS 1.1.1.1 + 8.8.8.8
 #   - Interactive configuration
 #   - Multi-config management
-#   - Vless-tcp-reality-enc / Vless-xhttp-reality-enc / AnyTLS / Hysteria2 links + Snell 客户端配置
+#   - Reality / XHTTP / AnyTLS / Hysteria2 links + Snell 客户端配置
 #   - Argo tunnel（VLESS-WS）management via cloudflared
 #   - WARP split routing via wireguard endpoint
 #   - systemd / crontab（Alpine）
@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.86"
+SCRIPT_VERSION="2026.12.27.87"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -3174,7 +3174,7 @@ generate_vless_encryption() {
 }
 
 # ==========================================================
-# Vless-xhttp-reality-enc（VLESS + XHTTP + REALITY + Vision + VLESS Encryption）
+# XHTTP（VLESS + XHTTP + REALITY + Vision + VLESS Encryption）
 # ==========================================================
 
 add_xhttp() {
@@ -3250,11 +3250,11 @@ EOF
 
     append_order "$(basename "$FILE")"
 
-    echo "Vless-xhttp-reality-enc 已添加。"
+    echo "XHTTP 已添加。"
 }
 
 # ==========================================================
-# Vless-tcp-reality-enc（VLESS + TCP + REALITY + Vision + VLESS Encryption）
+# Reality（VLESS + TCP + REALITY + Vision + VLESS Encryption）
 # ==========================================================
 
 add_vless_tcp() {
@@ -3320,11 +3320,11 @@ EOF
 
     append_order "$(basename "$FILE")"
 
-    echo "Vless-tcp-reality-enc 已添加。"
+    echo "Reality 已添加。"
 }
 
 # ==========================================================
-# Snell v6
+# Snell（v6）
 # ==========================================================
 
 add_snell() {
@@ -3361,7 +3361,7 @@ EOF
 
     append_order "$(basename "$FILE")"
 
-    echo "Snell v6 已添加（已启用 default 流量塑形）。"
+    echo "Snell 已添加（已启用 default 流量塑形）。"
 }
 
 # ==========================================================
@@ -4458,12 +4458,6 @@ append_link() {
     cat "$LINK_DIR/$TAG.txt" >> "$LINK_TMP"
 }
 
-COUNTRY="US"
-if [ -f "$BASE/server-info" ]; then
-    COUNTRY="$(sed -n 's/^COUNTRY=//p' "$BASE/server-info")"
-fi
-[ -n "$COUNTRY" ] || COUNTRY="US"
-
 ipv6_valid() {
     _IP6="${1:-}"
     case "$_IP6" in ''|*[!0-9A-Fa-f:.]*) return 1 ;; esac
@@ -4694,7 +4688,7 @@ dns:
 proxies:
 YAMLEOF
 
-# 故障切换顺序固定为 Vless-tcp-reality-enc → Vless-xhttp-reality-enc → Snell v6 → AnyTLS → Hysteria2 → VLESS-Argo
+# 故障切换顺序固定为 Reality → XHTTP → Snell → AnyTLS → Hysteria2 → Argo
 INBOUND_FILES=""
 for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vless-argo; do
     [ -f "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
@@ -4737,15 +4731,15 @@ for F in $INBOUND_FILES; do
     fi
 
     case "$TAG" in
-        xhttp) NAME="Vless-xhttp-reality-enc" ;;
-        vless-tcp-reality-enc) NAME="Vless-tcp-reality-enc" ;;
-        snell) NAME="snell" ;;
-        anytls) NAME="anytls" ;;
-        hysteria2) NAME="hysteria2" ;;
-        vless-argo|vmess-argo) NAME="VLESS-Argo" ;;
+        xhttp) NAME="XHTTP" ;;
+        vless-tcp-reality-enc) NAME="Reality" ;;
+        snell) NAME="Snell" ;;
+        anytls) NAME="AnyTLS" ;;
+        hysteria2) NAME="Hysteria2" ;;
+        vless-argo|vmess-argo) NAME="Argo" ;;
         *) NAME="$TAG" ;;
     esac
-    REMARK="${COUNTRY}-${NAME}"
+    REMARK="$NAME"
     case "$SEEN_NAMES" in
         *" $REMARK "*)
             echo "[!] 跳过重名节点：$REMARK" >&2
@@ -5055,30 +5049,33 @@ for _G in hysteria2 vless-tcp-reality-enc xhttp snell anytls; do
     # 只引用实际生成的节点，避免分组指向被 fail-closed 跳过的节点
     case "$GENERATED_TAGS" in *" $_G "*) ;; *) continue ;; esac
     case "$_G" in
-        vless-tcp-reality-enc) _GN="Vless-tcp-reality-enc" ;;
-        xhttp) _GN="Vless-xhttp-reality-enc" ;;
+        vless-tcp-reality-enc) _GN="Reality" ;;
+        xhttp) _GN="XHTTP" ;;
+        snell) _GN="Snell" ;;
+        anytls) _GN="AnyTLS" ;;
+        hysteria2) _GN="Hysteria2" ;;
         *) _GN="$_G" ;;
     esac
-    printf '      - "%s-%s"\n' "$(ye "$COUNTRY")" "$(ye "$_GN")" >> "$VIDEO_GROUP_TMP"
+    printf '      - "%s"\n' "$(ye "$_GN")" >> "$VIDEO_GROUP_TMP"
 done
 
-# Argo 域名可用时把 VLESS-Argo 作为影音社交分组的后备节点
+# Argo 域名可用时把 Argo 作为影音社交分组的后备节点
 if [ -f "$BASE/inbounds/vless-argo.json" ] &&
    [ -n "$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')" ] &&
    [ "$(jq -r '.type // empty' "$BASE/inbounds/vless-argo.json" 2>/dev/null)" = "vless" ] &&
    case "$GENERATED_TAGS" in *" vless-argo "*) true ;; *) false ;; esac; then
     _VIDEO_ARGO_TAG="$(jq -r '.tag' "$BASE/inbounds/vless-argo.json" 2>/dev/null)"
     case "$_VIDEO_ARGO_TAG" in
-        vless-argo|vmess-argo) _VIDEO_ARGO_NAME="VLESS-Argo" ;;
+        vless-argo|vmess-argo) _VIDEO_ARGO_NAME="Argo" ;;
         *) _VIDEO_ARGO_NAME="$_VIDEO_ARGO_TAG" ;;
     esac
-    printf '      - "%s-%s"\n' "$(ye "$COUNTRY")" "$(ye "$_VIDEO_ARGO_NAME")" >> "$VIDEO_GROUP_TMP"
+    printf '      - "%s"\n' "$(ye "$_VIDEO_ARGO_NAME")" >> "$VIDEO_GROUP_TMP"
 fi
 
-# fallback 组关闭 lazy，后台持续健康检查；间隔 15 秒，兼顾故障切换速度与
-# 客户端耗电/探测流量（Argo 仅作备用，不必每 5 秒测一遍）。max-failed-times
-# 设为 1，真实连接失败后会触发健康检查并按顺序切换；只有故障不通才换，
-# 不会因为延迟高低改选节点。
+# 故障切换组关闭 lazy，后台持续健康检查，间隔 30 秒；影音社交组开启 lazy，
+# 访问时才检查，间隔 60 秒。两组节点基本重叠，避免双组常探耗电/探测流量
+# （Argo 仅作备用）。max-failed-times 设为 1，真实连接失败后会触发健康检查
+# 并按顺序切换；只有故障不通才换，不会因为延迟高低改选节点。
 # 影音社交组不能为空（只有自定义 tag 节点时回退到全部节点），
 # 否则 Mihomo 会拒绝整份订阅
 if [ ! -s "$VIDEO_GROUP_TMP" ] && [ -s "$GROUP_TMP" ]; then
@@ -5091,7 +5088,7 @@ proxy-groups:
   - name: "🛡️故障切换"
     type: fallback
     url: "http://www.gstatic.com/generate_204"
-    interval: 15
+    interval: 30
     timeout: 5000
     max-failed-times: 1
     lazy: false
@@ -5102,10 +5099,10 @@ YAMLEOF
   - name: "🖥️影音社交"
     type: fallback
     url: "http://www.gstatic.com/generate_204"
-    interval: 15
+    interval: 60
     timeout: 5000
     max-failed-times: 1
-    lazy: false
+    lazy: true
     proxies:
 YAMLEOF
     cat "$VIDEO_GROUP_TMP" >> "$YAML_TMP"
@@ -5980,9 +5977,9 @@ run_selection() {
         [ -n "$ITEM" ] || continue
 
         case "$ITEM" in
-            1) F="$INBOUND_DIR/vless-tcp-reality-enc.json"; N="Vless-tcp-reality-enc" ;;
-            2) F="$INBOUND_DIR/xhttp.json"; N="Vless-xhttp-reality-enc" ;;
-            3) F="$INBOUND_DIR/snell.json"; N="Snell v6" ;;
+            1) F="$INBOUND_DIR/vless-tcp-reality-enc.json"; N="Reality" ;;
+            2) F="$INBOUND_DIR/xhttp.json"; N="XHTTP" ;;
+            3) F="$INBOUND_DIR/snell.json"; N="Snell" ;;
             4) F="$INBOUND_DIR/anytls.json"; N="AnyTLS" ;;
             5) F="$INBOUND_DIR/hysteria2.json"; N="Hysteria2" ;;
             *) echo "无效选项：$ITEM（已跳过）"; continue ;;
@@ -6120,7 +6117,7 @@ add_config_menu() {
     done
 
     printf '%b\n' "  内核: ${C_CYAN}$(kernel_display_name)${C_RESET}  |  当前节点: ${NODE_COUNT}"
-    printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
+    printf '%b\n' "  协议: ${C_CYAN}Reality / XHTTP / Snell / AnyTLS / Hysteria2${C_RESET}"
     echo
 
     _NEED=0
@@ -6294,12 +6291,12 @@ list_link_files_in_protocol_order() {
 
 link_file_display_name() {
     case "$(basename "$1")" in
-        vless-tcp-reality-enc.txt) printf '%s\n' "Vless-tcp-reality-enc" ;;
-        xhttp.txt) printf '%s\n' "Vless-xhttp-reality-enc" ;;
-        snell.txt) printf '%s\n' "Snell v6" ;;
+        vless-tcp-reality-enc.txt) printf '%s\n' "Reality" ;;
+        xhttp.txt) printf '%s\n' "XHTTP" ;;
+        snell.txt) printf '%s\n' "Snell" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
-        vless-argo.txt|vmess-argo.txt) printf '%s\n' "VLESS-Argo" ;;
+        vless-argo.txt|vmess-argo.txt) printf '%s\n' "Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -10341,12 +10338,12 @@ list_link_files_in_protocol_order() {
 
 link_file_display_name() {
     case "$(basename "$1")" in
-        vless-tcp-reality-enc.txt) printf '%s\n' "Vless-tcp-reality-enc" ;;
-        xhttp.txt) printf '%s\n' "Vless-xhttp-reality-enc" ;;
-        snell.txt) printf '%s\n' "Snell v6" ;;
+        vless-tcp-reality-enc.txt) printf '%s\n' "Reality" ;;
+        xhttp.txt) printf '%s\n' "XHTTP" ;;
+        snell.txt) printf '%s\n' "Snell" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
-        vless-argo.txt|vmess-argo.txt) printf '%s\n' "VLESS-Argo" ;;
+        vless-argo.txt|vmess-argo.txt) printf '%s\n' "Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -12661,12 +12658,6 @@ case "$IP" in
     *) HOST="$IP" ;;
 esac
 
-COUNTRY="US"
-
-if [ -f "$INFO" ]; then
-    COUNTRY="$(sed -n 's/^COUNTRY=//p' "$INFO")"
-fi
-
 # 原子生成（.50）：先写临时目录，至少一个节点成功才整体替换；
 # 全失败保留旧链接并返回非零。
 LINK_DIR_FINAL="$LINK_DIR"
@@ -12735,16 +12726,16 @@ for FILE in "$BASE/inbounds"/*.json; do
     fi
 
     case "$TAG" in
-        xhttp) NAME="Vless-xhttp-reality-enc" ;;
-        vless-tcp-reality-enc) NAME="Vless-tcp-reality-enc" ;;
-        snell) NAME="snell" ;;
-        anytls) NAME="anytls" ;;
-        hysteria2) NAME="hysteria2" ;;
-        vless-argo|vmess-argo) NAME="VLESS-Argo" ;;
+        xhttp) NAME="XHTTP" ;;
+        vless-tcp-reality-enc) NAME="Reality" ;;
+        snell) NAME="Snell" ;;
+        anytls) NAME="AnyTLS" ;;
+        hysteria2) NAME="Hysteria2" ;;
+        vless-argo|vmess-argo) NAME="Argo" ;;
         *) NAME="$TAG" ;;
     esac
 
-    REMARK="${COUNTRY}-${NAME}"
+    REMARK="$NAME"
 
     case "$TYPE" in
 
@@ -13112,7 +13103,7 @@ initial_setup() {
     ui_title "sing-box 一键部署"
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended / sing-box-extended-lite${C_RESET}（按内存自动选择；低于128MB用裁剪版，128MB及以上用完整版）"
-    printf '%b\n' "  协议: Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2"
+    printf '%b\n' "  协议: Reality / XHTTP / Snell / AnyTLS / Hysteria2"
     printf '%b\n' "  Argo: ${C_CYAN}VLESS-WS（Cloudflare Tunnel）${C_RESET}"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
     if [ "${AUTO_INSTALL:-0}" = "1" ]; then
@@ -13140,7 +13131,7 @@ initial_setup() {
     install_manager
 
     ui_title "节点备注设置"
-    echo "备注格式：出口国家简称-协议名，如 DE-Vless-tcp-reality-enc、US-Vless-xhttp-reality-enc、SG-hysteria2"
+    echo "节点备注为纯协议名：Reality / XHTTP / Snell / AnyTLS / Hysteria2 / Argo"
     echo
 
     detect_country
@@ -13149,7 +13140,7 @@ initial_setup() {
     if [ -n "${COUNTRY_LOCATION:-}" ]; then
         printf 'LOCATION=%s\n' "$COUNTRY_LOCATION" >> "$INFO"
     fi
-    echo "节点备注国家：$COUNTRY"
+    echo "出口国家（仅状态显示）：$COUNTRY"
 
     init_client_address
 
@@ -13204,7 +13195,7 @@ initial_setup() {
 
     printf '%b\n' "  内核: ${C_CYAN}$(kernel_display_name)${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
     printf '%b\n' "  证书: ${C_CYAN}${CERT_SNI}${C_RESET}  |  回国流量屏蔽: ${BLOCK_UI}"
-    printf '%b\n' "  协议: ${C_CYAN}Vless-tcp-reality-enc / Vless-xhttp-reality-enc / Snell v6 / AnyTLS / Hysteria2${C_RESET}"
+    printf '%b\n' "  协议: ${C_CYAN}Reality / XHTTP / Snell / AnyTLS / Hysteria2${C_RESET}"
     echo
     echo "  正在安装全部五个核心协议..."
     echo

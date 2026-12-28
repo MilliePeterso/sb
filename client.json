@@ -76,18 +76,18 @@
       "type": "selector",
       "tag": "proxy",
       "outbounds": [
-        "vless-tcp-reality-enc",
-        "vless-xhttp-reality-enc",
-        "snell",
-        "anytls",
-        "hysteria2"
+        "Reality",
+        "XHTTP",
+        "Snell",
+        "AnyTLS",
+        "Hysteria2"
       ],
-      "default": "vless-tcp-reality-enc",
+      "default": "Reality",
       "interrupt_exist_connections": true
     },
     {
       "type": "vless",
-      "tag": "vless-tcp-reality-enc",
+      "tag": "Reality",
       "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40443,
       "uuid": "CHANGE_ME_UUID_TCP",
@@ -110,7 +110,7 @@
     },
     {
       "type": "vless",
-      "tag": "vless-xhttp-reality-enc",
+      "tag": "XHTTP",
       "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40444,
       "uuid": "CHANGE_ME_UUID_XHTTP",
@@ -139,7 +139,7 @@
     },
     {
       "type": "snell",
-      "tag": "snell",
+      "tag": "Snell",
       "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40445,
       "version": 6,
@@ -149,7 +149,7 @@
     },
     {
       "type": "anytls",
-      "tag": "anytls",
+      "tag": "AnyTLS",
       "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40446,
       "password": "CHANGE_ME_ANYTLS_PASSWORD",
@@ -172,7 +172,7 @@
     },
     {
       "type": "hysteria2",
-      "tag": "hysteria2",
+      "tag": "Hysteria2",
       "server": "CHANGE_ME_SERVER_IP",
       "server_port": 40447,
       "password": "CHANGE_ME_HYSTERIA2_PASSWORD",
