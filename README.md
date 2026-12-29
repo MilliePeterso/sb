@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.87`（定版）。
+五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 Argo 隧道（VLESS-WS，备用）与 WARP 分流。当前版本 `2026.12.27.88`（定版）。
 
 ## 安装
 
@@ -60,7 +60,7 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 - 菜单 `4` → `3` 可轮换订阅 token；轮换后旧订阅地址立即失效。
 - Clash/Mihomo 自签 TLS 节点写入证书 SHA-256 `fingerprint`，v2ray 链接保留 `pinSHA256`，不再只靠跳过证书校验。
 - 节点顺序：Reality → XHTTP → Snell → AnyTLS → Hysteria2 → Argo（域名可用时）。
-- 故障切换组每 30 秒健康检查，连接失败立即触发切换；影音社交组访问时才检查（60 秒）。订阅默认只监听本机（`allow-lan: false`）。
+- 故障切换组每 60 秒健康检查、连续失败才切换（加迟滞防弱网横跳）；影音社交组访问时才检查（60 秒）。订阅重载保留选中节点与 fake-ip 映射。订阅默认只监听本机（`allow-lan: false`）。
 - 手机主用建议开订阅自动更新：Argo 临时隧道换域名后靠它同步。
 
 ## Argo（备用）
@@ -74,7 +74,7 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 - WARP 分流（菜单 `6`，需完整模式）：OpenAI / Claude / Gemini / Google / TikTok / Twitter / YouTube / Netflix / Telegram，只声明已启用服务的规则集；也可加自备 socks5/http 落地出站。
 - 服务端 DNS：DoH 三级自动接管 Cloudflare → Google → Quad9 无过滤版，故障自动切换（总超时 10s）；自定义 `dns.json` 不会被迁移覆盖。
 - 证书：自签（本机生成 ECDSA P-384）/ 外部目录 / acme 真证书（菜单 `7`）；Reality SNI 与证书 SNI 独立，换证书不影响 Reality。外部目录扫描跟随 symlink，可直接指定 Let's Encrypt 的 `live/`；自签私钥只在本机生成，不向远程服务索取；证书来源记在 `cert-origin`，旧版远程获取的存量证书在更新脚本时自动轮换为本机生成（无 openssl 时保留继续可用），本机生成的不轮换。
-- 回国屏蔽：非 CN 出口时自动开启，规则集每周刷新，更新先经内核校验、失败自动保留旧版；私网/特殊段拒绝与回国屏蔽均先解析域名再匹配，域名形态也生效。
+- 回国屏蔽：非 CN 出口时自动开启，规则集北京时间周一凌晨每周刷新，更新先经内核校验、失败自动保留旧版；私网/特殊段拒绝与回国屏蔽均先解析域名再匹配，域名形态也生效。
 - 下载的内核 / cloudflared / jq 均做 SHA-256 校验并带大小上限，失败保留原组件；脚本自更新先验证、拒绝降级，失败自动回滚旧版。
 - 启动失败会明确报错。订阅/链接生成失败时保留旧版，不会生成空订阅。
 

@@ -40,7 +40,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.87"
+SCRIPT_VERSION="2026.12.27.88"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -4639,6 +4639,10 @@ bind-address: "127.0.0.1"
 mode: rule
 log-level: info
 unified-delay: true
+# 订阅重载/客户端重启后保留选中节点与 fake-ip 映射，避免长缓存 App 打旧地址
+profile:
+  store-selected: true
+  store-fake-ip: true
 
 dns:
   enable: true
@@ -5072,10 +5076,11 @@ if [ -f "$BASE/inbounds/vless-argo.json" ] &&
     printf '      - "%s"\n' "$(ye "$_VIDEO_ARGO_NAME")" >> "$VIDEO_GROUP_TMP"
 fi
 
-# 故障切换组关闭 lazy，后台持续健康检查，间隔 30 秒；影音社交组开启 lazy，
+# 故障切换组关闭 lazy，后台持续健康检查，间隔 60 秒；影音社交组开启 lazy，
 # 访问时才检查，间隔 60 秒。两组节点基本重叠，避免双组常探耗电/探测流量
-# （Argo 仅作备用）。max-failed-times 设为 1，真实连接失败后会触发健康检查
-# 并按顺序切换；只有故障不通才换，不会因为延迟高低改选节点。
+# （Argo 仅作备用）。max-failed-times 设为 3、timeout 8000 加迟滞（.88）：
+# 单次探活抖动不切换，避免弱网/切网时反复横跳放大成间歇没网；连续失败
+# 才按顺序切换，代价是真故障切换慢几十秒。不会因为延迟高低改选节点。
 # 影音社交组不能为空（只有自定义 tag 节点时回退到全部节点），
 # 否则 Mihomo 会拒绝整份订阅
 if [ ! -s "$VIDEO_GROUP_TMP" ] && [ -s "$GROUP_TMP" ]; then
@@ -5088,9 +5093,9 @@ proxy-groups:
   - name: "🛡️故障切换"
     type: fallback
     url: "http://www.gstatic.com/generate_204"
-    interval: 30
-    timeout: 5000
-    max-failed-times: 1
+    interval: 60
+    timeout: 8000
+    max-failed-times: 3
     lazy: false
     proxies:
 YAMLEOF
@@ -5100,8 +5105,8 @@ YAMLEOF
     type: fallback
     url: "http://www.gstatic.com/generate_204"
     interval: 60
-    timeout: 5000
-    max-failed-times: 1
+    timeout: 8000
+    max-failed-times: 3
     lazy: true
     proxies:
 YAMLEOF
@@ -5853,8 +5858,8 @@ SDEOF
 [Unit]
 Description=sing-box proxy service
 After=network.target
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# .88: 关 StartLimit 限速，避免反复 OOM 后被锁死永久断网；RestartSec 退避仍在
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -6697,6 +6702,15 @@ block_cn_menu() {
 # 更新成功才重启使新规则集生效，重启失败用备份回滚并再次拉起。
 block_cn_cron_update() {
     [ -f "$ROUTE" ] || return 0
+    # 锚定北京时间周一 04 点（.88）：cron 每小时唤醒，脚本内用 epoch+8h
+    # 算北京时间（不依赖 tzdata/机器时区），非窗口直接退出。避免 UTC
+    # 机器在北京时间午间刷新重启 sing-box 造成白天短断。
+    _BJ_EPOCH=$(( $(date +%s) + 28800 ))
+    _BJ_DOW=$(( (_BJ_EPOCH / 86400 + 3) % 7 + 1 ))
+    _BJ_HOUR=$(( (_BJ_EPOCH % 86400) / 3600 ))
+    if [ "$_BJ_DOW" -ne 1 ] || [ "$_BJ_HOUR" -ne 4 ]; then
+        return 0
+    fi
     if [ -s "$BASE/.maintenance" ]; then
         _MPID="$(cat "$BASE/.maintenance" 2>/dev/null | tr -d ' \r\n')"
         case "$_MPID" in
@@ -6808,12 +6822,13 @@ BLOCKCN
         return 1
     }
 
-    # geoip-cn 每周刷新（周一 04:17）：大陆 IP 段变化时屏蔽覆盖不漏检。
+    # geoip-cn 每周刷新（北京时间周一 04:17，.88）：cron 每小时唤醒，
+    # block-cn.sh 内按北京时间判断窗口，不依赖机器时区/tzdata。
     # 无 crontab 的机器跳过，仍可在面板手动更新。
     if command_exists crontab; then
         (
             crontab -l 2>/dev/null | grep -v "block-cn.sh cron-update" || true
-            printf '%s\n' "17 4 * * 1 sh $BASE/block-cn.sh cron-update > /dev/null 2>&1"
+            printf '%s\n' "17 * * * * sh $BASE/block-cn.sh cron-update > /dev/null 2>&1"
         ) | crontab - 2>/dev/null || true
     fi
 
@@ -7496,7 +7511,8 @@ quick_probe_once() {
         *.trycloudflare.com) ;;
         *) return 1 ;;
     esac
-    command -v curl >/dev/null 2>&1 || return 1
+    # curl 缺失是探活工具问题不是隧道故障：返回 2 跳过本轮，不计失败（.88）
+    command -v curl >/dev/null 2>&1 || return 2
     _QP_PATH="$(jq -r '.transport.path // empty' "$INBOUND" 2>/dev/null | head -n 1)"
     case "$_QP_PATH" in
         /*) ;;
@@ -7543,6 +7559,8 @@ run_quick_supervisor() {
     _QCHILD=""
     _QFAILS=0
     _QPROBE_BACKOFF=5
+    _QEXIT_BACKOFF=5
+    _QREADY_AT=0
     _QPROTO_INDEX=1
     trap '_QSTOP=1; [ -n "${_QCHILD:-}" ] && kill "$_QCHILD" 2>/dev/null || true; [ -n "${LOG_TRIMMER_PID:-}" ] && kill "$LOG_TRIMMER_PID" 2>/dev/null || true' HUP INT TERM
 
@@ -7566,6 +7584,7 @@ run_quick_supervisor() {
                 "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
             fi
             _QFAILS=0
+            _QREADY_AT=$(date +%s)
             # 发布后守候子进程；128MB+ 叠加端到端探活治假活，
             # 64MB 与原样一致只等进程退出（进程自愈）。
             _QPROBE_FAILS=0
@@ -7580,6 +7599,9 @@ run_quick_supervisor() {
                         _QPROBE_FAILS=0
                         _QPROBE_BACKOFF=5
                         quick_probe_record ok "$_QD"
+                        _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_INTERVAL ))
+                    elif [ "$?" -eq 2 ]; then
+                        quick_probe_record skip "curl 缺失跳过探活 $_QD"
                         _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_INTERVAL ))
                     else
                         _QPROBE_FAILS=$((_QPROBE_FAILS + 1))
@@ -7608,8 +7630,15 @@ run_quick_supervisor() {
                 _QCHILD=""
                 if [ "$_QSTOP" -eq 0 ]; then
                     # 子进程退出后立即撤掉旧域名并刷新订阅，重扫期间不发布死域名。
+                    # 退避重建（.88）：闪退时域名 churn 无上限会刷爆订阅更新；
+                    # 稳定运行满 5 分钟后退出视为偶发，退避重置为 5 秒。
                     argo_unpublish_domain
-                    sleep 1
+                    if [ $(( $(date +%s) - _QREADY_AT )) -ge 300 ]; then
+                        _QEXIT_BACKOFF=5
+                    fi
+                    quick_sleep "$_QEXIT_BACKOFF"
+                    _QEXIT_BACKOFF=$((_QEXIT_BACKOFF * 2))
+                    [ "$_QEXIT_BACKOFF" -gt 60 ] && _QEXIT_BACKOFF=60
                 fi
             fi
         else
@@ -8339,8 +8368,8 @@ install_argo_autostart() {
 Description=sing-box Argo tunnel
 After=network-online.target sing-box.service
 Wants=network-online.target
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# .88: 关 StartLimit 限速，避免反复 OOM 后被锁死永久断网；RestartSec 退避仍在
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
