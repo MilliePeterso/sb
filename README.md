@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2026.12.27.91`。
+五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2026.12.27.92`。
 
 ## 安装
 
@@ -55,10 +55,11 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 
 ## 订阅
 
-- Clash/Mihomo：`http://<IP>:<订阅端口>/<token>/clash.yaml`；v2ray：同路径 `/v2ray`（无 Snell）。默认 HTTP；菜单 `3` → `4` 可一键切换 HTTPS：需受信任证书链、serverAuth、SAN 覆盖用于 URL 的证书域名且未过期，非泛域名；切换后旧地址失效，需重新导入订阅。自签证书不启用 HTTPS。
+- Clash/Mihomo：`http://<IP>:<订阅端口>/<token>/clash.yaml`；v2ray：同路径 `/v2ray`（无 Snell）。默认 HTTP 明文：订阅内容（含节点凭据）在传输中可被中间人看到，token 只防猜测不防窃听；介意请切 HTTPS 或只在可信网络拉取。菜单 `3` → `4` 可一键切换 HTTPS：需受信任证书链、serverAuth、SAN 覆盖用于 URL 的证书域名且未过期，非泛域名；切换后旧地址失效，需重新导入订阅。自签证书不启用 HTTPS。
 - 菜单 `3` → `3` 可轮换订阅 token；轮换后旧订阅地址立即失效。
 - Clash/Mihomo 自签 TLS 节点写入证书 SHA-256 `fingerprint`，v2ray 链接保留 `pinSHA256`，不再只靠跳过证书校验。
 - 节点顺序：Reality → XHTTP → Snell → AnyTLS → Hysteria2。
+- Clash/Mihomo 首次导入会在线拉取 GEOSITE/GEOIP 与 anti-AD 规则集（客户端行为），无网或拉取失败时相关分流规则不生效，节点本身不受影响。
 - 故障切换组每 60 秒健康检查、连续失败才切换（加迟滞防弱网横跳）；影音社交组访问时才检查（60 秒）。订阅重载保留选中节点与 fake-ip 映射。订阅默认只监听本机（`allow-lan: false`）。
 
 ## WARP 与其他
@@ -66,7 +67,7 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 - WARP 分流（菜单 `5`，需完整模式）：OpenAI / Claude / Gemini / Google / TikTok / Twitter / YouTube / Netflix / Telegram，只声明已启用服务的规则集；也可加自备 socks5/http 落地出站。
 - 服务端 DNS：DoH 三级自动接管 Cloudflare → Google → Quad9 无过滤版，故障自动切换（总超时 10s）；自定义 `dns.json` 不会被迁移覆盖。
 - 证书：自签（本机生成 ECDSA P-384）/ 外部目录 / acme 真证书（菜单 `6`）；Reality SNI 与证书 SNI 独立，换证书不影响 Reality。外部目录扫描跟随 symlink，可直接指定 Let's Encrypt 的 `live/`；自签私钥只在本机生成，不向远程服务索取；证书来源记在 `cert-origin`，旧版远程获取的存量证书在更新脚本时自动轮换为本机生成（无 openssl 时保留继续可用），本机生成的不轮换。
-- 回国屏蔽（菜单 `4`）：非 CN 出口时自动开启，规则集北京时间周一凌晨每周刷新，更新先经内核校验、失败自动保留旧版；私网/特殊段拒绝与回国屏蔽均先解析域名再匹配，域名形态也生效。
+- 回国屏蔽（菜单 `4`）：非 CN 出口时自动开启，规则集北京时间周一凌晨每周刷新（错过窗口、超过 8 天未刷新会在下次唤醒时补跑；无 crontab 时需手动更新），更新先经内核校验、失败自动保留旧版；私网/特殊段拒绝与回国屏蔽均先解析域名再匹配，域名形态也生效。
 - 下载的内核 / jq 均做 SHA-256 校验并带大小上限，失败保留原组件；脚本自更新先验证、拒绝降级，失败自动回滚旧版。
 - 启动失败会明确报错。订阅/链接生成失败时保留旧版，不会生成空订阅；更新/回滚失败时保留备份并报路径，组件更新未全部成功不升版本号、可重试。
 
@@ -78,7 +79,7 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 - `server.json` 与 `client.json` 的 Snell/AnyTLS/Hysteria2/Salamander PSK 和密码必须填同一个值；Reality、VLESS Encryption 的私钥/公钥必须成对生成并对应。
 - `server.json` 的 AnyTLS/Hysteria2 `server_name` 必须与客户端 `server_name` 一致，并填写服务端实际证书路径；默认自签证书路径示例为 `/etc/sing-box/cert/www.analog.com.crt` 和 `/etc/sing-box/cert/www.analog.com.key`。
 - `server.json` 中 VLESS Reality 的 `tls.reality.handshake.server` 必须与客户端 Reality `server_name` 一致。
-- `client.json` 的 AnyTLS/Hy2 `insecure: true` 对应默认自签证书；使用真证书时改为 `false`，并填证书真实 SNI。
+- `client.json` 的 AnyTLS/Hy2 `insecure: true` 对应默认自签证书；使用真证书时改为 `false`，并填证书真实 SNI。自签时更推荐填证书 pin（sing-box 出站 `certificate_public_key_sha256` / Clash `fingerprint`，值见订阅生成结果），并把 `insecure` 改 `false`。
 
 ## 订阅拉不到时
 

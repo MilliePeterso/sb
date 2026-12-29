@@ -10,9 +10,9 @@
 | loser641 | `loser641/sing-box-lite` | 低内存裁剪内核（参考，未采用） | `eea84286eb9f42abe0e4faadcd2df5e079dd43c4`（2026-10-25），Release v1.14.9-lite.1 | — | 不用跟：裁掉 snell/vmess，与五协议不兼容；本地用 MANCrimSon/sing-box-extended-lite |
 | 甬哥 yonggekkk | `yonggekkk/sing-box-yg`（sb.sh） | acme 真证书全流程（运行时引用 acme-yg）+ argosbx 新协议参数（Reality+Vision+VLESS Encryption、XHTTP、Snell v6）+ busybox httpd 订阅结构与 Clash 模板 | `f3d9c05066c29708571e453611c92a96e985d062`（2026-12-16） | v26.4.11 | 2026.12.26.41 已修复 M1/M1b/M2/M4（证书/Reality 解耦等） |
 | 甬哥 yonggekkk | `yonggekkk/acme-yg`（acme.sh） | acme 证书申请（包装器固定提交引用） | `bf19937200bf45625a84dfa4c0748be6b401a059`（2026-12-08） | V26.6.17 | 已同步：UPSTREAM_REF 与此 commit 相同；.41 包装器已加失败备份恢复（M3）与内层 acme.sh 固定 3.1.8 |
-| 大表哥 0xdabiaoge | `0xdabiaoge/singbox-lite`（singbox.sh） | 参数层小份额：默认伪装域名 www.analog.com、AnyTLS padding_scheme、XHTTP/Snell 约定（与 argosbx 重叠）；隧道域名门控/early data 为本轮借鉴其做法 | `7e5efd8ecbaf30cd00e49f2bd6d3f0d19017f237`（2026-12-23） | v39 | 2026.12.26.41 已同步：隧道域名 DNS 就绪门控、early data 2560、固定隧道回滚 |
+| 大表哥 0xdabiaoge | `0xdabiaoge/singbox-lite`（singbox.sh） | 参数层小份额：默认伪装域名 www.analog.com、AnyTLS padding_scheme、XHTTP/Snell 约定（与 argosbx 重叠）；隧道域名门控/early data 为早期借鉴（隧道功能 .89 已移除） | `7e5efd8ecbaf30cd00e49f2bd6d3f0d19017f237`（2026-12-23） | v39 | 2026.12.26.41 已同步：隧道域名 DNS 就绪门控、early data 2560、固定隧道回滚 |
 | 大表哥 0xdabiaoge | `0xdabiaoge/sblite-core` | 域名相关（核查后无专有逻辑，fork 改动只有 XHTTP） | `5d1f91c478c62b3df23a0d264f60f78f40f9cc4c` | Biao-Box 1.0.1（基于 sing-box 1.14.7） | 无需同步 |
-| 老王 eooce | `eooce/Sing-box`（sing-box.sh） | WARP 分流框架（规则集逐字同源）、管理面板三级菜单骨架、Argo VMess-WS 产品形态 | `b1c3e10be74818902f8d2e961f662d839eda9439`（2026-11-27） | 无版本号，文件头 2026.11.25 | 2026.12.26.41 已加入默认关闭的优选域名/IP 与自备 socks5/http 落地出站（避开上游实现坑） |
+| 老王 eooce | `eooce/Sing-box`（sing-box.sh） | WARP 分流框架（规则集逐字同源）、管理面板三级菜单骨架、Argo VMess-WS 产品形态（本脚本 .89 已移除 Argo，仅保留存量清理） | `b1c3e10be74818902f8d2e961f662d839eda9439`（2026-11-27） | 无版本号，文件头 2026.11.25 | 2026.12.26.41 已加入默认关闭的优选域名/IP 与自备 socks5/http 落地出站（避开上游实现坑） |
 
 ## 各上游只看什么
 

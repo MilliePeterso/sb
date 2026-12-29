@@ -96,7 +96,7 @@
     },
     {
       "type": "vless",
-      "tag": "vless-xhttp-reality-enc",
+      "tag": "xhttp",
       "listen": "::",
       "listen_port": 40444,
       "users": [

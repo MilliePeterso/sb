@@ -100,7 +100,7 @@ awk \
             # 运行时读 gomemlimit/oom-score 落盘，不烘焙固定值；
             # \$(...) 在生成行中转义 $，保存 reloadcmd 时不展开，
             # 续期执行时才求值（$$/pgrep 同理）。
-            line = line " --reloadcmd \"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \\$\\$ > " base "/.maintenance; kill \\$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\\$(cat " base "/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c " base "/config.json >/dev/null 2>&1 & sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f " base "/.maintenance; fi; if pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1 && [ -x " base "/generate-links.sh ]; then if " base "/generate-links.sh >/dev/null 2>&1; then rm -f " base "/.cert-pin-dirty " base "/.cert-pin-dirty.state; else date +%s > " base "/.cert-pin-dirty; rm -f " base "/.cert-pin-dirty.state; fi; else date +%s > " base "/.cert-pin-dirty; rm -f " base "/.cert-pin-dirty.state; fi\""
+            line = line " --reloadcmd \"if [ -d " base "/.global-operation.lock ]; then date +%s > " base "/.cert-pin-dirty; exit 0; fi; if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \\$\\$ > " base "/.maintenance; kill \\$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\\$(cat " base "/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c " base "/config.json >/dev/null 2>&1 & sleep 2; echo \\$(cat " base "/oom-score 2>/dev/null || echo 800) > /proc/\\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f " base "/.maintenance; fi; if pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1 && [ -x " base "/generate-links.sh ]; then if " base "/generate-links.sh >/dev/null 2>&1; then rm -f " base "/.cert-pin-dirty " base "/.cert-pin-dirty.state; else date +%s > " base "/.cert-pin-dirty; rm -f " base "/.cert-pin-dirty.state; fi; else date +%s > " base "/.cert-pin-dirty; rm -f " base "/.cert-pin-dirty.state; fi\""
         }
         low = tolower(line)
         if (index(line, art1) > 0 ||
@@ -210,9 +210,19 @@ cert_pair_valid() {
 }
 
 # 记录申请前证书指纹：上游失败但旧证书残留时不再误报成功（.50）
+cert_hash() {
+    if command_exists sha256sum; then
+        sha256sum "$1" 2>/dev/null | awk '{print $1}'
+    elif command_exists openssl; then
+        openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.*= //'
+    else
+        echo "[!] 无 sha256sum/openssl，无法比对证书指纹。" >&2
+        return 1
+    fi
+}
 OLD_CERT_HASH=""
 if [ -s "$ACME_DIR/fullchain.pem" ]; then
-    OLD_CERT_HASH="$(sha256sum "$ACME_DIR/fullchain.pem" 2>/dev/null | awk '{print $1}')"
+    OLD_CERT_HASH="$(cert_hash "$ACME_DIR/fullchain.pem" || true)"
 fi
 
 echo "[+] 运行证书申请脚本（已清理脚本中的作者标识）..."
@@ -223,7 +233,7 @@ ACME_RC=0
 if [ ! -s "$ACME_DIR/fullchain.pem" ] || [ ! -s "$ACME_DIR/privkey.pem" ]; then
     restore_then_die "未生成证书文件：$ACME_DIR/fullchain.pem / privkey.pem"
 fi
-NEW_CERT_HASH="$(sha256sum "$ACME_DIR/fullchain.pem" 2>/dev/null | awk '{print $1}')"
+NEW_CERT_HASH="$(cert_hash "$ACME_DIR/fullchain.pem" || true)"
 if [ "$ACME_RC" -ne 0 ] && [ -n "$OLD_CERT_HASH" ] && [ "$NEW_CERT_HASH" = "$OLD_CERT_HASH" ]; then
     restore_then_die "证书申请失败且证书未更新（仍是旧证书）"
 fi

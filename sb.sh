@@ -6,8 +6,12 @@
 # Compatibility markers for older installed managers:
 # --install --auto-install --add-config --update-components --cert --set-cert-dir --refresh-script
 # Keep SCRIPT_VERSION in sync with sb-core.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.91"
+SCRIPT_VERSION="2026.12.27.92"
 
+if [ "$(id -u)" != "0" ]; then
+    echo "请使用 root 运行。" >&2
+    exit 1
+fi
 _CORE_URL="${SB_CORE_URL:-https://github.com/MilliePeterso/sb/raw/main/sb-core.sh}"
 _TMP=""
 
@@ -63,7 +67,11 @@ fi
 # 自定义 SB_CORE_URL 时不强制（允许指向自维护的 core）。
 if [ -z "${SB_CORE_URL:-}" ]; then
     _CORE_SV="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$_TMP" 2>/dev/null | head -n 1)"
-    if [ -n "$_CORE_SV" ] && [ "$_CORE_SV" != "$SCRIPT_VERSION" ]; then
+    if [ -z "$_CORE_SV" ]; then
+        echo "完整脚本版本为空，已拒绝运行。" >&2
+        exit 1
+    fi
+    if [ "$_CORE_SV" != "$SCRIPT_VERSION" ]; then
         echo "脚本版本不一致：入口 $SCRIPT_VERSION，完整脚本 $_CORE_SV。" >&2
         echo "多为缓存未刷新，请稍后重新运行安装命令。" >&2
         exit 1
