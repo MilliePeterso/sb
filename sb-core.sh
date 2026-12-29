@@ -38,7 +38,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.90"
+SCRIPT_VERSION="2026.12.27.91"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -520,6 +520,27 @@ sb_apply_oom_adj() {
     fi
 }
 
+# 原子拷贝（.91）：同目录 tmp + mv 替换。原地 cp 在失败/断电时
+# 会截断目标文件；先写临时文件，成功才 rename，失败清 tmp 且
+# 原文件不动。仅用于 geoip-cn.srs 备份/回滚，权限统一 600。
+sb_atomic_copy() {
+    _SAC_TMP="$2.tmp.$$"
+    rm -f "$_SAC_TMP" 2>/dev/null || return 1
+    if ! cp -f "$1" "$_SAC_TMP" 2>/dev/null; then
+        rm -f "$_SAC_TMP"
+        return 1
+    fi
+    if ! chmod 600 "$_SAC_TMP" 2>/dev/null; then
+        rm -f "$_SAC_TMP"
+        return 1
+    fi
+    if ! mv -f "$_SAC_TMP" "$2" 2>/dev/null; then
+        rm -f "$_SAC_TMP"
+        return 1
+    fi
+    return 0
+}
+
 # geoip-cn.srs 指纹：换 SRS 前记录，rebuild 校验失败时仅在文件确实
 # 变化且有备份时才回滚，避免无谓降级到更旧的规则集。
 sb_srs_fingerprint() {
@@ -539,7 +560,7 @@ sb_srs_fingerprint() {
 sb_srs_rollback_if_changed() {
     [ "$(sb_srs_fingerprint)" != "$1" ] || return 1
     [ -s "$BASE/rule-set/geoip-cn.srs.bak" ] || return 1
-    cp -f "$BASE/rule-set/geoip-cn.srs.bak" "$BASE/rule-set/geoip-cn.srs" 2>/dev/null || return 1
+    sb_atomic_copy "$BASE/rule-set/geoip-cn.srs.bak" "$BASE/rule-set/geoip-cn.srs" || return 1
     echo "[!] 已用 geoip-cn.srs.bak 回滚规则集。"
     return 0
 }
@@ -674,7 +695,7 @@ port_in_use() {
 
 inbound_has_port() {
     for _F in "$INBOUND_DIR"/*.json; do
-        [ -f "$_F" ] || continue
+        [ -s "$_F" ] || continue
         case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
         [ "$(jq -r '.listen_port' "$_F" 2>/dev/null)" = "$1" ] && return 0
     done
@@ -684,7 +705,7 @@ inbound_has_port() {
 next_inbound_port() {
     _MAX=0
     for _F in "$INBOUND_DIR"/*.json; do
-        [ -f "$_F" ] || continue
+        [ -s "$_F" ] || continue
         case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
         _P="$(jq -r '.listen_port' "$_F" 2>/dev/null)"
         case "$_P" in
@@ -2089,7 +2110,7 @@ apply_cert_paths() {
 
     for F in "$INBOUND_DIR"/*.json; do
 
-        [ -f "$F" ] || continue
+        [ -s "$F" ] || continue
 
         jq -e '.tls != null' "$F" >/dev/null 2>&1 || continue
 
@@ -2510,7 +2531,7 @@ EOF
 ensure_vless_encryption_for_tag() {
     _VE_TAG="$1"
     _VE_FILE="$BASE/inbounds/$_VE_TAG.json"
-    [ -f "$_VE_FILE" ] || return 0
+    [ -s "$_VE_FILE" ] || return 0
     command_exists jq || return 0
 
     _VE_INFO="$BASE/info/$_VE_TAG"
@@ -2564,7 +2585,7 @@ ensure_vless_encryption_for_tag() {
 apply_vless_reality_profile() {
     _VP_TAG="$1"
     _VP_FILE="$BASE/inbounds/$_VP_TAG.json"
-    [ -f "$_VP_FILE" ] || return 0
+    [ -s "$_VP_FILE" ] || return 0
     command_exists jq || return 0
     jq -e '.type == "vless"' "$_VP_FILE" >/dev/null 2>&1 || return 0
 
@@ -2685,7 +2706,7 @@ migrate_cert_and_reality() {
     if [ ! -s "$REALITY_SNI_FILE" ]; then
         _DEST=""
         for _F in "$INBOUND_DIR"/vless-tcp-reality-enc.json "$INBOUND_DIR"/xhttp.json; do
-            [ -f "$_F" ] || continue
+            [ -s "$_F" ] || continue
             _DEST="$(jq -r '.tls.reality.handshake.server // .tls.server_name // empty' "$_F" 2>/dev/null | head -n 1)"
             [ -n "$_DEST" ] && break
         done
@@ -2726,7 +2747,7 @@ migrate_cert_and_reality() {
 
     # --- 把解耦结果写回存量入站与 info（不重启，调用方统一 rebuild） ---
     for _F in "$INBOUND_DIR"/*.json; do
-        [ -f "$_F" ] || continue
+        [ -s "$_F" ] || continue
         jq -e '.tls != null' "$_F" >/dev/null 2>&1 || continue
         if jq --arg crt "$CERT_CRT" --arg key "$CERT_KEY" \
               --arg sni "$CERT_SNI" --arg rsni "$REALITY_SNI" \
@@ -2838,32 +2859,54 @@ migrate_cert_and_reality() {
 
 
 apply_protocol_defaults() {
-    migrate_cert_and_reality
+    # 失败聚合（.91）：任一关键迁移/默认参数步骤失败都返回非零，
+    # 组件更新据此不升版本号、可重试；不再无条件 return 0 吞失败。
+    # 入站为空按缺失跳过（补齐路径处理），不算本函数失败。
+    _APD_OK=1
+    migrate_cert_and_reality || _APD_OK=0
     _HF="$BASE/inbounds/hysteria2.json"
-    if [ -f "$_HF" ] && command_exists jq; then
+    if [ -s "$_HF" ] && command_exists jq; then
         if jq '.bbr_profile = (.bbr_profile // "standard")' "$_HF" > "$_HF.opt" 2>/dev/null; then
-            mv -f "$_HF.opt" "$_HF"
-            chmod 600 "$_HF" 2>/dev/null || true
+            if mv -f "$_HF.opt" "$_HF" 2>/dev/null; then
+                chmod 600 "$_HF" 2>/dev/null || true
+            else
+                rm -f "$_HF.opt"
+                echo "[!] Hysteria2 协议默认参数替换失败，已保留原配置。" >&2
+                _APD_OK=0
+            fi
         else
             rm -f "$_HF.opt"
+            echo "[!] Hysteria2 协议默认参数写入失败，已保留原配置。" >&2
+            _APD_OK=0
         fi
     fi
 
     _F="$BASE/inbounds/anytls.json"
-    if [ -f "$_F" ] && command_exists jq; then
+    if [ -s "$_F" ] && command_exists jq; then
         if jq '.padding_scheme = ["stop=2", "0=100-200", "1=100-200"] | .tls.alpn = ["h2", "http/1.1"]' "$_F" > "$_F.opt" 2>/dev/null; then
-            mv -f "$_F.opt" "$_F"
-            chmod 600 "$_F" 2>/dev/null || true
+            if mv -f "$_F.opt" "$_F" 2>/dev/null; then
+                chmod 600 "$_F" 2>/dev/null || true
+            else
+                rm -f "$_F.opt"
+                echo "[!] AnyTLS 协议默认参数替换失败，已保留原配置。" >&2
+                _APD_OK=0
+            fi
         else
             rm -f "$_F.opt"
+            echo "[!] AnyTLS 协议默认参数写入失败，已保留原配置。" >&2
+            _APD_OK=0
         fi
     fi
 
-    ensure_vless_encryption_for_tag xhttp
-    ensure_vless_encryption_for_tag vless-tcp-reality-enc
-    apply_vless_reality_profile xhttp
-    apply_vless_reality_profile vless-tcp-reality-enc
+    ensure_vless_encryption_for_tag xhttp || _APD_OK=0
+    ensure_vless_encryption_for_tag vless-tcp-reality-enc || _APD_OK=0
+    apply_vless_reality_profile xhttp || _APD_OK=0
+    apply_vless_reality_profile vless-tcp-reality-enc || _APD_OK=0
     fix_credential_perms
+    if [ "$_APD_OK" != "1" ]; then
+        echo "[!] 协议默认参数/迁移未全部完成（见上），可修复后重试。" >&2
+        return 1
+    fi
     return 0
 }
 
@@ -3169,7 +3212,7 @@ add_xhttp() {
     TAG="xhttp"
     FILE="$INBOUND_DIR/${TAG}.json"
 
-    if [ -f "$FILE" ]; then
+    if [ -s "$FILE" ]; then
         echo "该配置已经存在。"
         return
     fi
@@ -3249,7 +3292,7 @@ add_vless_tcp() {
     TAG="vless-tcp-reality-enc"
     FILE="$INBOUND_DIR/${TAG}.json"
 
-    if [ -f "$FILE" ]; then
+    if [ -s "$FILE" ]; then
         echo "该配置已经存在。"
         return
     fi
@@ -3319,7 +3362,7 @@ add_snell() {
     TAG="snell"
     FILE="$INBOUND_DIR/${TAG}.json"
 
-    if [ -f "$FILE" ]; then
+    if [ -s "$FILE" ]; then
         echo "该配置已经存在。"
         return
     fi
@@ -3568,7 +3611,7 @@ ensure_order() {
 
             [ -n "$FNAME" ] || continue
 
-            [ -f "$INBOUND_DIR/$FNAME" ] || continue
+            [ -s "$INBOUND_DIR/$FNAME" ] || continue
 
             grep -qxF "$FNAME" "$TMPO" || printf '%s\n' "$FNAME" >> "$TMPO"
 
@@ -3577,7 +3620,7 @@ ensure_order() {
 
     for F in "$INBOUND_DIR"/*.json; do
 
-        [ -f "$F" ] || continue
+        [ -s "$F" ] || continue
 
         FNAME="$(basename "$F")"
 
@@ -3671,6 +3714,9 @@ warp_merge_enabled() {
 
 validate_rebuild_fragments() {
     _VRF_DIR="$1"
+    # 这里故意用 -f 而非 -s（.91）：0 字节入站是无效片段，必须让
+    # rebuild 失败并保留旧配置，不能静默丢节点；补齐路径才按 -s
+    # 把空文件视为缺失重新生成。
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
         [ -f "$_VRF_FILE" ] || continue
         case "$_VRF_FILE" in */vless-argo.json|*/vmess-argo.json) continue ;; esac
@@ -3724,7 +3770,7 @@ _rebuild_config_locked() {
     # 无可用入站（空目录/只剩 Argo）时与原来一样报错，不生成空配置。
     set --
     for _RB_F in "$INBOUND_DIR"/*.json; do
-        [ -f "$_RB_F" ] || continue
+        [ -s "$_RB_F" ] || continue
         case "$_RB_F" in
             "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;;
         esac
@@ -4561,7 +4607,7 @@ esac
 MIN_PORT=""
 FOUND=0
 for F in "$BASE/inbounds"/*.json; do
-    [ -f "$F" ] || continue
+    [ -s "$F" ] || continue
     FOUND=1
     # 存量守卫：.89 前的 Argo 入站即使清理失败也不参与订阅端口计算
     case "$F" in "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;; esac
@@ -4693,10 +4739,10 @@ YAMLEOF
 # 故障切换顺序固定为 Reality → XHTTP → Snell → AnyTLS → Hysteria2
 INBOUND_FILES=""
 for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
-    [ -f "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
+    [ -s "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
 done
 for F in "$BASE/inbounds"/*.json; do
-    [ -f "$F" ] || continue
+    [ -s "$F" ] || continue
     case "$F" in
         "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json") continue ;;
     esac
@@ -4705,7 +4751,7 @@ done
 
 GENERATED_TAGS=" "
 for F in $INBOUND_FILES; do
-    [ -f "$F" ] || continue
+    [ -s "$F" ] || continue
 
     TYPE="$(jq -r '.type // empty' "$F" 2>/dev/null)"
     TAG="$(jq -r '.tag // empty' "$F" 2>/dev/null)"
@@ -5099,6 +5145,49 @@ if [ ! -s "$GROUP_TMP" ]; then
     exit 1
 fi
 chmod 600 "$ENDPOINT"/* 2>/dev/null || true
+# 旧订阅回滚（.91）：恢复成功才删备份；拷贝/端口恢复失败时保留备份
+# 并报路径，绝不在回滚失败后删掉唯一旧版。$1=1 时一并恢复旧
+# 订阅端口。无旧订阅时回滚即删除本次新端点。
+_sub_rollback_old() {
+    _SUB_RB_OK=1
+    if [ "$_SUB_HAVE_OLD" = "1" ]; then
+        if [ ! -d "$_SUB_BAK" ]; then
+            _SUB_RB_OK=0
+        elif ! rm -rf "$ENDPOINT_FINAL" || [ -e "$ENDPOINT_FINAL" ]; then
+            _SUB_RB_OK=0
+        elif cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null && [ -d "$ENDPOINT_FINAL" ]; then
+            # 用 cp 而非 mv：备份保留到端点与端口都恢复成功后才
+            # 由下方统一清理；逐个核验备份文件都已落到端点。
+            for _SUB_RB_F in "$_SUB_BAK"/*; do
+                [ -f "$_SUB_RB_F" ] || continue
+                [ -f "$ENDPOINT_FINAL/$(basename "$_SUB_RB_F")" ] || _SUB_RB_OK=0
+            done
+        else
+            _SUB_RB_OK=0
+        fi
+    else
+        rm -rf "$ENDPOINT_FINAL" 2>/dev/null || _SUB_RB_OK=0
+        [ ! -e "$ENDPOINT_FINAL" ] || _SUB_RB_OK=0
+    fi
+    if [ "${1:-0}" = "1" ]; then
+        if [ -n "$_SUB_OLD_PORT" ]; then
+            printf '%s\n' "$_SUB_OLD_PORT" > "$BASE/sub-port" 2>/dev/null || _SUB_RB_OK=0
+        else
+            rm -f "$BASE/sub-port" 2>/dev/null || _SUB_RB_OK=0
+            [ ! -e "$BASE/sub-port" ] || _SUB_RB_OK=0
+        fi
+    fi
+    if [ "$_SUB_RB_OK" = "1" ]; then
+        rm -rf "$_SUB_BAK"
+        return 0
+    fi
+    if [ -d "$_SUB_BAK" ]; then
+        echo "[!] 旧订阅恢复失败，备份保留在 $_SUB_BAK，请手动恢复到 $ENDPOINT_FINAL。" >&2
+    else
+        echo "[!] 旧订阅恢复失败且备份不存在（$_SUB_BAK），请重新生成订阅。" >&2
+    fi
+    return 1
+}
 # 逐个替换文件前先备份旧端点；中途失败时恢复完整旧版，避免新旧混合。
 _SUB_BAK="$BASE/.sub-endpoint.bak.$$"
 _SUB_HAVE_OLD=0
@@ -5136,13 +5225,13 @@ for _SUB_NEW in "$ENDPOINT"/*; do
     printf '%s\n' "$_SUB_NAME" >> "$_SUB_NEW_LIST"
 done
 if [ "$_SUB_REPLACE_FAILED" = "1" ]; then
-    echo "[!] 订阅替换失败，正在恢复旧订阅。" >&2
     rm -f "$_SUB_NEW_LIST"
-    rm -rf "$ENDPOINT_FINAL"
-    if [ "$_SUB_HAVE_OLD" = "1" ] && [ -d "$_SUB_BAK" ]; then
-        mv -f "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || true
+    if _sub_rollback_old 0; then
+        echo "[!] 订阅替换失败，已回滚旧订阅。" >&2
+    else
+        echo "[!] 订阅替换失败，且旧订阅回滚未完成（见上）。" >&2
     fi
-    rm -rf "$_SUB_BAK" "$ENDPOINT"
+    rm -rf "$ENDPOINT"
     exit 1
 fi
 for _SUB_OLD in "$ENDPOINT_FINAL"/*; do
@@ -5159,13 +5248,11 @@ chmod 644 "$SUB_DIR/index.html"
 _SUB_PORT_TMP="$BASE/sub-port.tmp.$$"
 if ! printf '%s\n' "$SUB_PORT" > "$_SUB_PORT_TMP" || ! mv -f "$_SUB_PORT_TMP" "$BASE/sub-port"; then
     rm -f "$_SUB_PORT_TMP"
-    if [ "$_SUB_HAVE_OLD" = "1" ] && [ -d "$_SUB_BAK" ]; then
-        rm -rf "$ENDPOINT_FINAL"
-        mv -f "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || true
+    if _sub_rollback_old 1; then
+        echo "[!] 写入订阅端口失败，已回滚旧订阅。" >&2
+    else
+        echo "[!] 写入订阅端口失败，且旧订阅回滚未完成（见上）。" >&2
     fi
-    if [ -n "$_SUB_OLD_PORT" ]; then printf '%s\n' "$_SUB_OLD_PORT" > "$BASE/sub-port" 2>/dev/null || true; else rm -f "$BASE/sub-port" 2>/dev/null || true; fi
-    rm -rf "$_SUB_BAK"
-    echo "[!] 写入订阅端口失败，已回滚旧订阅。" >&2
     exit 1
 fi
 
@@ -5178,24 +5265,20 @@ if ! {
     [ -f "$ENDPOINT/clash.yaml" ] && printf '%s\n' "CLASH_URL=$SUB_SCHEME://$SUB_HOST:$SUB_PORT/$TOKEN/clash.yaml"
 } > "$_SUB_INFO_TMP"; then
     rm -f "$_SUB_INFO_TMP"
-    if [ "$_SUB_HAVE_OLD" = "1" ] && [ -d "$_SUB_BAK" ]; then
-        rm -rf "$ENDPOINT_FINAL"
-        mv -f "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || true
+    if _sub_rollback_old 1; then
+        echo "[!] 写入 subscription.info 失败，已回滚旧订阅。" >&2
+    else
+        echo "[!] 写入 subscription.info 失败，且旧订阅回滚未完成（见上）。" >&2
     fi
-    if [ -n "$_SUB_OLD_PORT" ]; then printf '%s\n' "$_SUB_OLD_PORT" > "$BASE/sub-port" 2>/dev/null || true; else rm -f "$BASE/sub-port" 2>/dev/null || true; fi
-    rm -rf "$_SUB_BAK"
-    echo "[!] 写入 subscription.info 失败，已回滚旧订阅。" >&2
     exit 1
 fi
 if ! mv -f "$_SUB_INFO_TMP" "$BASE/subscription.info"; then
     rm -f "$_SUB_INFO_TMP"
-    if [ "$_SUB_HAVE_OLD" = "1" ] && [ -d "$_SUB_BAK" ]; then
-        rm -rf "$ENDPOINT_FINAL"
-        mv -f "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || cp -a "$_SUB_BAK" "$ENDPOINT_FINAL" 2>/dev/null || true
+    if _sub_rollback_old 1; then
+        echo "[!] 替换 subscription.info 失败，已回滚旧订阅。" >&2
+    else
+        echo "[!] 替换 subscription.info 失败，且旧订阅回滚未完成（见上）。" >&2
     fi
-    if [ -n "$_SUB_OLD_PORT" ]; then printf '%s\n' "$_SUB_OLD_PORT" > "$BASE/sub-port" 2>/dev/null || true; else rm -f "$BASE/sub-port" 2>/dev/null || true; fi
-    rm -rf "$_SUB_BAK"
-    echo "[!] 替换 subscription.info 失败，已回滚旧订阅。" >&2
     exit 1
 fi
 chmod 600 "$BASE/subscription.info" 2>/dev/null || true
@@ -5650,6 +5733,12 @@ install_cron_autostart() {
 
 install_service() {
 
+    # 自启安装失败聚合（.91）：已尝试的关键步骤（unit 写入、
+    # daemon-reload、systemctl enable、rc-update、crontab 写入）
+    # 失败返回非零，组件更新据此不升版本号。能力缺失的降级
+    # （无 crontab / 无 systemd 且无 crontab）保持原警告不算失败，
+    # 避免这类机器永远无法完成更新。
+    _IS_OK=1
     sb_memory_tier
     install_subscription_support || return 1
     install_cert_pin_retry || return 1
@@ -5744,6 +5833,9 @@ SBSTART
             else
                 echo "[+] 已配置 crontab 开机自启。"
             fi
+        elif command_exists crontab; then
+            echo "[!] crontab 开机自启写入失败。" >&2
+            _IS_OK=0
         else
             echo "[!] 未找到 crontab，crontab 开机自启未配置。"
         fi
@@ -5782,15 +5874,27 @@ SDEOF
             return 1
         }
 
-        # local.d 只有 local 服务被启用才会执行；crontab 依赖 crond 运行——都加入开机
-        [ -x /etc/init.d/local ] && rc-update add local default >/dev/null 2>&1
-        [ -x /etc/init.d/crond ] && rc-update add crond default >/dev/null 2>&1
-        # 无 crond 的 Alpine 容器不应因最后一条 rc-update 条件失败而判安装失败。
+        # local.d 只有 local 服务被启用才会执行；crontab 依赖 crond 运行——都加入开机。
+        # init 脚本存在但 rc-update 启用失败算自启安装失败；init
+        # 脚本不存在（无 crond 的容器）不判失败。
+        if [ -x /etc/init.d/local ]; then
+            rc-update add local default >/dev/null 2>&1 || {
+                echo "[!] rc-update 启用 local 服务失败，local.d 开机自启未生效。" >&2
+                _IS_OK=0
+            }
+        fi
+        if [ -x /etc/init.d/crond ]; then
+            rc-update add crond default >/dev/null 2>&1 || {
+                echo "[!] rc-update 启用 crond 服务失败，crontab 开机自启未生效。" >&2
+                _IS_OK=0
+            }
+        fi
+        [ "$_IS_OK" = "1" ] || return 1
         return 0
 
     elif systemd_running; then
 
-        cat > /etc/systemd/system/sing-box.service <<EOF
+        cat > /etc/systemd/system/sing-box.service <<EOF || { echo "[!] 写入 systemd unit 失败：sing-box.service。" >&2; return 1; }
 [Unit]
 Description=sing-box proxy service
 After=network.target
@@ -5807,8 +5911,11 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
-        systemctl daemon-reload
-        cat > /etc/systemd/system/sing-box-sub.service <<EOF
+        systemctl daemon-reload || {
+            echo "[!] systemctl daemon-reload 失败。" >&2
+            return 1
+        }
+        cat > /etc/systemd/system/sing-box-sub.service <<EOF || { echo "[!] 写入 systemd unit 失败：sing-box-sub.service。" >&2; return 1; }
 [Unit]
 Description=sing-box subscription HTTP server
 After=network.target
@@ -5823,7 +5930,7 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
 
-        cat > /etc/systemd/system/sing-box-cert-pin-retry.service <<EOF
+        cat > /etc/systemd/system/sing-box-cert-pin-retry.service <<EOF || { echo "[!] 写入 systemd unit 失败：sing-box-cert-pin-retry.service。" >&2; return 1; }
 [Unit]
 Description=sing-box certificate pin link retry
 After=network.target
@@ -5833,7 +5940,7 @@ Type=oneshot
 ExecStart=$BASE/cert-pin-retry.sh
 EOF
 
-        cat > /etc/systemd/system/sing-box-cert-pin-retry.timer <<EOF
+        cat > /etc/systemd/system/sing-box-cert-pin-retry.timer <<EOF || { echo "[!] 写入 systemd unit 失败：sing-box-cert-pin-retry.timer。" >&2; return 1; }
 [Unit]
 Description=Retry sing-box certificate pin link refresh
 
@@ -5846,11 +5953,23 @@ Unit=sing-box-cert-pin-retry.service
 WantedBy=timers.target
 EOF
 
-        systemctl daemon-reload
-        systemctl enable sing-box sing-box-sub >/dev/null 2>&1
-        systemctl enable --now sing-box-cert-pin-retry.timer >/dev/null 2>&1 || true
+        systemctl daemon-reload || {
+            echo "[!] systemctl daemon-reload 失败。" >&2
+            return 1
+        }
+        systemctl enable sing-box sing-box-sub >/dev/null 2>&1 || {
+            echo "[!] systemctl enable sing-box/sing-box-sub 失败，开机自启未生效。" >&2
+            return 1
+        }
+        systemctl enable --now sing-box-cert-pin-retry.timer >/dev/null 2>&1 || {
+            echo "[!] systemctl enable sing-box-cert-pin-retry.timer 失败。" >&2
+            return 1
+        }
         if command_exists crontab; then
-            crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || true
+            crontab -l 2>/dev/null | grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || {
+                echo "[!] 清理旧 crontab 自启条目失败。" >&2
+                _IS_OK=0
+            }
         fi
     else
 
@@ -5863,10 +5982,15 @@ EOF
                 crond 2>/dev/null || true
             fi
             echo "[+] 未检测到运行中的 systemd，已配置 crontab 开机自启（依赖 cron 守护进程）。"
+        elif command_exists crontab; then
+            echo "[!] 未检测到运行中的 systemd，且 crontab 开机自启写入失败。" >&2
+            _IS_OK=0
         else
             echo "[!] 未检测到运行中的 systemd，且没有 crontab；当前会话会直接启动服务，重启后需手工拉起。"
         fi
     fi
+    [ "$_IS_OK" = "1" ] || return 1
+    return 0
 }
 
 start_service() {
@@ -5930,9 +6054,12 @@ run_selection() {
             *" $ITEM "*) continue ;;
         esac
 
-        if [ -f "$F" ]; then
+        if [ -s "$F" ]; then
             echo "$N 已存在，跳过。"
             continue
+        fi
+        if [ -f "$F" ]; then
+            echo "$N 配置文件为空（0 字节），视为缺失，重新生成。"
         fi
 
         ITEMS="$ITEMS $ITEM"
@@ -5996,7 +6123,7 @@ run_selection() {
 
         MIN_PORT="$BASE_PORT"
         for F in "$INBOUND_DIR"/*.json; do
-            [ -f "$F" ] || continue
+            [ -s "$F" ] || continue
             case "$F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
             P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
             case "$P" in
@@ -6063,11 +6190,11 @@ add_config_menu() {
 
     ui_title "安装sing-box"
 
-    apply_protocol_defaults
+    apply_protocol_defaults || echo "[!] 协议默认参数/迁移未全部完成，继续补齐；如后续失败请修复后重试。" >&2
 
     NODE_COUNT=0
     for _F in "$INBOUND_DIR"/*.json; do
-        [ -f "$_F" ] || continue
+        [ -s "$_F" ] || continue
         case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
         NODE_COUNT=$((NODE_COUNT + 1))
     done
@@ -6078,7 +6205,7 @@ add_config_menu() {
 
     _NEED=0
     for _T in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
-        [ -f "$INBOUND_DIR/$_T.json" ] || _NEED=1
+        [ -s "$INBOUND_DIR/$_T.json" ] || _NEED=1
     done
     if [ "$_NEED" = "0" ]; then
         echo "  五个核心协议均已存在，无需补齐。"
@@ -6345,6 +6472,27 @@ SRS_MAX_BYTES=5242880
 BLOCK_CN_UNCHANGED=0
 umask 077
 
+# 原子拷贝（.91）：同目录 tmp + mv 替换，失败清 tmp 且原文件
+# 不被截断。用于 geoip-cn.srs 备份/回滚，权限统一 600。
+block_cn_atomic_copy() {
+    _BCAC_TMP="$2.tmp.$$"
+    rm -f "$_BCAC_TMP" 2>/dev/null || return 1
+    if ! cp -f "$1" "$_BCAC_TMP" 2>/dev/null; then
+        rm -f "$_BCAC_TMP"
+        return 1
+    fi
+    if ! chmod 600 "$_BCAC_TMP" 2>/dev/null; then
+        rm -f "$_BCAC_TMP"
+        return 1
+    fi
+    if ! mv -f "$_BCAC_TMP" "$2" 2>/dev/null; then
+        rm -f "$_BCAC_TMP"
+        return 1
+    fi
+    return 0
+}
+
+
 # 并发锁（mkdir 原子性）：锁目录含 pid，pid 已退出视为 stale 清理；
 # pid 文件暂缺（持有者刚 mkdir 未写入）时等几秒再判无主。status 不锁，
 # on/off/update/cron-update/menu 均走锁，退出（含信号）时清理。
@@ -6504,8 +6652,8 @@ block_cn_download() {
 
         # 校验通过才替换；现行文件留一份备份，重启失败时可回滚。
         # 备份失败则中止替换，避免换上新文件后无回滚点。
-        if [ -f "$SRS" ]; then
-            cp -f "$SRS" "$SRS_BAK" 2>/dev/null || {
+        if [ -s "$SRS" ]; then
+            block_cn_atomic_copy "$SRS" "$SRS_BAK" || {
                 echo "[!] 备份现有规则集失败，已中止替换。"
                 rm -f "$TMPD"
                 return 1
@@ -6729,7 +6877,7 @@ block_cn_cron_update() {
             return 0
         fi
         if [ -s "$SRS_BAK" ]; then
-            cp -f "$SRS_BAK" "$SRS" 2>/dev/null || true
+            block_cn_atomic_copy "$SRS_BAK" "$SRS" || echo "[!] 规则集回滚失败，备份保留在 $SRS_BAK，请手动恢复。" >&2
             systemctl restart sing-box >/dev/null 2>&1 || true
             sleep 2
             systemctl is-active --quiet sing-box 2>/dev/null && block_cn_apply_oom_adj
@@ -6740,7 +6888,7 @@ block_cn_cron_update() {
         kill $(pgrep -f "^$BIN") 2>/dev/null || true
         sleep 1
         if ! block_cn_start_singbox && [ -s "$SRS_BAK" ]; then
-            cp -f "$SRS_BAK" "$SRS" 2>/dev/null || true
+            block_cn_atomic_copy "$SRS_BAK" "$SRS" || echo "[!] 规则集回滚失败，备份保留在 $SRS_BAK，请手动恢复。" >&2
             block_cn_start_singbox || true
         fi
         rm -f "$BASE/.maintenance"
@@ -7490,6 +7638,27 @@ sb_apply_oom_adj() {
     fi
 }
 
+# 原子拷贝（.91）：同目录 tmp + mv 替换。原地 cp 在失败/断电时
+# 会截断目标文件；先写临时文件，成功才 rename，失败清 tmp 且
+# 原文件不动。仅用于 geoip-cn.srs 备份/回滚，权限统一 600。
+sb_atomic_copy() {
+    _SAC_TMP="$2.tmp.$$"
+    rm -f "$_SAC_TMP" 2>/dev/null || return 1
+    if ! cp -f "$1" "$_SAC_TMP" 2>/dev/null; then
+        rm -f "$_SAC_TMP"
+        return 1
+    fi
+    if ! chmod 600 "$_SAC_TMP" 2>/dev/null; then
+        rm -f "$_SAC_TMP"
+        return 1
+    fi
+    if ! mv -f "$_SAC_TMP" "$2" 2>/dev/null; then
+        rm -f "$_SAC_TMP"
+        return 1
+    fi
+    return 0
+}
+
 # geoip-cn.srs 指纹/回滚（与主脚本一致）：菜单 4 换 SRS 后 rebuild
 # 校验失败时，仅文件确实变化且有备份才回滚。
 sb_srs_fingerprint() {
@@ -7509,7 +7678,7 @@ sb_srs_fingerprint() {
 sb_srs_rollback_if_changed() {
     [ "$(sb_srs_fingerprint)" != "$1" ] || return 1
     [ -s "$BASE/rule-set/geoip-cn.srs.bak" ] || return 1
-    cp -f "$BASE/rule-set/geoip-cn.srs.bak" "$BASE/rule-set/geoip-cn.srs" 2>/dev/null || return 1
+    sb_atomic_copy "$BASE/rule-set/geoip-cn.srs.bak" "$BASE/rule-set/geoip-cn.srs" || return 1
     echo "[!] 已用 geoip-cn.srs.bak 回滚规则集。"
     return 0
 }
@@ -7693,7 +7862,7 @@ ensure_order() {
 
             [ -n "$FNAME" ] || continue
 
-            [ -f "$BASE/inbounds/$FNAME" ] || continue
+            [ -s "$BASE/inbounds/$FNAME" ] || continue
 
             grep -qxF "$FNAME" "$TMPO" || printf '%s\n' "$FNAME" >> "$TMPO"
 
@@ -7702,7 +7871,7 @@ ensure_order() {
 
     for F in "$BASE/inbounds"/*.json; do
 
-        [ -f "$F" ] || continue
+        [ -s "$F" ] || continue
 
         FNAME="$(basename "$F")"
 
@@ -7792,6 +7961,9 @@ warp_merge_enabled() {
 
 validate_rebuild_fragments() {
     _VRF_DIR="$1"
+    # 这里故意用 -f 而非 -s（.91）：0 字节入站是无效片段，必须让
+    # rebuild 失败并保留旧配置，不能静默丢节点；补齐路径才按 -s
+    # 把空文件视为缺失重新生成。
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
         [ -f "$_VRF_FILE" ] || continue
         case "$_VRF_FILE" in */vless-argo.json|*/vmess-argo.json) continue ;; esac
@@ -7845,7 +8017,7 @@ _rebuild_locked() {
     # 存量守卫：同主脚本，残留 Argo 入站不进 config；无可用入站时报错。
     set --
     for _RB_F in "$BASE/inbounds"/*.json; do
-        [ -f "$_RB_F" ] || continue
+        [ -s "$_RB_F" ] || continue
         case "$_RB_F" in
             "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;;
         esac
@@ -9887,16 +10059,62 @@ update_kernel() {
     rm -rf "$TMP"
 
     if ! rebuild; then
+        # rebuild 失败（.91）：失败可能发生在新配置已落盘之后
+        # （chmod/链接生成阶段），只恢复旧内核会留下新旧错配。
+        # 旧内核与旧配置同时恢复；用 cp 到同目录 tmp 再 mv，
+        # 备份保留到恢复（含重启）全部成功才清理，任一失败保留
+        # 对应备份并报路径，本次不重启、待手动恢复。
+        # 此阶段新内核 metadata 尚未写入，无需恢复版本/flavor。
+        echo "[!] 配置重建失败，正在恢复旧内核与旧配置。" >&2
+        service_stop >/dev/null 2>&1 || true
+        _KR_OK=1
         if [ -n "$_PREV_BIN" ] && [ -f "$_PREV_BIN" ]; then
-            mv -f "$_PREV_BIN" "$BIN"
-            chown 0:0 "$BIN" 2>/dev/null || true
-            chmod 755 "$BIN"
-            service_restart >/dev/null 2>&1 || true
-            echo "配置校验失败，已恢复旧内核。"
+            _KR_BIN_TMP="$BIN.restore.$$"
+            if cp -p "$_PREV_BIN" "$_KR_BIN_TMP" 2>/dev/null &&
+               chmod 755 "$_KR_BIN_TMP" 2>/dev/null &&
+               mv -f "$_KR_BIN_TMP" "$BIN" 2>/dev/null; then
+                chown 0:0 "$BIN" 2>/dev/null || true
+            else
+                rm -f "$_KR_BIN_TMP"
+                echo "[!] 旧内核恢复失败，备份保留在 $_PREV_BIN，请手动恢复到 $BIN。" >&2
+                _KR_OK=0
+            fi
         else
-            echo "配置校验失败，且没有可恢复的旧内核。"
+            echo "[!] 没有可恢复的旧内核备份。" >&2
+            _KR_OK=0
         fi
-        rm -f "$_PREV_BIN" "$_PREV_CFG"
+        if [ "$_PREV_CFG_OK" = "1" ] && [ -f "$_PREV_CFG" ]; then
+            _KR_CFG_TMP="$BASE/.config.json.restore.$$"
+            if cp -p "$_PREV_CFG" "$_KR_CFG_TMP" 2>/dev/null &&
+               chmod 600 "$_KR_CFG_TMP" 2>/dev/null &&
+               mv -f "$_KR_CFG_TMP" "$BASE/config.json" 2>/dev/null; then
+                :
+            else
+                rm -f "$_KR_CFG_TMP"
+                echo "[!] 旧配置恢复失败，备份保留在 $_PREV_CFG，请手动恢复到 $BASE/config.json。" >&2
+                _KR_OK=0
+            fi
+        elif [ "$_PREV_CFG_OK" = "1" ]; then
+            echo "[!] 旧配置备份不存在：$_PREV_CFG" >&2
+            _KR_OK=0
+        else
+            # 更新前无 config.json：删掉 rebuild 可能刚落盘的新
+            # 配置，恢复到更新前的无配置状态，也不重启服务。
+            rm -f "$BASE/config.json" 2>/dev/null || _KR_OK=0
+            [ ! -e "$BASE/config.json" ] || _KR_OK=0
+        fi
+        if [ "$_KR_OK" = "1" ] && [ "$_PREV_CFG_OK" = "1" ]; then
+            if ! service_restart >/dev/null 2>&1; then
+                echo "[!] 旧内核与旧配置已恢复，但服务仍未能启动，请检查 $BASE/config.json。" >&2
+                _KR_OK=0
+            fi
+        fi
+        if [ "$_KR_OK" = "1" ]; then
+            rm -f "$_PREV_BIN" "$_PREV_CFG"
+            echo "配置重建失败，已恢复旧内核与旧配置。"
+        else
+            echo "[!] 回滚未完全成功，备份未清理（内核：${_PREV_BIN:-无}，配置：$_PREV_CFG），本次未重启服务，请手动恢复后重启。" >&2
+        fi
         return 1
     fi
 
@@ -10568,7 +10786,7 @@ while :; do
 
     NODE_COUNT=0
     for _F in "$BASE/inbounds"/*.json; do
-        [ -f "$_F" ] || continue
+        [ -s "$_F" ] || continue
         case "$_F" in "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;; esac
         NODE_COUNT=$((NODE_COUNT + 1))
     done
@@ -11234,7 +11452,7 @@ fi
 if [ "$CERT_INSECURE" = "1" ] && [ -z "$CERT_PIN" ]; then
     _PIN_REQUIRED=0
     for _PIN_FILE in "$BASE/inbounds"/*.json; do
-        [ -f "$_PIN_FILE" ] || continue
+        [ -s "$_PIN_FILE" ] || continue
         case "$(jq -r '.type // empty' "$_PIN_FILE" 2>/dev/null)" in
             anytls|hysteria2) _PIN_REQUIRED=1; break ;;
         esac
@@ -11248,7 +11466,11 @@ fi
 
 for FILE in "$BASE/inbounds"/*.json; do
 
-    [ -f "$FILE" ] || continue
+    if [ -f "$FILE" ] && [ ! -s "$FILE" ]; then
+        echo "[!] 跳过空入站文件 $FILE（0 字节，视为缺失；请在面板补齐协议）。" >&2
+        continue
+    fi
+    [ -s "$FILE" ] || continue
 
     TYPE="$(jq -r '.type // empty' "$FILE" 2>/dev/null)"
     TAG="$(jq -r '.tag // empty' "$FILE" 2>/dev/null)"
@@ -11609,13 +11831,13 @@ detect_country() {
 
 initial_setup() {
 
+    global_lock_acquire || return 1
     mkdir -p \
         "$INBOUND_DIR" \
         "$LINK_DIR" \
         "$CERT_DIR" \
         "$BASE/info"
 
-    global_lock_acquire || return 1
     cleanup_legacy_argo || true
     load_cert_source
 
@@ -11647,7 +11869,10 @@ initial_setup() {
     install_singbox
     enable_bbr
 
-    install_service
+    install_service || {
+        echo "[!] 服务/自启配置安装失败，已中止安装；修复后重新运行即可。" >&2
+        exit 1
+    }
     install_link_generator
     install_manager
 
@@ -11856,7 +12081,7 @@ main() {
         cleanup_legacy_argo || true
         _UP_HAS_INBOUND=0
         for _UP_IF in "$INBOUND_DIR"/*.json; do
-            [ -f "$_UP_IF" ] || continue
+            [ -s "$_UP_IF" ] || continue
             case "$_UP_IF" in
                 "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;;
             esac
@@ -11866,8 +12091,8 @@ main() {
         install_service || { echo "[!] 服务配置更新失败。" >&2; _UP_OK=0; }
         install_link_generator || { echo "[!] 链接生成器更新失败。" >&2; _UP_OK=0; }
         install_manager || { echo "[!] 管理器更新失败。" >&2; _UP_OK=0; }
-        SB_ROTATE_CERT=1 apply_protocol_defaults || _UP_OK=0
-        ensure_default_dns || _UP_OK=0
+        SB_ROTATE_CERT=1 apply_protocol_defaults || { echo "[!] 协议默认参数/迁移更新失败。" >&2; _UP_OK=0; }
+        ensure_default_dns || { echo "[!] 默认 DNS 配置更新失败。" >&2; _UP_OK=0; }
         if ! dns_config_valid; then
             echo "[!] DNS 配置校验失败。" >&2
             _UP_OK=0
@@ -11883,7 +12108,7 @@ main() {
             fi
         fi
 
-        fix_credential_perms || _UP_OK=0
+        fix_credential_perms || { echo "[!] 凭据文件权限修复失败。" >&2; _UP_OK=0; }
         if [ "$_UP_HAS_INBOUND" = "1" ]; then
             if rebuild_config; then
                 start_service || _UP_OK=0
@@ -11912,7 +12137,7 @@ main() {
             _UP_OK=0
         fi
         if [ "$_UP_OK" != "1" ]; then
-            echo "组件更新失败（配置校验、服务或订阅未通过），版本号未更新。" >&2
+            echo "组件更新未全部成功（见上），版本号未更新；已完成的部分保留，修复后重新更新即可重试。" >&2
             exit 1
         fi
         if ! printf '%s\n' "$SCRIPT_VERSION" > "$BASE/script-version" ||
@@ -11977,12 +12202,21 @@ main() {
             esac
         fi
 
+        # 入口写操作纳入全局锁（.91）：备份与 initial_setup 都在
+        # 锁内，与面板更新互斥。initial_setup 内同 pid 再次
+        # acquire 会复用本锁，不自锁；退出时 trap 释放。
+        if [ -d "$GLOBAL_LOCK" ]; then
+            echo "检测到其他操作正在进行，等待其完成..."
+        fi
+        global_lock_acquire || exit 1
+
         if [ "$_FORCE_AUTO" = "1" ] && [ -f "$BASE/config.json" ]; then
             _AUTO_BACKUP="${BASE}.backup.$(date +%Y%m%d-%H%M%S).$$"
             if cp -a "$BASE" "$_AUTO_BACKUP" 2>/dev/null; then
                 # 备份排除大文件（cloudflared/cache/日志），小磁盘不爆（.50）
                 rm -f "$_AUTO_BACKUP/argo" "$_AUTO_BACKUP/cache.db" \
                     "$_AUTO_BACKUP/argo.log" "$_AUTO_BACKUP/.apt-install.log"
+                rm -rf "$_AUTO_BACKUP/.global-operation.lock"
                 touch "$_AUTO_BACKUP" 2>/dev/null || true
                 echo "已备份现有配置：$_AUTO_BACKUP"
                 prune_auto_backups
@@ -12005,6 +12239,14 @@ main() {
 
     clear 2>/dev/null || true
 
+    # 入口写操作纳入全局锁（.91）：刷新管理面板与面板更新互斥，
+    # 面板正更新时这里等待（上限同全局锁默认）或明确报错，不再
+    # 锁外替换面板文件。单人重跑时锁空闲，直接通过。
+    if [ -d "$GLOBAL_LOCK" ]; then
+        echo "检测到其他操作正在进行，等待其完成..."
+    fi
+    global_lock_acquire || exit 1
+
     # 每次通过一键命令进入时都刷新管理面板，避免旧版面板继续生效
     mkdir -p "$INBOUND_DIR" "$LINK_DIR" "$CERT_DIR" "$BASE/info"
     install_manager
@@ -12017,6 +12259,12 @@ main() {
             exec /usr/local/bin/sing-box-manager --refresh-script
         ) </dev/null >/dev/null 2>&1 &
     fi
+
+    # 交接（.91）：进面板前释放入口锁并恢复默认 trap，面板按
+    # 自己的节奏 acquire（不等待、拒绝并发），避免入口持锁导致
+    # 面板操作被自己的父进程锁拒绝（自锁）。
+    global_lock_release
+    trap - EXIT INT TERM
 
     if [ -x /usr/local/bin/sb ]; then
         /usr/local/bin/sb
