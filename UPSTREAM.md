@@ -1,6 +1,6 @@
 # 上游对照表（UPSTREAM）
 
-本仓库是自用融合脚本，借鉴四个上游。融合脚本无法直接 merge 上游，每次同步只看“上次核对 commit 之后”的增量里与借鉴部分相关的参数改动，手动移植到配置生成逻辑并给旧配置做迁移，验证后升 `SCRIPT_VERSION` 发布；已装机器先在面板选 `8 → 3` 更新脚本、再选 `8 → 1` 更新内核。
+本仓库是自用融合脚本，借鉴四个上游。融合脚本无法直接 merge 上游，每次同步只看“上次核对 commit 之后”的增量里与借鉴部分相关的参数改动，手动移植到配置生成逻辑并给旧配置做迁移，验证后升 `SCRIPT_VERSION` 发布；已装机器先在面板选 `7 → 3` 更新脚本、再选 `7 → 1` 更新内核。
 
 ## 分工与基线
 
@@ -19,8 +19,8 @@
 - **loser641**：内存阈值/GOMEMLIMIT/OOM、work_dir 与下载限速、校验防双进程、block-cn 规则集来源与 route.json 写法。不要跟其 lite 内核源与手选内核方式；其 README 的 GOMEMLIMIT=48MiB 是文档错误，代码为 24MiB。
   - 注：`CilantroPU/Sing-Box-PU` 不是 loser641 的项目（功能相似的独立实现），不要当上游跟版。
 - **甬哥**：协议 inbound 字段/默认值、客户端链接参数、证书申请/续期/切换。不要跟 TUIC、端口跳跃、apple/bing 默认值、共用 UUID、1.10 遗留字段。本地 XHTTP/Snell/VLESS Encryption/Hy2 obfs 在上游无对应，不要回退。
-- **大表哥**：Argo 域名抓取与 DNS 发布检查、固定隧道域名/token 处理、域名校验。不要跟优选/CDN 干净链接（本地协议组合不适用）、每节点独立 SNI 与弱校验。
-- **老王**：Argo/cloudflared 参数、优选域名/IP、分流规则集与出站、输出排版。不要跟自有域名下载、VMess 公网监听、共享 WARP 私钥、download_detour、sublink 外部订阅转换。回国屏蔽是 loser641 的，不在本路。
+- **大表哥**：域名校验。不要跟优选/CDN 干净链接（本地协议组合不适用）、每节点独立 SNI 与弱校验。
+- **老王**：分流规则集与出站、输出排版。不要跟自有域名下载、VMess 公网监听、共享 WARP 私钥、download_detour、sublink 外部订阅转换。回国屏蔽是 loser641 的，不在本路。
 
 ## 同步流程
 
@@ -28,7 +28,7 @@
 2. 移植到 `sb-core.sh` 配置生成逻辑，同时在迁移逻辑（apply_protocol_defaults / --update-components 路径）处理旧配置，保证已装机器更新脚本后自动换新写法。
 3. 验证：`sh -n`、生成样例配置、目标内核 check、旧配置迁移测试；低内存机器注意校验时不要双开内核进程。
 4. 升 `SCRIPT_VERSION`（sb.sh 与 sb-core.sh 同步），推送 main，更新本表基线 commit 与同步状态。
-5. 已装机器升级顺序：备份 `/etc/sing-box` → 面板 `8 → 3` 更新脚本 → `8 → 1` 更新内核；不要用 `SB_AUTO_INSTALL=1` 升级（强制重装）。
+5. 已装机器升级顺序：备份 `/etc/sing-box` → 面板 `7 → 3` 更新脚本 → `7 → 1` 更新内核；不要用 `SB_AUTO_INSTALL=1` 升级（强制重装）。
 
 ## 核对记录
 

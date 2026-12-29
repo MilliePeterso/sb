@@ -17,7 +17,6 @@
 #   Snell（v6 流量塑形混淆）
 #   AnyTLS（TLS + 填充方案）
 #   Hysteria2（TLS + Salamander QUIC 混淆）
-#   VLESS-WS（Argo 隧道，经 Cloudflare Tunnel 回源；.42 起由 VMess-WS 升级）
 #
 # Features:
 #   - Auto detect architecture
@@ -30,7 +29,6 @@
 #   - Interactive configuration
 #   - Multi-config management
 #   - Reality / XHTTP / AnyTLS / Hysteria2 links + Snell 客户端配置
-#   - Argo tunnel（VLESS-WS）management via cloudflared
 #   - WARP split routing via wireguard endpoint
 #   - systemd / crontab（Alpine）
 #   - sb management panel
@@ -40,7 +38,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.88"
+SCRIPT_VERSION="2026.12.27.89"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -66,18 +64,6 @@ SUB_HTTPS_MARK="$BASE/sub-https"
 SUB_LOCK="$BASE/.subscription.lock"
 SUB_PID_FILE="$BASE/.subscription-httpd.pid"
 SERVER_IP_FILE="$BASE/server-ip"
-
-ARGO_BIN="$BASE/argo"
-ARGO_CTL="$BASE/argo-ctl.sh"
-ARGO_MODE_FILE="$BASE/argo-mode"
-# Argo 使用新的 vless-argo 标识；ensure_argo_inbound 会把存量
-# vmess-argo 入站文件迁移过来，避免旧配置丢失。
-ARGO_LEGACY_INBOUND_FILE="$INBOUND_DIR/vmess-argo.json"
-ARGO_LEGACY_WS_PATH="/vmess-argo"
-ARGO_INBOUND_FILE="$INBOUND_DIR/vless-argo.json"
-ARGO_TAG="vless-argo"
-ARGO_WS_PATH="/vless-argo"
-ARGO_PORT="${ARGO_PORT:-8001}"
 
 WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
 WARP_ROUTE_FILE="$BASE/warp-route.json"
@@ -337,7 +323,7 @@ fi
 # 内存分档：按有效内存（MemTotal 与 cgroup 上限取小）给 sing-box 定
 # GOMEMLIMIT 与 OOM 优先级。64MB 档保持原样（24MiB/800，优先保系统）；
 # 128MB 起放宽堆上限减少 GC 抖动，OOM 时优先保主力 sing-box、让
-# cloudflared 等次要进程先被杀。结果落盘供 block-cn 等子脚本读取。
+# 次要进程先被杀。结果落盘供 block-cn 等子脚本读取。
 sb_memory_tier() {
     _MT_KB=""
     _MT_MEMINFO="${SB_MEMINFO_FILE:-/proc/meminfo}"
@@ -689,6 +675,7 @@ port_in_use() {
 inbound_has_port() {
     for _F in "$INBOUND_DIR"/*.json; do
         [ -f "$_F" ] || continue
+        case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
         [ "$(jq -r '.listen_port' "$_F" 2>/dev/null)" = "$1" ] && return 0
     done
     return 1
@@ -698,7 +685,7 @@ next_inbound_port() {
     _MAX=0
     for _F in "$INBOUND_DIR"/*.json; do
         [ -f "$_F" ] || continue
-        [ "$_F" = "$ARGO_INBOUND_FILE" ] && continue
+        case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
         _P="$(jq -r '.listen_port' "$_F" 2>/dev/null)"
         case "$_P" in
             ''|*[!0-9]*) continue ;;
@@ -1337,9 +1324,9 @@ select_kernel_flavor() {
     ui_title "内核准备"
     printf '%b\n' "  ${_KERNEL_REASON}: ${C_CYAN}$(kernel_display_name "$KERNEL_FLAVOR")${C_RESET}"
     if [ "$KERNEL_FLAVOR" = "extended-lite" ]; then
-        echo "  低内存模式：保留当前五协议；Argo 组件安装但不自动启动；不含 WARP"
+        echo "  低内存模式：保留当前五协议；不含 WARP"
     else
-        echo "  完整模式：含 gVisor / WARP，自动启动 Argo"
+        echo "  完整模式：含 gVisor / WARP"
     fi
     echo
     return 0
@@ -2541,7 +2528,7 @@ ensure_vless_encryption_for_tag() {
     _VE_KVER="${_VE_KVER#v}"
     if [ -z "$_VE_KVER" ] ||
        ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
-        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [8] 内核/脚本管理更新内核。"
+        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [7] 内核/脚本管理更新内核。"
         return 1
     fi
 
@@ -3686,6 +3673,7 @@ validate_rebuild_fragments() {
     _VRF_DIR="$1"
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
         [ -f "$_VRF_FILE" ] || continue
+        case "$_VRF_FILE" in */vless-argo.json|*/vmess-argo.json) continue ;; esac
         if ! jq -e 'type == "object" and (.type | type == "string") and (.tag | type == "string")' "$_VRF_FILE" >/dev/null 2>&1; then
             echo "配置片段无效：$_VRF_FILE" >&2
             return 1
@@ -3731,9 +3719,21 @@ _rebuild_config_locked() {
     TMP="$BASE/config.tmp.json"
     INLIST="$BASE/inbounds.list.json"
 
-    if ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
+    # 存量守卫：.89 前的 Argo 入站即使清理失败也不进 config（不监听
+    # 8001）。逐个收集非 Argo 入站到位置参数再合并（路径含空格也安全）；
+    # 无可用入站（空目录/只剩 Argo）时与原来一样报错，不生成空配置。
+    set --
+    for _RB_F in "$INBOUND_DIR"/*.json; do
+        [ -f "$_RB_F" ] || continue
+        case "$_RB_F" in
+            "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;;
+        esac
+        set -- "$@" "$_RB_F"
+    done
 
-        jq -s '.' "$INBOUND_DIR"/*.json > "$INLIST" 2>/dev/null || {
+    if [ "$#" -gt 0 ]; then
+
+        jq -s '.' "$@" > "$INLIST" 2>/dev/null || {
             echo "配置合并失败（inbounds 解析错误）。"
             return 1
         }
@@ -4137,9 +4137,6 @@ LINK_DIR="$BASE/links"
 SUB_DIR="$BASE/subscription"
 TOKEN_FILE="$BASE/sub-token"
 SERVER_IP_FILE="$BASE/server-ip"
-ARGO_DOMAIN_FILE="$BASE/argo-domain"
-CFIP_FILE="$BASE/argo-cfip"
-CFPORT_FILE="$BASE/argo-cfport"
 
 # 证书来源（与主脚本/链接生成器共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
@@ -4252,7 +4249,7 @@ ye() {
     printf '%s' "$1" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 # 并发锁（.50）：与 generate-links 共用同一把锁，防面板 rebuild 与
-# Argo supervisor 同时刷新时互相删文件生成空订阅。links 调用本脚本时
+# 多个入口同时刷新时互相删文件生成空订阅。links 调用本脚本时
 # 生成器锁写 pid/start/token；同步子进程凭 token 跳过重复加锁。
 GLOBAL_LOCK="$BASE/.global-operation.lock"
 GLOBAL_LOCK_HELD=0
@@ -4566,7 +4563,8 @@ FOUND=0
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
     FOUND=1
-    [ "$F" = "$BASE/inbounds/vless-argo.json" ] && continue
+    # 存量守卫：.89 前的 Argo 入站即使清理失败也不参与订阅端口计算
+    case "$F" in "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;; esac
     P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
     case "$P" in
         ''|*[!0-9]*) continue ;;
@@ -4692,15 +4690,15 @@ dns:
 proxies:
 YAMLEOF
 
-# 故障切换顺序固定为 Reality → XHTTP → Snell → AnyTLS → Hysteria2 → Argo
+# 故障切换顺序固定为 Reality → XHTTP → Snell → AnyTLS → Hysteria2
 INBOUND_FILES=""
-for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vless-argo; do
+for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
     [ -f "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
 done
 for F in "$BASE/inbounds"/*.json; do
     [ -f "$F" ] || continue
     case "$F" in
-        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json"|"$BASE/inbounds/vless-argo.json") continue ;;
+        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json") continue ;;
     esac
     INBOUND_FILES="$INBOUND_FILES $F"
 done
@@ -4733,6 +4731,8 @@ for F in $INBOUND_FILES; do
         echo "[!] 跳过节点 $TAG：listen_port 超出范围（$PORT）。" >&2
         continue
     fi
+    # 存量守卫：.89 已移除 Argo，旧入站即使清理失败也不生成节点
+    case "$TAG" in vless-argo|vmess-argo) continue ;; esac
 
     case "$TAG" in
         xhttp) NAME="XHTTP" ;;
@@ -4740,7 +4740,6 @@ for F in $INBOUND_FILES; do
         snell) NAME="Snell" ;;
         anytls) NAME="AnyTLS" ;;
         hysteria2) NAME="Hysteria2" ;;
-        vless-argo|vmess-argo) NAME="Argo" ;;
         *) NAME="$TAG" ;;
     esac
     REMARK="$NAME"
@@ -4750,12 +4749,6 @@ for F in $INBOUND_FILES; do
             continue
             ;;
     esac
-
-    # Argo 入站已升级为 VLESS-WS，但与 Reality 入站结构完全不同，
-    # 单独分发；尚未迁移的旧 VMess 入站不生成节点，避免发布错协议节点。
-    if [ "$TYPE" = "vless" ] && { [ "$TAG" = "vmess-argo" ] || [ "$TAG" = "vless-argo" ]; }; then
-        TYPE="vless-argo"
-    fi
 
     case "$TYPE" in
         vless)
@@ -4981,57 +4974,6 @@ EOF
             SEEN_NAMES="$SEEN_NAMES$REMARK "
             ;;
 
-        vless-argo)
-            ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
-            if gen_missing "$ARGO_DOMAIN"; then
-                # Argo 未配置域名时跳过节点，不当作错误刷警告。
-                continue
-            fi
-            UUID="$(jq -r '.users[0].uuid // empty' "$F" 2>/dev/null)"
-            if gen_missing "$UUID"; then
-                gen_skip "Argo UUID"
-                continue
-            fi
-            # WS path/early-data 读入站（.49），缺失回退 /vless-argo + 2560
-            WS_PATH="$(jq -r '.transport.path // empty' "$F" 2>/dev/null)"
-            if gen_missing "$WS_PATH"; then WS_PATH="/vless-argo"; gen_warn_default "Argo WS path" "$WS_PATH"; fi
-            WS_ED="$(jq -r '.transport.max_early_data // empty' "$F" 2>/dev/null)"
-            case "$WS_ED" in ''|*[!0-9]*) WS_ED=2560 ;; esac
-            case "$WS_PATH" in
-                *\?*) WS_QPATH="${WS_PATH}&ed=${WS_ED}" ;;
-                *) WS_QPATH="${WS_PATH}?ed=${WS_ED}" ;;
-            esac
-            append_link
-            # 优选域名/IP（默认关闭）：server/port 用优选值，host/sni 不变
-            CFIP="$(sed -n '1p' "$CFIP_FILE" 2>/dev/null | tr -d ' \r\n')"
-            CFPORT="$(sed -n '1p' "$CFPORT_FILE" 2>/dev/null | tr -d ' \r\n')"
-            case "$CFIP" in ''|*[!A-Za-z0-9.-]*) CFIP="$ARGO_DOMAIN"; CFPORT=443 ;; esac
-            case "$CFPORT" in ''|*[!0-9]*) CFPORT=443 ;; esac
-            if [ "$CFPORT" -lt 1 ] || [ "$CFPORT" -gt 65535 ]; then CFPORT=443; fi
-
-            cat >> "$YAML_TMP" <<EOF
-  - name: "$(ye "$REMARK")"
-    type: vless
-    server: "$(ye "$CFIP")"
-    port: $CFPORT
-    uuid: "$(ye "$UUID")"
-    encryption: "none"
-    udp: true
-    tls: true
-    servername: "$(ye "$ARGO_DOMAIN")"
-    skip-cert-verify: false
-    network: ws
-    ws-opts:
-      path: "$(ye "$WS_QPATH")"
-      max-early-data: $WS_ED
-      early-data-header-name: Sec-WebSocket-Protocol
-      headers:
-        Host: "$(ye "$ARGO_DOMAIN")"
-EOF
-            GENERATED_TAGS="$GENERATED_TAGS$TAG "
-            printf '      - "%s"\n' "$(ye "$REMARK")" >> "$GROUP_TMP"
-            SEEN_NAMES="$SEEN_NAMES$REMARK "
-            ;;
         *)
             gen_skip "未知/不支持的入站类型 $TYPE"
             ;;
@@ -5063,22 +5005,9 @@ for _G in hysteria2 vless-tcp-reality-enc xhttp snell anytls; do
     printf '      - "%s"\n' "$(ye "$_GN")" >> "$VIDEO_GROUP_TMP"
 done
 
-# Argo 域名可用时把 Argo 作为影音社交分组的后备节点
-if [ -f "$BASE/inbounds/vless-argo.json" ] &&
-   [ -n "$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')" ] &&
-   [ "$(jq -r '.type // empty' "$BASE/inbounds/vless-argo.json" 2>/dev/null)" = "vless" ] &&
-   case "$GENERATED_TAGS" in *" vless-argo "*) true ;; *) false ;; esac; then
-    _VIDEO_ARGO_TAG="$(jq -r '.tag' "$BASE/inbounds/vless-argo.json" 2>/dev/null)"
-    case "$_VIDEO_ARGO_TAG" in
-        vless-argo|vmess-argo) _VIDEO_ARGO_NAME="Argo" ;;
-        *) _VIDEO_ARGO_NAME="$_VIDEO_ARGO_TAG" ;;
-    esac
-    printf '      - "%s"\n' "$(ye "$_VIDEO_ARGO_NAME")" >> "$VIDEO_GROUP_TMP"
-fi
-
 # 故障切换组关闭 lazy，后台持续健康检查，间隔 60 秒；影音社交组开启 lazy，
 # 访问时才检查，间隔 60 秒。两组节点基本重叠，避免双组常探耗电/探测流量
-# （Argo 仅作备用）。max-failed-times 设为 3、timeout 8000 加迟滞（.88）：
+# max-failed-times 设为 3、timeout 8000 加迟滞（.88）：
 # 单次探活抖动不切换，避免弱网/切网时反复横跳放大成间歇没网；连续失败
 # 才按顺序切换，代价是真故障切换慢几十秒。不会因为延迟高低改选节点。
 # 影音社交组不能为空（只有自定义 tag 节点时回退到全部节点），
@@ -6061,7 +5990,7 @@ run_selection() {
         MIN_PORT="$BASE_PORT"
         for F in "$INBOUND_DIR"/*.json; do
             [ -f "$F" ] || continue
-            [ "$F" = "$ARGO_INBOUND_FILE" ] && continue
+            case "$F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
             P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
             case "$P" in
                 ''|*[!0-9]*) continue ;;
@@ -6118,7 +6047,9 @@ add_config_menu() {
 
     NODE_COUNT=0
     for _F in "$INBOUND_DIR"/*.json; do
-        [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
+        [ -f "$_F" ] || continue
+        case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
+        NODE_COUNT=$((NODE_COUNT + 1))
     done
 
     printf '%b\n' "  内核: ${C_CYAN}$(kernel_display_name)${C_RESET}  |  当前节点: ${NODE_COUNT}"
@@ -6259,7 +6190,7 @@ init_client_address() {
 
     if [ -z "$_PICK" ]; then
         if [ "${AUTO_INSTALL:-0}" = "1" ]; then
-            echo "  未检测到公网地址，自动安装暂不填写（稍后可在管理面板 [4] 设置）"
+            echo "  未检测到公网地址，自动安装暂不填写（稍后可在管理面板 [3] 设置）"
         else
             printf "  未检测到公网地址，请输入客户端 IP（直接回车跳过）："
             read _PICK
@@ -6268,7 +6199,7 @@ init_client_address() {
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空；稍后可在管理面板 [4] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
+        echo "  地址格式无效，已留空；稍后可在管理面板 [3] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
         _PICK=""
     fi
 
@@ -6280,7 +6211,7 @@ init_client_address() {
 }
 
 list_link_files_in_protocol_order() {
-    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vless-argo; do
+    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
         [ -f "$LINK_DIR/$_LINK_TAG.txt" ] && printf '%s\n' "$LINK_DIR/$_LINK_TAG.txt"
     done
 
@@ -6301,7 +6232,6 @@ link_file_display_name() {
         snell.txt) printf '%s\n' "Snell" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
-        vless-argo.txt|vmess-argo.txt) printf '%s\n' "Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -6837,1589 +6767,146 @@ BLOCKCN
 }
 
 # ==========================================================
-# Argo tunnel (Cloudflare Tunnel) support
+# 存量 Argo 清理（.89 起移除 Argo 隧道）
 # ==========================================================
-
-install_argo_binary() {
-    _CF_ARCH=""
-    case "${SB_ARCH:-}" in
-        amd64) _CF_ARCH="amd64" ;;
-        arm64) _CF_ARCH="arm64" ;;
-        armv7) _CF_ARCH="arm" ;;
-        *)
-            case "$(uname -m)" in
-                x86_64|amd64) _CF_ARCH="amd64" ;;
-                aarch64|arm64) _CF_ARCH="arm64" ;;
-                armv7l|armv7|armv6l) _CF_ARCH="arm" ;;
-                *) echo "Argo 不支持当前架构：$(uname -m)"; return 1 ;;
-            esac
-            ;;
-    esac
-
-    # 查询最新正式版并取同名 asset 的 digest；已是最新则不重复下载，
-    # 有新版则校验后替换（旧版一旦装上永不更新）。API 不可用时：
-    # 已有可用组件则保留，首次安装才回退到 latest 直链并明确提示未校验。
-    _CF_FILE="cloudflared-linux-${_CF_ARCH}"
-    _CF_JSON=""
-    _CF_TAG=""
-    _CF_URL=""
-    _CF_DIGEST=""
-    if command_exists curl && command_exists jq; then
-        _CF_JSON="$(curl -fsSL --max-time 15 --retry 2 --retry-delay 2 \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/cloudflare/cloudflared/releases/latest" 2>/dev/null || true)"
-        _CF_TAG="$(printf '%s\n' "$_CF_JSON" | jq -r \
-            'select(.draft == false and .prerelease == false) | .tag_name // empty' 2>/dev/null)"
-        if [ -n "$_CF_TAG" ]; then
-            _CF_URL="$(printf '%s\n' "$_CF_JSON" | jq -r --arg f "$_CF_FILE" \
-                '.assets[]? | select(.name == $f) | .browser_download_url // empty' 2>/dev/null | head -n 1)"
-            _CF_DIGEST="$(printf '%s\n' "$_CF_JSON" | jq -r --arg f "$_CF_FILE" \
-                '.assets[]? | select(.name == $f) | .digest // empty' 2>/dev/null | head -n 1)"
-        fi
-    fi
-
-    if [ -x "$ARGO_BIN" ]; then
-        _CF_CUR=""
-        if [ -s "$BASE/argo-version" ]; then
-            _CF_CUR="$(sed -n '1p' "$BASE/argo-version" 2>/dev/null | tr -d ' \r\n')"
-        fi
-        if [ -z "$_CF_CUR" ]; then
-            _CF_CUR="$("$ARGO_BIN" --version 2>/dev/null | awk '{print $3}' | head -n 1)"
-        fi
-        if [ -z "$_CF_TAG" ] || [ -z "$_CF_URL" ] || [ -z "$_CF_DIGEST" ]; then
-            echo "[+] Argo 组件已存在（${_CF_CUR:-未知版本}），本次未检查到可校验的新版，保留现有组件。"
-            return 0
-        fi
-        if [ "$_CF_CUR" = "$_CF_TAG" ]; then
-            printf '%s\n' "$_CF_TAG" > "$BASE/argo-version" 2>/dev/null || true
-            echo "[+] Argo 组件已是最新版：cloudflared $_CF_TAG"
-            return 0
-        fi
-        if [ -n "$_CF_CUR" ] && [ -n "$_CF_TAG" ] && sb_version_lt "$_CF_TAG" "$_CF_CUR"; then
-            echo "当前 cloudflared $_CF_CUR 高于上游 $_CF_TAG，已拒绝降级。"
-            return 0
-        fi
-        echo "发现 Argo 组件新版：cloudflared ${_CF_CUR:-未知} -> $_CF_TAG"
-    fi
-
-    if [ -z "$_CF_URL" ] || [ -z "$_CF_DIGEST" ]; then
-        # fail-closed：拿不到可校验的官方 release 时默认拒绝安装未校验
-        # 二进制（已有组件的机器在上面已保留现有版本返回）。
-        # 确需在 API 不可用时首次安装，可显式 SB_ALLOW_UNVERIFIED_CLOUDFLARED=1。
-        if [ "${SB_ALLOW_UNVERIFIED_CLOUDFLARED:-0}" != "1" ]; then
-            echo "[!] 未能获取 cloudflared 官方 release 的 SHA-256 digest，已拒绝安装未校验组件。"
-            echo "    网络恢复后重试；或显式设置 SB_ALLOW_UNVERIFIED_CLOUDFLARED=1 使用未校验直链。"
-            return 1
-        fi
-        _CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/${_CF_FILE}"
-        echo "[!] 未能获取 cloudflared 的 SHA-256 digest，将使用未校验的 latest 直链（SB_ALLOW_UNVERIFIED_CLOUDFLARED=1）。"
-    fi
-    case "$_CF_URL" in
-        https://github.com/cloudflare/cloudflared/releases/*) ;;
-        *)
-            echo "[!] cloudflared 下载地址不是 Cloudflare 官方 release，已拒绝：$_CF_URL"
-            return 1
-            ;;
-    esac
-
-    _ARGO_TMP="$BASE/.argo-download.$$"
-    rm -f "$_ARGO_TMP"
-
-    echo "下载 Argo 隧道组件（cloudflared${_CF_TAG:+ $_CF_TAG}）..."
-
-    if command_exists curl; then
-        curl -fL --connect-timeout 15 --max-time 180 --max-filesize 67108864 "$_CF_URL" -o "$_ARGO_TMP" || {
-            rm -f "$_ARGO_TMP"
-            echo "Argo 组件下载失败。"
-            return 1
-        }
-    elif command_exists wget; then
-        wget -q -T 180 -O "$_ARGO_TMP" "$_CF_URL" || {
-            rm -f "$_ARGO_TMP"
-            echo "Argo 组件下载失败。"
-            return 1
-        }
-    else
-        echo "缺少 curl/wget，无法下载 Argo 组件。"
-        return 1
-    fi
-
-    _ARGO_SIZE="$(wc -c < "$_ARGO_TMP" 2>/dev/null | tr -d ' ')"
-    case "$_ARGO_SIZE" in
-        ''|*[!0-9]*) _ARGO_SIZE=0 ;;
-    esac
-    if [ "$_ARGO_SIZE" -le 0 ] || [ "$_ARGO_SIZE" -gt 67108864 ]; then
-        rm -f "$_ARGO_TMP"
-        echo "Argo 组件大小不合法（${_ARGO_SIZE:-未知} 字节），已拒绝使用。"
-        return 1
-    fi
-
-    if [ -n "$_CF_DIGEST" ] && ! verify_sha256 "$_ARGO_TMP" "$_CF_DIGEST"; then
-        rm -f "$_ARGO_TMP"
-        echo "Argo 组件校验失败，已保留原有组件。"
-        return 1
-    fi
-
-    if [ ! -s "$_ARGO_TMP" ] || ! chmod 755 "$_ARGO_TMP" 2>/dev/null; then
-        rm -f "$_ARGO_TMP"
-        echo "Argo 组件文件无效。"
-        return 1
-    fi
-
-    if ! "$_ARGO_TMP" --version >/dev/null 2>&1; then
-        rm -f "$_ARGO_TMP"
-        echo "Argo 组件校验失败，已保留原有组件。"
-        return 1
-    fi
-
-    if ! mv -f "$_ARGO_TMP" "$ARGO_BIN"; then
-        rm -f "$_ARGO_TMP"
-        echo "Argo 组件安装失败。"
-        return 1
-    fi
-    chmod 755 "$ARGO_BIN" 2>/dev/null || true
-    if [ -n "$_CF_TAG" ]; then
-        printf '%s\n' "$_CF_TAG" > "$BASE/argo-version" 2>/dev/null || true
-    fi
-    return 0
-}
-
-ensure_argo_inbound() {
-    # 旧 vmess-argo 文件迁移为 vless-argo；已有新文件时保留新文件，
-    # 旧文件只留 .bak，避免订阅生成器同时读到两个 Argo 入站。
-    if [ ! -s "$ARGO_INBOUND_FILE" ] && [ -s "$ARGO_LEGACY_INBOUND_FILE" ]; then
-        if mv -f "$ARGO_LEGACY_INBOUND_FILE" "$ARGO_INBOUND_FILE"; then
-            if [ -f "$BASE/order" ]; then
-                _ARGO_ORD_TMP="$BASE/order.tmp.$$"
-                grep -vxF "vmess-argo.json" "$BASE/order" > "$_ARGO_ORD_TMP" 2>/dev/null || true
-                mv -f "$_ARGO_ORD_TMP" "$BASE/order" 2>/dev/null || rm -f "$_ARGO_ORD_TMP"
-            fi
-            append_order "vless-argo.json"
-            rm -f "$BASE/links/vmess-argo.txt"
-            echo "[+] Argo 入站已迁移为 vless-argo.json。"
-        else
-            echo "[!] Argo 入站迁移失败：$ARGO_LEGACY_INBOUND_FILE" >&2
-            return 1
-        fi
-    elif [ -s "$ARGO_INBOUND_FILE" ] && [ -s "$ARGO_LEGACY_INBOUND_FILE" ]; then
-        mv -f "$ARGO_LEGACY_INBOUND_FILE" "$ARGO_LEGACY_INBOUND_FILE.bak" 2>/dev/null || true
-        rm -f "$BASE/links/vmess-argo.txt"
-    fi
-
-    if [ -s "$ARGO_INBOUND_FILE" ]; then
-        # 存量修复/迁移：协议由 VMess-WS 升级为 VLESS-WS（.42，端口/
-        # WS path/UUID 不变，Cloudflare 后台配置不用改；VLESS 本身不
-        # 加密，靠隧道外层 TLS，避免 VMess 与 TLS 双层加密，也不依赖
-        # 客户端时间同步）；补 max_early_data（链接早已宣称 ed=2560，
-        # 服务端缺字段时 early data 实际不生效），并把与 VLESS 共用的
-        # UUID 换成独立 UUID（Argo 链接泄露不再连带 VLESS 凭据）。
-        command_exists jq || return 0
-        _AU="$(jq -r '.users[0].uuid // empty' "$ARGO_INBOUND_FILE" 2>/dev/null)"
-        _NEW_UUID=""
-        if [ -n "$_AU" ]; then
-            for _F in "$INBOUND_DIR"/*.json; do
-                [ -f "$_F" ] || continue
-                [ "$_F" = "$ARGO_INBOUND_FILE" ] && continue
-                if jq -e --arg u "$_AU" \
-                    'select(.type == "vless") | .users[]? | select(.uuid == $u)' \
-                    "$_F" >/dev/null 2>&1; then
-                    _NEW_UUID="$(generate_uuid)"
-                    break
-                fi
-            done
-        fi
-        [ -n "$_AU" ] || _NEW_UUID="$(generate_uuid)"
-        if jq --arg uuid "${_NEW_UUID:-$_AU}" \
-              --arg tag "$ARGO_TAG" \
-              --arg path "$ARGO_WS_PATH" \
-              --arg oldpath "$ARGO_LEGACY_WS_PATH" '
-            .listen = "127.0.0.1"
-            | .type = "vless"
-            | .tag = $tag
-            | .users[0].uuid = $uuid
-            | .users |= map(del(.alterId) | del(.flow))
-            | .transport.type = "ws"
-            | .transport.path = (
-                if (.transport.path // "") == "" or (.transport.path // "") == $oldpath
-                then $path else .transport.path end)
-            | .transport.max_early_data = 2560
-            | .transport.early_data_header_name = "Sec-WebSocket-Protocol"
-        ' "$ARGO_INBOUND_FILE" > "$ARGO_INBOUND_FILE.tmp" 2>/dev/null; then
-            if ! cmp -s "$ARGO_INBOUND_FILE.tmp" "$ARGO_INBOUND_FILE"; then
-                mv -f "$ARGO_INBOUND_FILE.tmp" "$ARGO_INBOUND_FILE"
-                chmod 600 "$ARGO_INBOUND_FILE" 2>/dev/null || true
-                echo "[+] Argo 入站已迁移为 VLESS-WS（vless-argo）并补齐 max_early_data=2560$([ -n "$_NEW_UUID" ] && echo '，且换用独立 UUID')，请更新订阅。"
-            else
-                rm -f "$ARGO_INBOUND_FILE.tmp"
-            fi
-        else
-            rm -f "$ARGO_INBOUND_FILE.tmp"
-        fi
-        return 0
-    fi
-
-    [ -x "$BIN" ] || return 1
-
-    # Argo 使用独立 UUID，不复用 VLESS 凭据
-    _UUID="$(generate_uuid)"
-    [ -n "$_UUID" ] || return 1
-
-    _PORT="$ARGO_PORT"
-    case "$_PORT" in
-        ''|*[!0-9]*) _PORT=8001 ;;
-    esac
-    if [ "$_PORT" -lt 1 ] || [ "$_PORT" -gt 65535 ]; then
-        _PORT=8001
-    fi
-
-    _MIN_NODE_PORT=""
-    for _F in "$INBOUND_DIR"/*.json; do
-        [ -f "$_F" ] || continue
-        _T="$(jq -r '.tag // empty' "$_F" 2>/dev/null)"
-        [ "$_T" = "$ARGO_TAG" ] && continue
-        _P="$(jq -r '.listen_port // empty' "$_F" 2>/dev/null)"
-        case "$_P" in
-            ''|*[!0-9]*) continue ;;
-        esac
-        if [ -z "$_MIN_NODE_PORT" ] || [ "$_P" -lt "$_MIN_NODE_PORT" ]; then
-            _MIN_NODE_PORT="$_P"
+# 只清理旧版 Argo 的精确路径 / unit / cron / local.d 条目与严格匹配
+# 的进程（本机 $BASE/argo 二进制、$BASE/argo-ctl.sh），不按进程名泛杀
+# 用户自备的 cloudflared。任一步失败都不阻断主更新：本函数恒返回 0，
+# 调用方亦以 || true 兜底。入站删除后由随后的 rebuild 重新生成
+# 五节点订阅与链接。
+cleanup_legacy_argo() {
+    _CLA_BIN="$BASE/argo"
+    _CLA_CTL="$BASE/argo-ctl.sh"
+    # 检测清单与删除清单对齐：任一残留（文件/软链/临时文件/备份目录/
+    # cron/local.d 行/进程）单独存在也要清理，不能只剩一项就漏掉。
+    _CLA_FOUND=0
+    for _CLA_F in \
+        "$_CLA_BIN" "$_CLA_CTL" \
+        "$BASE/argo-mode" "$BASE/argo-domain" "$BASE/argo-fixed-domain" \
+        "$BASE/argo-token" "$BASE/argo-cfip" "$BASE/argo-cfport" \
+        "$BASE/argo-tunnel.yml" "$BASE/argo-tunnel.json" \
+        "$BASE/argo.pid" "$BASE/argo.log" "$BASE/argo-version" \
+        "$BASE/argo-probe-status" \
+        "$INBOUND_DIR/vless-argo.json" "$INBOUND_DIR/vmess-argo.json" \
+        "$INBOUND_DIR/vmess-argo.json.bak" \
+        "$INBOUND_DIR/vless-argo.json.tmp" \
+        "$LINK_DIR/vless-argo.txt" "$LINK_DIR/vmess-argo.txt" \
+        "$BASE/info/vless-argo" "$BASE/info/vmess-argo" \
+        /etc/systemd/system/sing-box-argo.service \
+        /etc/systemd/system/multi-user.target.wants/sing-box-argo.service; do
+        if [ -e "$_CLA_F" ] || [ -L "$_CLA_F" ]; then
+            _CLA_FOUND=1
+            break
         fi
     done
-    if [ -n "$_MIN_NODE_PORT" ] && [ "$_PORT" -eq $((_MIN_NODE_PORT - 1)) ]; then
-        _PORT=$((_PORT + 1))
-    fi
-    if [ -s "$SUB_PORT_FILE" ]; then
-        _OLD_SUB_PORT="$(sed -n '1p' "$SUB_PORT_FILE" 2>/dev/null | tr -d ' \r\n')"
-        case "$_OLD_SUB_PORT" in
-            ''|*[!0-9]*) : ;;
-            *)
-                [ "$_PORT" -eq "$_OLD_SUB_PORT" ] && _PORT=$((_PORT + 1))
-                ;;
-        esac
-    fi
-
-    while inbound_has_port "$_PORT" || port_in_use "$_PORT"; do
-        _PORT=$((_PORT + 1))
-        if [ "$_PORT" -gt 65535 ]; then
-            echo "无法找到 Argo 隧道可用端口。"
-            return 1
-        fi
-    done
-
-    if ! jq -n \
-        --arg tag "$ARGO_TAG" \
-        --argjson port "$_PORT" \
-        --arg uuid "$_UUID" \
-        --arg path "$ARGO_WS_PATH" \
-        '{
-            type: "vless",
-            tag: $tag,
-            listen: "127.0.0.1",
-            listen_port: $port,
-            users: [
-                {uuid: $uuid}
-            ],
-            transport: {
-                type: "ws",
-                path: $path,
-                max_early_data: 2560,
-                early_data_header_name: "Sec-WebSocket-Protocol"
-            }
-        }' > "$ARGO_INBOUND_FILE" 2>/dev/null; then
-        rm -f "$ARGO_INBOUND_FILE"
-        return 1
-    fi
-
-    chmod 600 "$ARGO_INBOUND_FILE" 2>/dev/null || true
-    return 0
-}
-
-install_argo_helper() {
-    _AC_TMP="$ARGO_CTL.tmp.$$"
-    rm -f "$_AC_TMP"
-    cat > "$_AC_TMP" <<'ARGOCTL'
-#!/bin/sh
-
-BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-ARGO="$BASE/argo"
-LOG="$BASE/argo.log"
-MODE_FILE="$BASE/argo-mode"
-DOMAIN_FILE="$BASE/argo-domain"
-# 固定隧道域名另存：argo-domain 是“已发布”状态（stop 时删除并刷新
-# 链接/订阅），argo-fixed-domain 是固定隧道配置，restart 靠它恢复。
-FIXED_DOMAIN_FILE="$BASE/argo-fixed-domain"
-TOKEN_FILE="$BASE/argo-token"
-CFIP_FILE="$BASE/argo-cfip"
-CFPORT_FILE="$BASE/argo-cfport"
-TUNNEL_YML="$BASE/argo-tunnel.yml"
-TUNNEL_JSON="$BASE/argo-tunnel.json"
-PIDFILE="$BASE/argo.pid"
-INBOUND="$BASE/inbounds/vless-argo.json"
-GLOBAL_LOCK="$BASE/.global-operation.lock"
-UNIT="/etc/systemd/system/sing-box-argo.service"
-PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-export PATH
-ARGOCTL_VERSION="__ARGOCTL_VERSION__"
-umask 077
-
-if [ -t 1 ]; then
-    C_RESET='\033[0m'
-    C_CYAN='\033[36m'
-    C_GREEN='\033[32m'
-    C_YELLOW='\033[33m'
-    C_RED='\033[31m'
-    C_PURPLE='\033[35m'
-else
-    C_RESET=""
-    C_CYAN=""
-    C_GREEN=""
-    C_YELLOW=""
-    C_RED=""
-    C_PURPLE=""
-fi
-
-ui_title() {
-    printf '\n'
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
-    printf '%b\n' "  ${C_CYAN}             $1${C_RESET}"
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
-    printf '\n'
-}
-
-pause() {
-    echo
-    printf "按 Enter 继续..."
-    read _X
-}
-
-argo_mode() {
-    _M="$(sed -n '1p' "$MODE_FILE" 2>/dev/null | tr -d ' \r\n')"
-    case "$_M" in
-        token|json|quick) printf '%s' "$_M" ;;
-        *) printf '%s' "quick" ;;
-    esac
-}
-
-argo_mode_label() {
-    case "$(argo_mode)" in
-        token) printf '%s' "固定隧道 (token)" ;;
-        json) printf '%s' "固定隧道 (JSON)" ;;
-        *) printf '%s' "临时隧道（自动扫描）" ;;
-    esac
-}
-
-argo_port() {
-    _P="$(jq -r '.listen_port // empty' "$INBOUND" 2>/dev/null | head -n 1)"
-    case "$_P" in
-        ''|*[!0-9]*) _P=8001 ;;
-    esac
-    printf '%s' "$_P"
-}
-
-# PID 身份校验（.50）：防 PID 复用误判/误杀
-sb_pid_is() {
-    case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
-    [ -n "${2:-}" ] || return 1
-    [ -r "/proc/$1/cmdline" ] || return 1
-    tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -Fq -- "$2"
-}
-argo_pid_is_ours() {
-    sb_pid_is "$1" "argo-ctl" || sb_pid_is "$1" "$ARGO tunnel"
-}
-# 完整模式判定（128MB+）：固定隧道自愈只在完整模式启用，64MB 保留原样
-argo_full_mode() {
-    _AF_FLAVOR="$(sed -n '1p' "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n')"
-    [ "$_AF_FLAVOR" = "extended-lite" ] && return 1
-    _AF_GML="$(sed -n '1p' "$BASE/gomemlimit" 2>/dev/null | tr -d ' \r\n')"
-    case "$_AF_GML" in
-        48MiB|96MiB) return 0 ;;
-        24MiB) return 1 ;;
-    esac
-    _AF_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
-    case "$_AF_KB" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$_AF_KB" -ge $((112 * 1024)) ]
-}
-
-# argo.log 限大小：copytruncate 保留首尾（首部含临时域名与 Registered
-# 行，refresh 扫描依赖；尾部保留近期日志），不改 loglevel 以免影响
-# 域名/Registered 行。cloudflared 以追加方式写日志，截断同 inode 安全。
-LOG_MAX_BYTES="${ARGO_LOG_MAX_BYTES:-1048576}"
-case "$LOG_MAX_BYTES" in ''|*[!0-9]*) LOG_MAX_BYTES=1048576 ;; esac
-[ "$LOG_MAX_BYTES" -ge 262144 ] || LOG_MAX_BYTES=1048576
-LOG_TRIM_INTERVAL="${ARGO_LOG_TRIM_INTERVAL:-60}"
-case "$LOG_TRIM_INTERVAL" in ''|*[!0-9]*|0) LOG_TRIM_INTERVAL=60 ;; esac
-LOG_TRIMMER_PID=""
-
-argo_log_trim() {
-    [ -f "$LOG" ] || return 0
-    _LS="$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')"
-    case "$_LS" in ''|*[!0-9]*) return 0 ;; esac
-    [ "$_LS" -gt "$LOG_MAX_BYTES" ] || return 0
-    _LT="$LOG.trim.$$"
-    if { head -c $((LOG_MAX_BYTES / 16)) "$LOG"
-         printf '\n[argo.log 已截断，保留首尾]\n'
-         tail -c $((LOG_MAX_BYTES * 3 / 16)) "$LOG"
-       } > "$_LT" 2>/dev/null; then
-        cat "$_LT" > "$LOG" 2>/dev/null || true
-    fi
-    rm -f "$_LT"
-}
-
-# 后台定期检查：父进程（supervisor 或 exec 后的 cloudflared）退出后自停
-argo_log_trimmer_start() {
-    _TRIM_PARENT="$$"
-    (
-        while kill -0 "$_TRIM_PARENT" 2>/dev/null; do
-            argo_log_trim
-            sleep "$LOG_TRIM_INTERVAL"
-        done
-    ) >/dev/null 2>&1 &
-    LOG_TRIMMER_PID=$!
-}
-
-systemd_ready() {
-    [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && [ -f "$UNIT" ]
-}
-
-argo_running() {
-    if systemd_ready; then
-        systemctl is-active --quiet sing-box-argo
-        return $?
-    fi
-
-    _PID="$(cat "$PIDFILE" 2>/dev/null | tr -d ' \r\n')"
-    if [ -n "$_PID" ] && argo_pid_is_ours "$_PID"; then
-        return 0
-    fi
-
-    if command -v pgrep >/dev/null 2>&1; then
-        pgrep -f "^$ARGO tunnel" >/dev/null 2>&1 && return 0
-    fi
-    return 1
-}
-
-argo_status_text() {
-    if [ ! -x "$ARGO" ]; then
-        printf '%s' "未安装"
-        return 2
-    fi
-    if argo_running; then
-        printf '%s' "运行中"
-        return 0
-    fi
-    printf '%s' "已停止"
-    return 1
-}
-
-argo_domain_text() {
-    _D="$(sed -n '1p' "$DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
-    if [ -n "$_D" ]; then
-        printf '%s' "$_D"
-    elif [ "$(argo_mode)" = "quick" ] && argo_running; then
-        printf '%s' "扫描中"
-    else
-        printf '%s' "未获取"
-    fi
-}
-
-# 固定域名读取：优先已发布文件，缺失时用另存的固定域名（stop 后恢复）
-argo_fixed_domain() {
-    _D="$(sed -n '1p' "$DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
-    [ -n "$_D" ] || _D="$(sed -n '1p' "$FIXED_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
-    printf '%s' "$_D"
-}
-
-# stop 前把已发布的固定域名同步到另存文件（存量无此文件时迁移）
-argo_remember_fixed_domain() {
-    case "$(argo_mode)" in token|json) ;; *) return 0 ;; esac
-    _D="$(sed -n '1p' "$DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
-    if [ -n "$_D" ]; then
-        printf '%s\n' "$_D" > "$FIXED_DOMAIN_FILE" 2>/dev/null || true
-        chmod 644 "$FIXED_DOMAIN_FILE" 2>/dev/null || true
-    fi
-}
-
-# 撤销发布：删 argo-domain 并刷新链接/订阅（generate-links 会清掉
-# Argo 链接文件并重生成订阅），固定域名保留在另存文件供 restart。
-argo_unpublish_domain() {
-    argo_remember_fixed_domain
-    rm -f "$DOMAIN_FILE"
-    if [ -x "$BASE/generate-links.sh" ]; then
-        "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
-    fi
-}
-
-quick_domain_from_log() {
-    sed -n 's|.*https://\([^/]*trycloudflare\.com\).*|\1|p' "$LOG" 2>/dev/null |
-        head -n 1 | tr -d '\r\n'
-}
-
-# 隧道域名是否已在 DNS 发布（就绪才发布节点，避免发出不可解析的
-# 订阅并吃 NXDOMAIN 负缓存）。依次试 getent / nslookup / Cloudflare DoH；
-# Alpine 常无 getent，DoH 用已是依赖的 curl+jq。
-argo_domain_resolves() {
-    _D="$1"
-    [ -n "$_D" ] || return 1
-    if command -v getent >/dev/null 2>&1 &&
-       getent hosts "$_D" >/dev/null 2>&1; then
-        return 0
-    fi
-    if command -v nslookup >/dev/null 2>&1; then
-        # nslookup 对 NXDOMAIN 也可能返回 0，且输出头部的 Server/Address
-        # 会被误当成答案；只认 Name 之后的 Address 记录。
-        _NS="$(LC_ALL=C nslookup "$_D" 2>/dev/null || true)"
-        if printf '%s\n' "$_NS" | awk '
-            /^[[:space:]]*Name:/ { in_answer = 1; next }
-            in_answer && /^[[:space:]]*Address[ :]/ { found = 1 }
-            END { exit !found }
-        '; then
-            return 0
-        fi
-    fi
-    if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-        for _T in A AAAA; do
-            _ANS="$(curl -fsSL --max-time 5 \
-                -H 'accept: application/dns-json' \
-                "https://cloudflare-dns.com/dns-query?name=$_D&type=$_T" \
-                2>/dev/null | jq -r '.Answer[]?.data // empty' 2>/dev/null |
-                head -n 1)"
-            [ -n "$_ANS" ] && return 0
+    if [ "$_CLA_FOUND" != "1" ]; then
+        for _CLA_TMP in "$BASE"/.argo-download.* "$BASE"/.argo-auth.* \
+            "$BASE"/argo-ctl.sh.tmp.* "$BASE"/argo-probe-status.tmp.* \
+            "$BASE"/.argo-backup.*; do
+            if [ -e "$_CLA_TMP" ] || [ -L "$_CLA_TMP" ]; then
+                _CLA_FOUND=1
+                break
+            fi
         done
     fi
-    return 1
-}
-
-# 等域名解析成功（最多 $2 秒，默认 90）；期间隧道进程退出则提前失败。
-argo_wait_resolves() {
-    _D="$1"
-    _WAIT="${2:-90}"
-    _END=$(( $(date +%s) + _WAIT ))
-    while [ "$(date +%s)" -lt "$_END" ]; do
-        argo_domain_resolves "$_D" && return 0
-        sleep 3
-    done
-    argo_domain_resolves "$_D"
-}
-
-quick_wait_ready() {
-    _QD=""
-    _QW_END=$(( $(date +%s) + 30 ))
-    while [ "$_QSTOP" -eq 0 ] && [ "$(date +%s)" -lt "$_QW_END" ]; do
-        if [ -n "$_QCHILD" ] && ! kill -0 "$_QCHILD" 2>/dev/null; then
-            return 1
-        fi
-        _QD="$(quick_domain_from_log)"
-        if [ -n "$_QD" ] && grep -qi 'Registered tunnel connection' "$LOG" 2>/dev/null; then
-            # 就绪门控：等 DNS 发布后再发布节点，稳定 5 秒复核一次
-            _DNS_END=$(( $(date +%s) + 90 ))
-            while [ "$_QSTOP" -eq 0 ] && [ "$(date +%s)" -lt "$_DNS_END" ]; do
-                if [ -n "$_QCHILD" ] && ! kill -0 "$_QCHILD" 2>/dev/null; then
-                    return 1
-                fi
-                if argo_domain_resolves "$_QD"; then
-                    sleep 5
-                    if grep -qi 'Registered tunnel connection' "$LOG" 2>/dev/null &&
-                       argo_domain_resolves "$_QD"; then
-                        return 0
-                    fi
-                fi
-                sleep 3
-            done
-            _QD=""
-            return 1
-        fi
-        sleep 1
-    done
-    _QD=""
-    return 1
-}
-
-# 临时隧道端到端探活（.85）：就绪校验只看 Registered 日志+DNS，
-# 进程活着但隧道不通的假活发现不了。128MB+（argo_full_mode，与固定
-# 隧道自愈同口径）发布后约每 5 分钟真走一遍 临时域名->Cloudflare
-# 边缘->cloudflared->回源 WS 入站：对入站 WS 路径发升级请求，
-# 回源 sing-box 应答（101 或拒绝普通请求的 400/401/403/426）算通；
-# Cloudflare 隧道错误码（502/503/504/52x/530）与无应答算不通。
-# 一次失败 30 秒后复探，连续 2 次判定假活，走现有撤发布->重建->
-# 重扫路径；重建退避递增封顶 60 秒防限流。64MB 不探活保持原样，
-# 固定隧道不探活。面板持锁/维护窗口跳过本轮，不误杀。
-# 间隔可用环境变量覆盖（测试/调优），默认 300/30 秒。
-QUICK_PROBE_STATUS_FILE="$BASE/argo-probe-status"
-QUICK_PROBE_INTERVAL="${ARGO_QUICK_PROBE_INTERVAL:-300}"
-case "$QUICK_PROBE_INTERVAL" in ''|*[!0-9]*|0) QUICK_PROBE_INTERVAL=300 ;; esac
-QUICK_PROBE_RECHECK="${ARGO_QUICK_PROBE_RECHECK:-30}"
-case "$QUICK_PROBE_RECHECK" in ''|*[!0-9]*|0) QUICK_PROBE_RECHECK=30 ;; esac
-
-quick_probe_record() {
-    # $1=结果(ok/fail/rebuild/skip) $2=说明
-    printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$1" "${2:-}" \
-        > "$QUICK_PROBE_STATUS_FILE.tmp.$$" 2>/dev/null &&
-        mv -f "$QUICK_PROBE_STATUS_FILE.tmp.$$" "$QUICK_PROBE_STATUS_FILE" 2>/dev/null ||
-        rm -f "$QUICK_PROBE_STATUS_FILE.tmp.$$"
-    chmod 644 "$QUICK_PROBE_STATUS_FILE" 2>/dev/null || true
-}
-
-quick_probe_status_text() {
-    if [ "$(argo_mode)" != "quick" ]; then
-        printf '%s' "固定隧道不探活"
-        return 0
+    if [ "$_CLA_FOUND" != "1" ] && command -v crontab >/dev/null 2>&1 && \
+       crontab -l 2>/dev/null | grep -Fq -- "$_CLA_CTL"; then
+        _CLA_FOUND=1
     fi
-    if ! argo_full_mode; then
-        printf '%s' "64MB 不探活（仅进程自愈）"
-        return 0
+    if [ "$_CLA_FOUND" != "1" ] && [ -f /etc/local.d/sing-box.start ] && \
+       grep -Fq -- "$_CLA_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
+        _CLA_FOUND=1
     fi
-    _QP_S="$(sed -n '1p' "$QUICK_PROBE_STATUS_FILE" 2>/dev/null)"
-    if [ -n "$_QP_S" ]; then
-        printf '%s' "$_QP_S"
-    else
-        printf '%s' "128MB+ 每 $((QUICK_PROBE_INTERVAL / 60)) 分钟端到端探活，暂无记录"
+    # 文件都删了但进程还在（隧道二进制/旧 helper 监督进程）也要清理
+    if [ "$_CLA_FOUND" != "1" ] && command -v pgrep >/dev/null 2>&1 && \
+       { pgrep -f "^((/bin/)?(sh|ash|bash) )?$_CLA_BIN tunnel( |$)" >/dev/null 2>&1 || \
+         pgrep -f "^((/bin/)?(sh|ash|bash) )?$_CLA_CTL( |$)" >/dev/null 2>&1; }; then
+        _CLA_FOUND=1
     fi
-}
+    [ "$_CLA_FOUND" = "1" ] || return 0
 
-# 面板持锁/维护窗口判定：命中则跳过本轮探活，不误杀。
-quick_probe_busy() {
-    if [ -s "$BASE/.maintenance" ]; then
-        _QB_MPID="$(cat "$BASE/.maintenance" 2>/dev/null | tr -d ' \r\n')"
-        case "$_QB_MPID" in
-            ''|*[!0-9]*) ;;
-            *)
-                if [ -r "/proc/$_QB_MPID/cmdline" ] &&
-                   tr '\0' ' ' < "/proc/$_QB_MPID/cmdline" 2>/dev/null |
-                   grep -Eq 'sb\.sh|sing-box-manager|block-cn'; then
-                    return 0
-                fi
-                ;;
-        esac
-    fi
-    _QB_LPID="$(cat "$GLOBAL_LOCK/pid" 2>/dev/null | tr -d ' \r\n')"
-    case "$_QB_LPID" in
-        ''|*[!0-9]*) ;;
-        *)
-            if [ "$_QB_LPID" != "$$" ] && kill -0 "$_QB_LPID" 2>/dev/null; then
-                return 0
-            fi
-            ;;
-    esac
-    return 1
-}
+    echo "[+] 检测到旧版 Argo 隧道组件，正在停用并清理（.89 起已移除）..."
 
-# 单次端到端探活：$1=临时域名。回源应答算通，隧道错误/无应答算不通。
-quick_probe_once() {
-    _QP_D="$1"
-    case "$_QP_D" in
-        *.trycloudflare.com) ;;
-        *) return 1 ;;
-    esac
-    # curl 缺失是探活工具问题不是隧道故障：返回 2 跳过本轮，不计失败（.88）
-    command -v curl >/dev/null 2>&1 || return 2
-    _QP_PATH="$(jq -r '.transport.path // empty' "$INBOUND" 2>/dev/null | head -n 1)"
-    case "$_QP_PATH" in
-        /*) ;;
-        *) _QP_PATH="/vless-argo" ;;
-    esac
-    _QP_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
-        --connect-timeout 4 --max-time 8 \
-        -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-        -H 'Sec-WebSocket-Version: 13' \
-        -H 'Sec-WebSocket-Key: c2ItcHJvYmUtcHJvYmU=' \
-        "https://$_QP_D$_QP_PATH" 2>/dev/null)"
-    case "$_QP_CODE" in
-        101|400|401|403|404|426) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-# 可中断睡眠：stop 信号后尽快返回，不拖住退出。
-quick_sleep() {
-    _QS_LEFT="$1"
-    while [ "$_QSTOP" -eq 0 ] && [ "$_QS_LEFT" -gt 0 ]; do
-        if [ "$_QS_LEFT" -gt 5 ]; then
-            sleep 5
-            _QS_LEFT=$((_QS_LEFT - 5))
+    # 先用旧 helper 停隧道（有 timeout 时限时 15s，防旧脚本卡住拖死
+    # 更新；无 timeout 时不限时），再逐项兜底
+    if [ -x "$_CLA_CTL" ]; then
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 15 sh "$_CLA_CTL" stop >/dev/null 2>&1 || true
         else
-            sleep "$_QS_LEFT"
-            _QS_LEFT=0
-        fi
-    done
-}
-
-# 子进程是否已退出（含僵尸：kill -0 对僵尸仍成功，须查 /proc 状态）。
-quick_child_exited() {
-    [ -n "${_QCHILD:-}" ] || return 0
-    kill -0 "$_QCHILD" 2>/dev/null || return 0
-    _QC_STATE="$(awk '{print $3}' "/proc/$_QCHILD/stat" 2>/dev/null)"
-    [ "$_QC_STATE" = "Z" ]
-}
-
-run_quick_supervisor() {
-    unset SB_GLOBAL_LOCK_TOKEN
-    _PORT="$(argo_port)"
-    _QSTOP=0
-    _QCHILD=""
-    _QFAILS=0
-    _QPROBE_BACKOFF=5
-    _QEXIT_BACKOFF=5
-    _QREADY_AT=0
-    _QPROTO_INDEX=1
-    trap '_QSTOP=1; [ -n "${_QCHILD:-}" ] && kill "$_QCHILD" 2>/dev/null || true; [ -n "${LOG_TRIMMER_PID:-}" ] && kill "$LOG_TRIMMER_PID" 2>/dev/null || true' HUP INT TERM
-
-    while [ "$_QSTOP" -eq 0 ]; do
-        rm -f "$DOMAIN_FILE"
-        : > "$LOG" 2>/dev/null || true
-
-        case "$_QPROTO_INDEX" in
-            1) _QPROTO=auto ;;
-            2) _QPROTO=http2 ;;
-            *) _QPROTO=quic ;;
-        esac
-
-        "$ARGO" tunnel --url "http://127.0.0.1:$_PORT" --no-autoupdate --edge-ip-version auto --protocol "$_QPROTO" >> "$LOG" 2>&1 &
-        _QCHILD=$!
-
-        if quick_wait_ready; then
-            printf '%s\n' "$_QD" > "$DOMAIN_FILE"
-            chmod 644 "$DOMAIN_FILE" 2>/dev/null || true
-            if [ -x "$BASE/generate-links.sh" ]; then
-                "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
-            fi
-            _QFAILS=0
-            _QREADY_AT=$(date +%s)
-            # 发布后守候子进程；128MB+ 叠加端到端探活治假活，
-            # 64MB 与原样一致只等进程退出（进程自愈）。
-            _QPROBE_FAILS=0
-            _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_INTERVAL ))
-            _QREBUILD=0
-            while [ "$_QSTOP" -eq 0 ] && ! quick_child_exited; do
-                if argo_full_mode && [ "$(date +%s)" -ge "$_QPROBE_NEXT" ]; then
-                    if quick_probe_busy; then
-                        quick_probe_record skip "面板/维护中跳过本轮 $_QD"
-                        _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_RECHECK ))
-                    elif quick_probe_once "$_QD"; then
-                        _QPROBE_FAILS=0
-                        _QPROBE_BACKOFF=5
-                        quick_probe_record ok "$_QD"
-                        _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_INTERVAL ))
-                    elif [ "$?" -eq 2 ]; then
-                        quick_probe_record skip "curl 缺失跳过探活 $_QD"
-                        _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_INTERVAL ))
-                    else
-                        _QPROBE_FAILS=$((_QPROBE_FAILS + 1))
-                        if [ "$_QPROBE_FAILS" -ge 2 ]; then
-                            quick_probe_record rebuild "连续2次探活失败判定假活 $_QD"
-                            _QREBUILD=1
-                            break
-                        fi
-                        quick_probe_record fail "第1次探活失败待复探 $_QD"
-                        _QPROBE_NEXT=$(( $(date +%s) + QUICK_PROBE_RECHECK ))
-                    fi
-                fi
-                sleep 5
-            done
-            if [ "$_QREBUILD" = "1" ] && [ "$_QSTOP" -eq 0 ]; then
-                # 假活：先撤发布再杀子进程重建重扫，退避防限流。
-                argo_unpublish_domain
-                kill "$_QCHILD" 2>/dev/null || true
-                wait "$_QCHILD" 2>/dev/null || true
-                _QCHILD=""
-                quick_sleep "$_QPROBE_BACKOFF"
-                _QPROBE_BACKOFF=$((_QPROBE_BACKOFF * 2))
-                [ "$_QPROBE_BACKOFF" -gt 60 ] && _QPROBE_BACKOFF=60
-            else
-                wait "$_QCHILD" 2>/dev/null
-                _QCHILD=""
-                if [ "$_QSTOP" -eq 0 ]; then
-                    # 子进程退出后立即撤掉旧域名并刷新订阅，重扫期间不发布死域名。
-                    # 退避重建（.88）：闪退时域名 churn 无上限会刷爆订阅更新；
-                    # 稳定运行满 5 分钟后退出视为偶发，退避重置为 5 秒。
-                    argo_unpublish_domain
-                    if [ $(( $(date +%s) - _QREADY_AT )) -ge 300 ]; then
-                        _QEXIT_BACKOFF=5
-                    fi
-                    quick_sleep "$_QEXIT_BACKOFF"
-                    _QEXIT_BACKOFF=$((_QEXIT_BACKOFF * 2))
-                    [ "$_QEXIT_BACKOFF" -gt 60 ] && _QEXIT_BACKOFF=60
-                fi
-            fi
-        else
-            kill "$_QCHILD" 2>/dev/null || true
-            wait "$_QCHILD" 2>/dev/null || true
-            _QCHILD=""
-            _QFAILS=$((_QFAILS + 1))
-            case "$_QPROTO_INDEX" in
-                1) _QPROTO_INDEX=2 ;;
-                2) _QPROTO_INDEX=3 ;;
-                *) _QPROTO_INDEX=1 ;;
-            esac
-            if [ "$_QSTOP" -eq 0 ]; then
-                if [ "$_QFAILS" -ge 5 ]; then
-                    sleep 10
-                    _QFAILS=0
-                else
-                    sleep 2
-                fi
-            fi
-        fi
-    done
-
-    if [ -n "$_QCHILD" ]; then
-        kill "$_QCHILD" 2>/dev/null || true
-        wait "$_QCHILD" 2>/dev/null || true
-    fi
-    return 0
-}
-
-# 固定隧道 supervisor（.50，完整模式）：cloudflared 退出后退避重启，
-# 就绪（Registered+域名可解析）才发布域名，失效先撤发布。低频轻量，
-# 与 quick supervisor 同构。token 经环境变量 TUNNEL_TOKEN 传入，
-# 不出现在命令行（ps 不可见）。
-run_fixed_supervisor() {
-    unset SB_GLOBAL_LOCK_TOKEN
-    _FSTOP=0
-    _FCHILD=""
-    _FBACKOFF=5
-    trap '_FSTOP=1; [ -n "${_FCHILD:-}" ] && kill "$_FCHILD" 2>/dev/null || true; [ -n "${LOG_TRIMMER_PID:-}" ] && kill "$LOG_TRIMMER_PID" 2>/dev/null || true' HUP INT TERM
-    while [ "$_FSTOP" -eq 0 ]; do
-        : > "$LOG" 2>/dev/null || true
-        case "$(argo_mode)" in
-            token)
-                _TOKEN="$(sed -n '1p' "$TOKEN_FILE" 2>/dev/null | tr -d ' \r\n')"
-                if [ -z "$_TOKEN" ]; then
-                    echo "缺少 Argo token" >&2
-                    return 1
-                fi
-                TUNNEL_TOKEN="$_TOKEN" "$ARGO" tunnel --edge-ip-version auto --no-autoupdate --protocol http2 run >> "$LOG" 2>&1 &
-                ;;
-            json)
-                if [ ! -s "$TUNNEL_YML" ]; then
-                    echo "缺少 Argo tunnel.yml" >&2
-                    return 1
-                fi
-                "$ARGO" tunnel --edge-ip-version auto --config "$TUNNEL_YML" run >> "$LOG" 2>&1 &
-                ;;
-            *)
-                return 0
-                ;;
-        esac
-        _FCHILD=$!
-        # 等就绪后发布（最多约 90s；期间子进程退出则进退避重启）
-        _FREADY=0
-        _FI=0
-        while [ "$_FSTOP" -eq 0 ] && [ "$_FI" -lt 45 ]; do
-            kill -0 "$_FCHILD" 2>/dev/null || break
-            if grep -qi 'Registered tunnel connection' "$LOG" 2>/dev/null; then
-                _FD="$(argo_fixed_domain)"
-                if [ -n "$_FD" ] && argo_domain_resolves "$_FD"; then
-                    _FREADY=1
-                    break
-                fi
-            fi
-            sleep 2
-            _FI=$((_FI + 1))
-        done
-        if [ "$_FREADY" = "1" ]; then
-            refresh_argo >/dev/null 2>&1 || true
-            _FBACKOFF=5
-        else
-            # 未 Registered 或 DNS 未发布时不保留旧域名；进程还活着也
-            # 重启一轮，避免 cloudflared 挂着但订阅长期停留在死域名。
-            argo_unpublish_domain
-            kill "$_FCHILD" 2>/dev/null || true
-        fi
-        wait "$_FCHILD" 2>/dev/null
-        _FCHILD=""
-        [ "$_FSTOP" -eq 1 ] && break
-        # 失效先撤发布，再退避重启
-        argo_unpublish_domain
-        sleep "$_FBACKOFF"
-        _FBACKOFF=$((_FBACKOFF * 2))
-        [ "$_FBACKOFF" -gt 60 ] && _FBACKOFF=60
-    done
-    if [ -n "$_FCHILD" ]; then
-        kill "$_FCHILD" 2>/dev/null || true
-        wait "$_FCHILD" 2>/dev/null || true
-    fi
-    return 0
-}
-
-run_argo() {
-    if [ ! -x "$ARGO" ]; then
-        echo "Argo 未安装：$ARGO" >&2
-        exit 127
-    fi
-
-    argo_log_trimmer_start
-
-    case "$(argo_mode)" in
-        token|json)
-            if argo_full_mode; then
-                run_fixed_supervisor
-            elif [ "$(argo_mode)" = "token" ]; then
-                _TOKEN="$(sed -n '1p' "$TOKEN_FILE" 2>/dev/null | tr -d ' \r\n')"
-                if [ -z "$_TOKEN" ]; then
-                    echo "缺少 Argo token" >&2
-                    exit 1
-                fi
-                : > "$LOG" 2>/dev/null || true
-                TUNNEL_TOKEN="$_TOKEN" exec "$ARGO" tunnel --edge-ip-version auto --no-autoupdate --protocol http2 run >> "$LOG" 2>&1
-            else
-                if [ ! -s "$TUNNEL_YML" ]; then
-                    echo "缺少 Argo tunnel.yml" >&2
-                    exit 1
-                fi
-                : > "$LOG" 2>/dev/null || true
-                exec "$ARGO" tunnel --edge-ip-version auto --config "$TUNNEL_YML" run >> "$LOG" 2>&1
-            fi
-            ;;
-        *)
-            run_quick_supervisor
-            ;;
-    esac
-}
-
-refresh_argo() {
-    _MODE="$(argo_mode)"
-    _D=""
-
-    if [ "$_MODE" = "quick" ]; then
-        _D="$(quick_domain_from_log)"
-        if [ -z "$_D" ] || ! grep -qi 'Registered tunnel connection' "$LOG" 2>/dev/null ||
-           ! argo_domain_resolves "$_D"; then
-            echo "Argo 临时隧道正在自动扫描可用域名（等待 DNS 发布），请稍候。" >&2
-            return 1
-        fi
-        printf '%s\n' "$_D" > "$DOMAIN_FILE"
-        chmod 644 "$DOMAIN_FILE" 2>/dev/null || true
-    else
-        _D="$(argo_fixed_domain)"
-        if [ -z "$_D" ]; then
-            echo "缺少 Argo 固定隧道域名。" >&2
-            return 1
-        fi
-        if ! argo_running; then
-            echo "Argo 固定隧道未运行，域名未发布。" >&2
-            return 1
-        fi
-        # readiness 校验（.50）：Registered + 域名可解析才发布，
-        # 失效先撤发布，死域名不进订阅
-        if ! grep -qi 'Registered tunnel connection' "$LOG" 2>/dev/null ||
-           ! argo_domain_resolves "$_D"; then
-            argo_unpublish_domain
-            echo "Argo 固定隧道未就绪（未 Registered 或域名不可解析），已撤发布。" >&2
-            return 1
-        fi
-        # 就绪后重新发布（stop 时已删除 argo-domain）并同步另存文件
-        printf '%s\n' "$_D" > "$DOMAIN_FILE"
-        chmod 644 "$DOMAIN_FILE" 2>/dev/null || true
-        printf '%s\n' "$_D" > "$FIXED_DOMAIN_FILE" 2>/dev/null || true
-        chmod 644 "$FIXED_DOMAIN_FILE" 2>/dev/null || true
-    fi
-
-    if [ -x "$BASE/generate-links.sh" ]; then
-        "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
-    fi
-
-    printf '%s\n' "$_D"
-    return 0
-}
-
-# 固定隧道就绪检查：进程存活 + 日志 Registered + 域名可解析
-fixed_wait_ready() {
-    _D="$1"
-    _END=$(( $(date +%s) + 30 ))
-    while [ "$(date +%s)" -lt "$_END" ]; do
-        if grep -qi 'Registered tunnel connection' "$LOG" 2>/dev/null &&
-           argo_running; then
-            argo_wait_resolves "$_D" 60 && return 0
-            return 1
-        fi
-        argo_running || sleep 2
-        sleep 1
-    done
-    return 1
-}
-
-argo_start_process() {
-    if systemd_ready; then
-        systemctl reset-failed sing-box-argo >/dev/null 2>&1 || true
-        systemctl start sing-box-argo
-        return $?
-    fi
-
-    rm -f "$PIDFILE"
-    nohup sh "$0" run </dev/null >/dev/null 2>&1 &
-    echo $! > "$PIDFILE"
-    return 0
-}
-
-start_argo() {
-    if [ ! -x "$ARGO" ]; then
-        echo "Argo 未安装，请先更新脚本或重新安装。"
-        return 2
-    fi
-
-    if [ "$(argo_mode)" = "quick" ]; then
-        if argo_running; then
-            # supervisor 正在扫描/等待 DNS 时不要把它杀掉重来
-            if [ -s "$DOMAIN_FILE" ]; then
-                refresh_argo
-                return $?
-            fi
-            echo "Argo 临时隧道正在自动扫描可用域名（等待 DNS 发布），稍后会自动更新。" >&2
-            return 1
-        fi
-
-        echo "正在自动扫描可用的 Argo 临时隧道..."
-        rm -f "$DOMAIN_FILE"
-        argo_start_process || return 1
-
-        _i=0
-        while [ "$_i" -lt 30 ]; do
-            if [ -s "$DOMAIN_FILE" ]; then
-                refresh_argo
-                return $?
-            fi
-            if ! argo_running; then
-                echo "Argo 临时隧道自动扫描进程已退出。" >&2
-                return 1
-            fi
-            sleep 2
-            _i=$((_i + 1))
-        done
-
-        echo "Argo 临时隧道仍在自动扫描可用域名（等待 DNS 发布），稍后会自动更新。" >&2
-        return 1
-    fi
-
-    # 固定隧道：域名文件只在就绪验证通过后才发布（set_token/set_json
-    # 负责验证）；这里启动后同样等 Registered + DNS 再刷新链接。
-    _D="$(argo_fixed_domain)"
-    if argo_running; then
-        refresh_argo
-        return $?
-    fi
-
-    : > "$LOG" 2>/dev/null || true
-    argo_start_process || return 1
-    if [ -n "$_D" ] && fixed_wait_ready "$_D"; then
-        refresh_argo
-        return $?
-    fi
-    echo "Argo 固定隧道启动后未就绪（未 Registered 或域名不可解析），未发布节点。" >&2
-    return 1
-}
-
-stop_argo() {
-    if systemd_ready; then
-        systemctl stop sing-box-argo >/dev/null 2>&1 || true
-    else
-        _PID="$(cat "$PIDFILE" 2>/dev/null | tr -d ' \r\n')"
-        if [ -n "$_PID" ] && argo_pid_is_ours "$_PID"; then
-            kill "$_PID" 2>/dev/null || true
-        fi
-        if command -v pkill >/dev/null 2>&1; then
-            pkill -f "^$ARGO tunnel" >/dev/null 2>&1 || true
-        fi
-        _i=0
-        while [ -n "$_PID" ] && argo_pid_is_ours "$_PID" && [ "$_i" -lt 5 ]; do
-            sleep 1
-            _i=$((_i + 1))
-        done
-        if [ -n "$_PID" ] && argo_pid_is_ours "$_PID"; then
-            kill -9 "$_PID" 2>/dev/null || true
+            sh "$_CLA_CTL" stop >/dev/null 2>&1 || true
         fi
     fi
-    rm -f "$PIDFILE"
-    argo_unpublish_domain
-}
-
-restart_argo() {
-    stop_argo
-    start_argo
-}
-
-# 域名规范化：剥协议前缀/路径/端口/尾点，转小写
-normalize_domain() {
-    _D="$(printf '%s' "$1" | tr -d ' \r\n' | tr 'A-Z' 'a-z')"
-    case "$_D" in
-        https://*) _D="${_D#https://}" ;;
-        http://*) _D="${_D#http://}" ;;
-    esac
-    _D="${_D%%/*}"
-    _D="${_D%%:*}"
-    _D="${_D%.}"
-    printf '%s' "$_D"
-}
-
-valid_domain() {
-    _D="$1"
-    [ -n "$_D" ] && [ "${#_D}" -le 253 ] || return 1
-    case "$_D" in
-        ''|*[!A-Za-z0-9.-]*|.*|*.|*..*) return 1 ;;
-    esac
-    _REST="$_D"
-    _CNT=0
-    while :; do
-        case "$_REST" in
-            *.*) _L="${_REST%%.*}"; _REST="${_REST#*.}" ;;
-            *) _L="$_REST"; _REST="" ;;
-        esac
-        _CNT=$((_CNT + 1))
-        [ -n "$_L" ] && [ "${#_L}" -le 63 ] || return 1
-        case "$_L" in
-            -*|*-|*[!A-Za-z0-9-]*) return 1 ;;
-        esac
-        [ -n "$_REST" ] || break
-    done
-    [ "$_CNT" -ge 2 ] || return 1
-    _TLD="${_D##*.}"
-    case "$_TLD" in
-        *[!A-Za-z]*|'') return 1 ;;
-    esac
-    [ "${#_TLD}" -ge 2 ]
-}
-
-# 从粘贴的 Cloudflare 安装命令里提取 token（兼容 --token <值>、
-# 带引号、标准 Base64 的 +/=）；纯 token 原样返回。
-normalize_token() {
-    _T="$1"
-    case "$_T" in
-        *--token*)
-            _T="$(printf '%s' "$_T" |
-                sed -n 's/.*--token[= ]\{1,\}\([^[:space:]]*\).*/\1/p' |
-                head -n 1)"
-            ;;
-    esac
-    _T="$(printf '%s' "$_T" | tr -d ' \r\n' |
-        sed 's/^"//; s/"$//; s/^'\''//; s/'\''$//')"
-    printf '%s' "$_T"
-}
-
-valid_token() {
-    case "$1" in
-        ''|*[!A-Za-z0-9+/=_-]*) return 1 ;;
-        *) [ "${#1}" -ge 20 ] ;;
-    esac
-}
-
-set_quick() {
-    stop_argo
-    printf '%s\n' "quick" > "$MODE_FILE"
-    rm -f "$TOKEN_FILE" "$TUNNEL_YML" "$TUNNEL_JSON" "$DOMAIN_FILE" "$FIXED_DOMAIN_FILE"
-    start_argo
-}
-
-# 固定隧道切换：备份旧配置 -> 写候选 -> 启动验证就绪 -> 成功才发布
-# 域名；失败恢复旧配置并重启旧隧道，不发不可用节点。
-argo_backup_state() {
-    _BK="$BASE/.argo-backup.$$"
-    rm -rf "$_BK"
-    mkdir -p "$_BK" || return 1
-    for _F in "$MODE_FILE" "$DOMAIN_FILE" "$FIXED_DOMAIN_FILE" "$TOKEN_FILE" "$TUNNEL_YML" "$TUNNEL_JSON"; do
-        if [ -f "$_F" ]; then
-            if ! cp -p "$_F" "$_BK/" 2>/dev/null; then
-                echo "[!] 无法备份 Argo 状态文件：$_F" >&2
-                rm -rf "$_BK"
-                return 1
-            fi
-        fi
-    done
-    printf '%s' "$_BK"
-}
-
-argo_restore_state() {
-    _BK="$1"
-    if [ -z "$_BK" ] || [ ! -d "$_BK" ]; then
-        echo "[!] 没有可用的 Argo 备份，无法恢复。" >&2
-        return 1
-    fi
-    stop_argo
-    _AR_FAIL=0
-    for _N in argo-mode argo-domain argo-fixed-domain argo-token argo-tunnel.yml argo-tunnel.json; do
-        if [ -f "$_BK/$_N" ]; then
-            cp -p "$_BK/$_N" "$BASE/$_N" 2>/dev/null || _AR_FAIL=1
-        else
-            rm -f "$BASE/$_N" 2>/dev/null || _AR_FAIL=1
-        fi
-    done
-    if [ "$_AR_FAIL" != "0" ]; then
-        echo "[!] Argo 状态恢复不完整，备份保留在 $_BK，请手动检查。" >&2
-        return 1
-    fi
-    # 恢复后把旧隧道拉起来，就绪校验通过才重新发布（.50）；
-    # 旧固定隧道此前 stopped 时，恢复后也能正确发布。
-    if ! argo_start_process >/dev/null 2>&1; then
-        echo "[!] Argo 旧状态已恢复，但旧隧道启动失败；备份保留在 $_BK。" >&2
-        return 1
-    fi
-    case "$(argo_mode)" in
-        token|json)
-            _RD="$(argo_fixed_domain)"
-            if [ -n "$_RD" ] && fixed_wait_ready "$_RD"; then
-                refresh_argo >/dev/null 2>&1 || true
-            else
-                argo_unpublish_domain
-            fi
-            ;;
-    esac
-    rm -rf "$_BK"
-    return 0
-}
-
-set_token() {
-    _D="$(normalize_domain "$1")"
-    _T="$(normalize_token "$2")"
-
-    valid_domain "$_D" || { echo "域名格式不正确。"; return 1; }
-    valid_token "$_T" || { echo "token 格式不正确（可直接粘贴 Cloudflare 安装命令）。"; return 1; }
-
-    _BK="$(argo_backup_state)" || return 1
-    stop_argo
-    printf '%s\n' "token" > "$MODE_FILE"
-    printf '%s\n' "$_T" > "$TOKEN_FILE"
-    chmod 600 "$TOKEN_FILE" 2>/dev/null || true
-    rm -f "$TUNNEL_YML" "$TUNNEL_JSON" "$DOMAIN_FILE"
-    : > "$LOG" 2>/dev/null || true
-    argo_start_process || { argo_restore_state "$_BK"; return 1; }
-    if fixed_wait_ready "$_D"; then
-        printf '%s\n' "$_D" > "$DOMAIN_FILE"
-        chmod 644 "$DOMAIN_FILE" 2>/dev/null || true
-        printf '%s\n' "$_D" > "$FIXED_DOMAIN_FILE" 2>/dev/null || true
-        chmod 644 "$FIXED_DOMAIN_FILE" 2>/dev/null || true
-        rm -rf "$_BK"
-        echo "[+] 固定隧道已就绪：$_D（请确认 CF 后台 Public Hostname 指向 http://127.0.0.1:$(argo_port)）"
-        refresh_argo
-        return $?
-    fi
-    echo "[!] 固定隧道未就绪（token 错误、域名未绑定或 DNS 未发布），未发布节点。" >&2
-    if argo_restore_state "$_BK"; then
-        echo "[!] 已恢复旧 Argo 配置。" >&2
-    else
-        echo "[!] 旧 Argo 配置恢复失败，请检查备份。" >&2
-    fi
-    return 1
-}
-
-set_json() {
-    _D="$(normalize_domain "$1")"
-    _F="$2"
-
-    valid_domain "$_D" || { echo "域名格式不正确。"; return 1; }
-    if [ ! -s "$_F" ] || ! jq -e '.TunnelSecret and (.TunnelID // .TunnelId // .tunnel_id)' "$_F" >/dev/null 2>&1; then
-        echo "Argo JSON 格式不正确，需包含 TunnelSecret 和 TunnelID。"
-        return 1
-    fi
-
-    _TID="$(jq -r '.TunnelID // .TunnelId // .tunnel_id' "$_F" 2>/dev/null | head -n 1)"
-    [ -n "$_TID" ] || { echo "无法读取 TunnelID。"; return 1; }
-
-    _BK="$(argo_backup_state)" || return 1
-    stop_argo
-    cp -f "$_F" "$TUNNEL_JSON" || { argo_restore_state "$_BK"; echo "保存 Argo 凭据失败。"; return 1; }
-    chmod 600 "$TUNNEL_JSON" 2>/dev/null || true
-
-    _PORT="$(argo_port)"
-    cat > "$TUNNEL_YML" <<EOF
-tunnel: $_TID
-credentials-file: $TUNNEL_JSON
-protocol: http2
-
-ingress:
-  - hostname: $_D
-    service: http://127.0.0.1:$_PORT
-    originRequest:
-      noTLSVerify: true
-  - service: http_status:404
-EOF
-
-    printf '%s\n' "json" > "$MODE_FILE"
-    rm -f "$TOKEN_FILE" "$DOMAIN_FILE"
-    : > "$LOG" 2>/dev/null || true
-    argo_start_process || { argo_restore_state "$_BK"; return 1; }
-    if fixed_wait_ready "$_D"; then
-        printf '%s\n' "$_D" > "$DOMAIN_FILE"
-        chmod 644 "$DOMAIN_FILE" 2>/dev/null || true
-        printf '%s\n' "$_D" > "$FIXED_DOMAIN_FILE" 2>/dev/null || true
-        chmod 644 "$FIXED_DOMAIN_FILE" 2>/dev/null || true
-        rm -rf "$_BK"
-        echo "[+] 固定隧道已就绪：$_D（回源 http://127.0.0.1:$_PORT）"
-        refresh_argo
-        return $?
-    fi
-    echo "[!] 固定隧道未就绪（凭据错误、域名未绑定或 DNS 未发布），未发布节点。" >&2
-    if argo_restore_state "$_BK"; then
-        echo "[!] 已恢复旧 Argo 配置。" >&2
-    else
-        echo "[!] 旧 Argo 配置恢复失败，请检查备份。" >&2
-    fi
-    return 1
-}
-
-# 优选域名/IP（CFIP/CFPORT）：默认关闭（空=用隧道域名:443），
-# 设置后 VLESS 链接与 Clash 订阅的 server/port 改用优选值，
-# host/sni 仍为隧道域名。两处生成器共读 argo-cfip/argo-cfport 文件。
-set_cfip() {
-    _CFIP="$(normalize_domain "$1")"
-    _CFPORT="$(printf '%s' "${2:-443}" | sed 's/^0*//')"
-    [ -n "$_CFPORT" ] || _CFPORT=0
-    if [ -z "$_CFIP" ]; then
-        rm -f "$CFIP_FILE" "$CFPORT_FILE"
-        echo "[+] 已关闭优选域名/IP，恢复使用隧道域名:443。"
-    else
-        # 允许域名或 IPv4
-        if ! valid_domain "$_CFIP"; then
-            case "$_CFIP" in
-                *[!0-9.]*) echo "优选域名/IP 格式不正确。"; return 1 ;;
-            esac
-        fi
-        case "$_CFPORT" in
-            ''|*[!0-9]*) echo "优选端口不正确。"; return 1 ;;
-        esac
-        if [ "$_CFPORT" -lt 1 ] || [ "$_CFPORT" -gt 65535 ]; then
-            echo "优选端口不正确。"
-            return 1
-        fi
-        printf '%s\n' "$_CFIP" > "$CFIP_FILE"
-        printf '%s\n' "$_CFPORT" > "$CFPORT_FILE"
-        chmod 644 "$CFIP_FILE" "$CFPORT_FILE" 2>/dev/null || true
-        echo "[+] 优选域名/IP 已设置：$_CFIP:$_CFPORT（host/sni 仍为隧道域名）"
-    fi
-    if [ -x "$BASE/generate-links.sh" ]; then
-        "$BASE/generate-links.sh" >/dev/null || echo "[!] 链接/订阅生成失败，已保留旧版。" >&2
-    fi
-    return 0
-}
-
-argo_menu() {
-    while :; do
-        [ -t 1 ] && clear 2>/dev/null || true
-
-        _STATUS="$(argo_status_text)"
-        _MODE_LABEL="$(argo_mode_label)"
-        _DOMAIN_NOW="$(argo_domain_text)"
-
-        ui_title "Argo 隧道管理"
-        printf '%b\n' "  Argo 状态: ${C_CYAN}${_STATUS}${C_RESET}"
-        printf '%b\n' "  当前模式: ${C_CYAN}${_MODE_LABEL}${C_RESET}"
-        printf '%b\n' "  当前域名: ${C_CYAN}${_DOMAIN_NOW}${C_RESET}"
-        if [ "$(argo_mode)" = "quick" ]; then
-            printf '%b\n' "  临时探活: ${C_CYAN}$(quick_probe_status_text)${C_RESET}"
-        fi
-        echo
-        printf '%b\n' "${C_GREEN}1. 启动Argo服务${C_RESET}"
-        printf '%b\n' "${C_GREEN}2. 停止Argo服务${C_RESET}"
-        printf '%b\n' "${C_GREEN}3. 重启Argo服务${C_RESET}"
-        printf '%b\n' "${C_GREEN}4. 添加Argo固定隧道${C_RESET}"
-        printf '%b\n' "${C_GREEN}5. 切换回Argo临时隧道${C_RESET}"
-        printf '%b\n' "${C_GREEN}6. 自动扫描可用的Argo临时域名${C_RESET}"
-        printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
-        printf '%b\n' "==============="
-        printf '%b' "${C_PURPLE}请输入选择(0-6): ${C_RESET}"
-        if ! IFS= read -r _CHOICE; then
-            echo
-            return 0
-        fi
-
-        case "$_CHOICE" in
-            1)
-                start_argo
-                pause
-                ;;
-            2)
-                stop_argo
-                echo "Argo 服务已停止。"
-                pause
-                ;;
-            3)
-                restart_argo
-                pause
-                ;;
-            4)
-                echo
-                echo "固定隧道支持 token 或 JSON，端口 $(argo_port)。"
-                echo "请先在 Cloudflare 后台把 Public Hostname 指向 http://127.0.0.1:$(argo_port)，token 可直接粘贴 CF 安装命令。"
-                printf "请输入你的 Argo 域名: "
-                IFS= read -r _NEW_DOMAIN
-                printf "请输入你的 Argo 密钥 (token 或 JSON): "
-                IFS= read -r _NEW_AUTH
-
-                case "$_NEW_AUTH" in
-                    *TunnelSecret*)
-                        _AUTH_FILE="$BASE/.argo-auth.$$"
-                        printf '%s\n' "$_NEW_AUTH" > "$_AUTH_FILE"
-                        set_json "$_NEW_DOMAIN" "$_AUTH_FILE"
-                        rm -f "$_AUTH_FILE"
-                        ;;
-                    *)
-                        set_token "$_NEW_DOMAIN" "$_NEW_AUTH"
-                        ;;
-                esac
-                pause
-                ;;
-            5)
-                set_quick
-                pause
-                ;;
-            6)
-                if [ "$(argo_mode)" = "quick" ]; then
-                    restart_argo
-                else
-                    echo "当前使用固定隧道，无法获取临时域名。"
-                fi
-                pause
-                ;;
-            0)
-                return 0
-                ;;
-            *)
-                echo "无效选项。"
-                pause
-                ;;
-        esac
-    done
-}
-
-case "${1:-}" in
-    run)
-        run_argo
-        ;;
-    start)
-        start_argo
-        ;;
-    stop)
-        stop_argo
-        ;;
-    restart)
-        restart_argo
-        ;;
-    refresh)
-        if [ "$(argo_mode)" = "quick" ]; then
-            start_argo
-        else
-            refresh_argo
-        fi
-        ;;
-    set-quick)
-        set_quick
-        ;;
-    set-token)
-        set_token "${2:-}" "${3:-}"
-        ;;
-    set-json)
-        set_json "${2:-}" "${3:-}"
-        ;;
-    set-cfip)
-        set_cfip "${2:-}" "${3:-443}"
-        ;;
-    status)
-        argo_status_text
-        exit $?
-        ;;
-    menu)
-        argo_menu
-        ;;
-    *)
-        echo "用法: $0 run|start|stop|restart|refresh|set-quick|set-token|set-json|set-cfip|status|menu"
-        exit 2
-        ;;
-esac
-ARGOCTL
-    if [ ! -s "$_AC_TMP" ]; then
-        rm -f "$_AC_TMP"
-        echo "[!] Argo 管理脚本写入失败。" >&2
-        return 1
-    fi
-    sed -i "s|^ARGOCTL_VERSION=.*|ARGOCTL_VERSION=\"$SCRIPT_VERSION\"|" "$_AC_TMP"
-    if ! sh -n "$_AC_TMP" 2>/dev/null || ! chmod 755 "$_AC_TMP" 2>/dev/null || ! mv -f "$_AC_TMP" "$ARGO_CTL"; then
-        rm -f "$_AC_TMP"
-        echo "[!] Argo 管理脚本替换失败。" >&2
-        return 1
-    fi
-    [ -s "$ARGO_MODE_FILE" ] || printf '%s\n' quick > "$ARGO_MODE_FILE"
-}
-
-# Argo 自启只保留一种：Alpine 用 local.d（OpenRC local 服务执行，
-# 不依赖 crond 是否运行，且与 sing-box 同文件保证顺序）；其余无
-# systemd 环境用 crontab @reboot。切换时清理另一种的存量条目。
-remove_argo_crontab_line() {
-    if command_exists crontab; then
-        crontab -l 2>/dev/null | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | crontab - 2>/dev/null || true
-    fi
-}
-
-remove_argo_locald_line() {
-    if [ -f /etc/local.d/sing-box.start ] && grep -Fq "$ARGO_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
-        _ARGO_AL_TMP="/etc/local.d/sing-box.start.sb.$$"
-        grep -vF -- "${ARGO_CTL:-__sb_no_match__} start" /etc/local.d/sing-box.start > "$_ARGO_AL_TMP" 2>/dev/null || true
-        if [ -f "$_ARGO_AL_TMP" ]; then
-            cat "$_ARGO_AL_TMP" > /etc/local.d/sing-box.start
-        fi
-        rm -f "$_ARGO_AL_TMP"
-    fi
-}
-
-install_argo_autostart() {
-    _ARGO_AUTOSTART=1
-    kernel_lite_mode && _ARGO_AUTOSTART=0
-
     if systemd_running; then
-        cat > /etc/systemd/system/sing-box-argo.service <<EOF
-[Unit]
-Description=sing-box Argo tunnel
-After=network-online.target sing-box.service
-Wants=network-online.target
-# .88: 关 StartLimit 限速，避免反复 OOM 后被锁死永久断网；RestartSec 退避仍在
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-ExecStart=$ARGO_CTL run
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
-        systemctl daemon-reload
-        if [ "$_ARGO_AUTOSTART" = "1" ]; then
-            systemctl enable sing-box-argo >/dev/null 2>&1 || true
-        else
-            systemctl disable sing-box-argo >/dev/null 2>&1 || true
-        fi
-
-        remove_argo_crontab_line
-        remove_argo_locald_line
-    else
-        rm -f /etc/systemd/system/sing-box-argo.service
-        rm -f /etc/systemd/system/multi-user.target.wants/sing-box-argo.service
-
-        if [ "$_ARGO_AUTOSTART" != "1" ]; then
-            remove_argo_crontab_line
-            remove_argo_locald_line
-        elif [ "${OS_ID:-}" = "alpine" ] && [ -x /etc/local.d/sing-box.start ]; then
-            # Alpine 只留 local.d 一种，清理 crontab 存量 @reboot
-            if ! grep -Fq "$ARGO_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
-                printf '\nif [ -x %s ]; then %s start > /dev/null 2>&1 & fi\n' "$ARGO_CTL" "$ARGO_CTL" >> /etc/local.d/sing-box.start
-            fi
-            remove_argo_crontab_line
-        else
-            # 非 Alpine（或 local.d 不可用）只留 crontab，清理 local.d 存量
-            if command_exists crontab; then
-                (
-                    crontab -l 2>/dev/null | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" || true
-                    printf '%s\n' "@reboot $ARGO_CTL start > /dev/null 2>&1"
-                ) | crontab - 2>/dev/null || true
-            fi
-            remove_argo_locald_line
-        fi
+        systemctl stop sing-box-argo >/dev/null 2>&1 || true
+        systemctl disable sing-box-argo >/dev/null 2>&1 || true
     fi
-}
-install_argo_support() {
-    [ -x "$BIN" ] || return 1
-    install_argo_helper || return 1
-    install_argo_binary || return 1
-    ensure_argo_inbound || return 1
-    install_argo_autostart || true
+    rm -f /etc/systemd/system/sing-box-argo.service \
+        /etc/systemd/system/multi-user.target.wants/sing-box-argo.service 2>/dev/null || true
+    if systemd_running; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+
+    # cron / local.d 只删含本机 argo-ctl.sh 精确路径的行
+    if command -v crontab >/dev/null 2>&1 && \
+       crontab -l 2>/dev/null | grep -Fq -- "$_CLA_CTL"; then
+        crontab -l 2>/dev/null | grep -vF -- "$_CLA_CTL" | crontab - 2>/dev/null || true
+    fi
+    if [ -f /etc/local.d/sing-box.start ] && \
+       grep -Fq -- "$_CLA_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
+        _CLA_AL_TMP="/etc/local.d/sing-box.start.sb.$$"
+        grep -vF -- "$_CLA_CTL start" /etc/local.d/sing-box.start > "$_CLA_AL_TMP" 2>/dev/null || true
+        if [ -f "$_CLA_AL_TMP" ]; then
+            cat "$_CLA_AL_TMP" > /etc/local.d/sing-box.start 2>/dev/null || true
+        fi
+        rm -f "$_CLA_AL_TMP"
+    fi
+
+    # 进程：pid 文件先验身份；pkill 只匹配以本机二进制/helper 路径
+    # 开头的隧道/监督进程，不按进程名泛杀用户自备的 cloudflared
+    _CLA_PID="$(cat "$BASE/argo.pid" 2>/dev/null | tr -d ' \r\n')"
+    if [ -n "$_CLA_PID" ] && { sb_pid_is "$_CLA_PID" "argo-ctl" || sb_pid_is "$_CLA_PID" "$_CLA_BIN tunnel"; }; then
+        kill "$_CLA_PID" 2>/dev/null || true
+    fi
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -f "^((/bin/)?(sh|ash|bash) )?$_CLA_BIN tunnel( |$)" >/dev/null 2>&1 || true
+        pkill -f "^((/bin/)?(sh|ash|bash) )?$_CLA_CTL( |$)" >/dev/null 2>&1 || true
+    fi
+
+    # 文件：逐个精确路径删除，不用通配扫 $BASE（临时文件除外且前缀精确）
+    rm -f \
+        "$_CLA_BIN" "$_CLA_CTL" \
+        "$BASE/argo-mode" "$BASE/argo-domain" "$BASE/argo-fixed-domain" \
+        "$BASE/argo-token" "$BASE/argo-cfip" "$BASE/argo-cfport" \
+        "$BASE/argo-tunnel.yml" "$BASE/argo-tunnel.json" \
+        "$BASE/argo.pid" "$BASE/argo.log" "$BASE/argo-version" \
+        "$BASE/argo-probe-status" \
+        "$INBOUND_DIR/vless-argo.json" "$INBOUND_DIR/vmess-argo.json" \
+        "$INBOUND_DIR/vmess-argo.json.bak" \
+        "$INBOUND_DIR/vless-argo.json.tmp" \
+        "$LINK_DIR/vless-argo.txt" "$LINK_DIR/vmess-argo.txt" \
+        "$BASE/info/vless-argo" "$BASE/info/vmess-argo" 2>/dev/null || true
+    for _CLA_TMP in "$BASE"/.argo-download.* "$BASE"/.argo-auth.* \
+        "$BASE"/argo-ctl.sh.tmp.* "$BASE"/argo-probe-status.tmp.*; do
+        if [ -f "$_CLA_TMP" ] || [ -L "$_CLA_TMP" ]; then
+            rm -f "$_CLA_TMP" 2>/dev/null || true
+        fi
+    done
+    for _CLA_BK in "$BASE"/.argo-backup.*; do
+        if [ -d "$_CLA_BK" ] && [ ! -L "$_CLA_BK" ]; then
+            rm -rf -- "$_CLA_BK" 2>/dev/null || true
+        elif [ -e "$_CLA_BK" ] || [ -L "$_CLA_BK" ]; then
+            rm -f -- "$_CLA_BK" 2>/dev/null || true
+        fi
+    done
+
+    # order 里去掉旧入站行（ensure_order 本也会丢弃缺失文件，这里先清干净）
+    if [ -f "$BASE/order" ] && grep -Eqx 'vless-argo\.json|vmess-argo\.json' "$BASE/order" 2>/dev/null; then
+        _CLA_ORD_TMP="$BASE/order.tmp.$$"
+        grep -Evx 'vless-argo\.json|vmess-argo\.json' "$BASE/order" > "$_CLA_ORD_TMP" 2>/dev/null || true
+        mv -f "$_CLA_ORD_TMP" "$BASE/order" 2>/dev/null || rm -f "$_CLA_ORD_TMP"
+    fi
+
+    echo "[+] 旧版 Argo 组件已清理，订阅将重新生成为五节点。"
     return 0
 }
 
@@ -8580,6 +7067,7 @@ KERNEL_REPO="__KERNEL_REPO__"
 KERNEL_REPO_LITE="__KERNEL_REPO_LITE__"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
+# 仅供卸载时清理 .89 前的存量 Argo 残留
 ARGO_CTL="$BASE/argo-ctl.sh"
 SUB_SCRIPT="$BASE/serve-subscription.sh"
 LINK_DIR="$BASE/links"
@@ -8698,26 +7186,6 @@ kernel_display_name() {
         extended-lite|lite) printf '%s' "sing-box-extended-lite" ;;
         *) printf '%s' "sing-box-extended" ;;
     esac
-}
-
-disable_argo_autostart() {
-    if [ -x "$ARGO_CTL" ]; then
-        sh "$ARGO_CTL" stop >/dev/null 2>&1 || true
-    fi
-    if systemd_running; then
-        systemctl disable sing-box-argo >/dev/null 2>&1 || true
-    fi
-    if command -v crontab >/dev/null 2>&1; then
-        crontab -l 2>/dev/null | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | crontab - 2>/dev/null || true
-    fi
-    if [ -f /etc/local.d/sing-box.start ] && grep -Fq "$ARGO_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
-        _ARGO_AL_TMP="/etc/local.d/sing-box.start.sb.$$"
-        grep -vF -- "${ARGO_CTL:-__sb_no_match__} start" /etc/local.d/sing-box.start > "$_ARGO_AL_TMP" 2>/dev/null || true
-        if [ -f "$_ARGO_AL_TMP" ]; then
-            cat "$_ARGO_AL_TMP" > /etc/local.d/sing-box.start
-        fi
-        rm -f "$_ARGO_AL_TMP"
-    fi
 }
 
 load_cert_source() {
@@ -8887,7 +7355,7 @@ load_cert_source
 # 内存分档：按有效内存（MemTotal 与 cgroup 上限取小）给 sing-box 定
 # GOMEMLIMIT 与 OOM 优先级。64MB 档保持原样（24MiB/800，优先保系统）；
 # 128MB 起放宽堆上限减少 GC 抖动，OOM 时优先保主力 sing-box、让
-# cloudflared 等次要进程先被杀。结果落盘供 block-cn 等子脚本读取。
+# 次要进程先被杀。结果落盘供 block-cn 等子脚本读取。
 sb_memory_tier() {
     _MT_KB=""
     _MT_MEMINFO="${SB_MEMINFO_FILE:-/proc/meminfo}"
@@ -8969,7 +7437,7 @@ sb_apply_oom_adj() {
     fi
 }
 
-# geoip-cn.srs 指纹/回滚（与主脚本一致）：菜单 3 换 SRS 后 rebuild
+# geoip-cn.srs 指纹/回滚（与主脚本一致）：菜单 4 换 SRS 后 rebuild
 # 校验失败时，仅文件确实变化且有备份才回滚。
 sb_srs_fingerprint() {
     _SF="$BASE/rule-set/geoip-cn.srs"
@@ -9273,6 +7741,7 @@ validate_rebuild_fragments() {
     _VRF_DIR="$1"
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
         [ -f "$_VRF_FILE" ] || continue
+        case "$_VRF_FILE" in */vless-argo.json|*/vmess-argo.json) continue ;; esac
         if ! jq -e 'type == "object" and (.type | type == "string") and (.tag | type == "string")' "$_VRF_FILE" >/dev/null 2>&1; then
             echo "配置片段无效：$_VRF_FILE" >&2
             return 1
@@ -9308,9 +7777,9 @@ _rebuild_locked() {
     fix_credential_perms
 
     # dns.json 缺失时 fail-closed（.50）：不再生成无 DNS 段、回退系统
-    # DNS 的配置；选 8 → 更新脚本会由主脚本 ensure_default_dns 补齐。
+    # DNS 的配置；选 7 → 更新脚本会由主脚本 ensure_default_dns 补齐。
     if [ ! -f "$BASE/dns.json" ]; then
-        echo "缺少 $BASE/dns.json，已取消配置重建（请选 8 → 更新脚本补齐默认 DNS）。"
+        echo "缺少 $BASE/dns.json，已取消配置重建（请选 7 → 更新脚本补齐默认 DNS）。"
         return 1
     fi
 
@@ -9320,9 +7789,19 @@ _rebuild_locked() {
 
     INLIST="$BASE/inbounds.list.json"
 
-    if ls "$BASE/inbounds"/*.json >/dev/null 2>&1; then
+    # 存量守卫：同主脚本，残留 Argo 入站不进 config；无可用入站时报错。
+    set --
+    for _RB_F in "$BASE/inbounds"/*.json; do
+        [ -f "$_RB_F" ] || continue
+        case "$_RB_F" in
+            "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;;
+        esac
+        set -- "$@" "$_RB_F"
+    done
 
-        jq -s '.' "$BASE/inbounds"/*.json > "$INLIST" 2>/dev/null || {
+    if [ "$#" -gt 0 ]; then
+
+        jq -s '.' "$@" > "$INLIST" 2>/dev/null || {
             echo "配置合并失败（inbounds 解析错误）。"
             return 1
         }
@@ -10347,11 +8826,11 @@ client_address_menu() {
     fi
     echo "客户端地址已切换为：$_NEW"
     echo "分享链接和订阅已经按新地址重新生成。"
-    echo "请回到 [4] 订阅│节点信息 查看新的订阅地址。"
+    echo "请回到 [3] 订阅│节点信息 查看新的订阅地址。"
 }
 
 list_link_files_in_protocol_order() {
-    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2 vless-argo; do
+    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
         [ -f "$BASE/links/$_LINK_TAG.txt" ] && printf '%s\n' "$BASE/links/$_LINK_TAG.txt"
     done
 
@@ -10372,7 +8851,6 @@ link_file_display_name() {
         snell.txt) printf '%s\n' "Snell" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
-        vless-argo.txt|vmess-argo.txt) printf '%s\n' "Argo" ;;
         *) basename "$1" ;;
     esac
 }
@@ -10977,7 +9455,7 @@ outbound_set_final() {
             # fail-closed：lite 内核无 gVisor/WARP，或 endpoints 不存在时
             # 拒绝设置，避免 route.final 指向不存在的出站导致配置失效。
             if [ "$(kernel_flavor)" = "extended-lite" ]; then
-                echo "当前为低内存（lite）内核，不含 WARP，无法把全局出站设为 wireguard-out；请先在主菜单 [8] → 切换内核 → 完整模式。"
+                echo "当前为低内存（lite）内核，不含 WARP，无法把全局出站设为 wireguard-out；请先在主菜单 [7] → 切换内核 → 完整模式。"
                 pause
                 return 0
             fi
@@ -11063,7 +9541,7 @@ warp_manage() {
         case "$_WMENU" in
             1|2)
                 if ! warp_kernel_supported; then
-                    echo "当前内核不支持 WARP，请返回主菜单选择 8 → 切换内核 → 完整模式。"
+                    echo "当前内核不支持 WARP，请返回主菜单选择 7 → 切换内核 → 完整模式。"
                     pause
                 elif [ "$_WMENU" = "1" ]; then
                     warp_add_service
@@ -11112,7 +9590,7 @@ check_updates() {
     LATEST_K="${LATEST_K#v}"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && [ "$LATEST_K" != "$CURRENT_K" ]; then
-        echo "[!] $(kernel_display_name) 内核有新版本：$CURRENT_K -> $LATEST_K（选 8 → 更新内核）" >> "$HINT"
+        echo "[!] $(kernel_display_name) 内核有新版本：$CURRENT_K -> $LATEST_K（选 7 → 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb-core.sh?ref=main&_=$(date +%s)" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -11120,7 +9598,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && [ "$REMOTE_SV" != "$LOCAL_SV" ]; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 8 → 更新脚本）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 7 → 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -11405,7 +9883,7 @@ switch_kernel() {
     echo
     echo "当前内核：$(kernel_display_name "$_CUR_FLAVOR")（$_CUR_FLAVOR）"
     echo
-    echo "1. 低内存模式（sing-box-extended-lite，保留五协议，不含 WARP；会停止 Argo 并关闭自启）"
+    echo "1. 低内存模式（sing-box-extended-lite，保留五协议，不含 WARP）"
     echo "2. 完整模式（sing-box-extended，含 gVisor / WARP）"
     echo "0. 返回"
     if [ "$_CUR_FLAVOR" = "extended-lite" ]; then
@@ -11468,10 +9946,6 @@ switch_kernel() {
     echo
     if update_kernel "$_TARGET_FLAVOR"; then
         [ -n "$_WARP_BACKUP_DIR" ] && rm -rf "$_WARP_BACKUP_DIR"
-        if [ "$_TARGET_FLAVOR" = "extended-lite" ]; then
-            disable_argo_autostart
-            echo "低内存模式：Argo 已停止并关闭开机自启（需要时可在菜单 5 手动启动）。"
-        fi
         return 0
     else
         if [ -n "$_WARP_BACKUP_DIR" ] && [ -d "$_WARP_BACKUP_DIR" ]; then
@@ -11663,7 +10137,7 @@ kernel_script_menu() {
         echo
         menu_line "$C_RED" 0 "返回"
         echo
-        printf '%b' "${C_PURPLE}请输入选择(0-4): ${C_RESET}"
+        printf '%b' "${C_PURPLE}请输入选择(0-3): ${C_RESET}"
         if ! IFS= read -r _KSM_CHOICE; then
             echo
             return 0
@@ -12027,7 +10501,9 @@ while :; do
 
     NODE_COUNT=0
     for _F in "$BASE/inbounds"/*.json; do
-        [ -f "$_F" ] && NODE_COUNT=$((NODE_COUNT + 1))
+        [ -f "$_F" ] || continue
+        case "$_F" in "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;; esac
+        NODE_COUNT=$((NODE_COUNT + 1))
     done
 
     if [ -f "$BASE/route.json" ]; then
@@ -12035,18 +10511,6 @@ while :; do
     else
         BLOCK_STATE="${C_YELLOW}已关闭${C_RESET}"
     fi
-
-    if [ -x "$ARGO_CTL" ]; then
-        ARGO_STATUS="$("$ARGO_CTL" status 2>/dev/null | tr -d '\r\n')"
-    else
-        ARGO_STATUS="未安装"
-    fi
-    [ -n "$ARGO_STATUS" ] || ARGO_STATUS="未知"
-    case "$ARGO_STATUS" in
-        运行中) ARGO_STATUS="${C_GREEN}${ARGO_STATUS}${C_RESET}" ;;
-        已停止) ARGO_STATUS="${C_YELLOW}${ARGO_STATUS}${C_RESET}" ;;
-        *) ARGO_STATUS="${C_RED}${ARGO_STATUS}${C_RESET}" ;;
-    esac
 
     warp_normalize_rule_sets >/dev/null 2>&1 || true
     WARP_COUNT=0
@@ -12079,23 +10543,22 @@ while :; do
     printf '%b\n' "本地IPV4地址: ${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    本地IPV6地址: ${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
     printf '%b\n' "服务器地区: ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
     printf '%b\n' "回国流量屏蔽: ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
-    printf '%b\n' "Argo状态: ${ARGO_STATUS}  |  WARP分流: ${WARP_STATE}"
+    printf '%b\n' "WARP分流: ${WARP_STATE}"
     echo
     menu_line "$C_GREEN" 1 "安装sing-box"
     menu_line "$C_RED" 2 "卸载sing-box"
     printf '%b\n' "==============="
-    menu_line "$C_GREEN" 3 "回国流量屏蔽"
-    menu_line "$C_GREEN" 4 "订阅│节点信息"
+    menu_line "$C_GREEN" 3 "订阅│节点信息"
     printf '%b\n' "==============="
-    menu_line "$C_GREEN" 5 "Argo隧道管理"
-    menu_line "$C_GREEN" 6 "WARP分流管理"
+    menu_line "$C_GREEN" 4 "回国流量屏蔽"
+    menu_line "$C_GREEN" 5 "WARP分流管理"
     printf '%b\n' "==============="
-    menu_line "$C_GREEN" 7 "证书管理"
-    menu_line "$C_PURPLE" 8 "内核/脚本管理"
+    menu_line "$C_GREEN" 6 "证书管理"
+    menu_line "$C_PURPLE" 7 "内核/脚本管理"
     printf '%b\n' "==============="
     menu_line "$C_RED" 0 "退出脚本"
     printf '%b\n' "==============="
-    printf '%b' "${C_PURPLE}请输入选择(0-8): ${C_RESET}"
+    printf '%b' "${C_PURPLE}请输入选择(0-7): ${C_RESET}"
     if ! IFS= read -r MENU; then
         echo
         exit 0
@@ -12151,7 +10614,7 @@ while :; do
             pause
             ;;
 
-        3)
+        4)
             _CN_SRS_BEFORE="$(sb_srs_fingerprint)"
             SB_BLOCK_CN_AUTO_RESTART=1 sh "$BASE/block-cn.sh" menu
             CN_RC=$?
@@ -12176,24 +10639,15 @@ while :; do
             pause
             ;;
 
-        4)
+        3)
             node_subscription_menu
             ;;
 
         5)
-            if [ -x "$ARGO_CTL" ]; then
-                sh "$ARGO_CTL" menu
-            else
-                echo "Argo 隧道管理组件不存在，请先更新脚本。"
-                pause
-            fi
-            ;;
-
-        6)
             warp_manage
             ;;
 
-        7)
+        6)
             if [ ! -x /usr/local/bin/sb.sh ] || ! grep -q -- '--cert' /usr/local/bin/sb.sh; then
                 echo "下载安装脚本..."
                 if ! download_install_script --cert; then
@@ -12210,7 +10664,7 @@ while :; do
             pause
             ;;
 
-        8)
+        7)
             kernel_script_menu
             ;;
 
@@ -12219,6 +10673,9 @@ while :; do
             if ask_yes_no "确认卸载？"; then
                 if [ -x "$ARGO_CTL" ]; then
                     sh "$ARGO_CTL" stop >/dev/null 2>&1 || true
+                fi
+                if command -v pkill >/dev/null 2>&1; then
+                    pkill -f "^$BASE/argo tunnel" >/dev/null 2>&1 || true
                 fi
                 service_stop 2>/dev/null || true
                 # 卸载窗口先写维护锁并移除 watchdog，防止 cron 在删二进制/配置期间拉起服务。
@@ -12318,9 +10775,6 @@ BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 LINK_DIR="$BASE/links"
 INFO="$BASE/server-info"
 SERVER_IP_FILE="$BASE/server-ip"
-ARGO_DOMAIN_FILE="$BASE/argo-domain"
-CFIP_FILE="$BASE/argo-cfip"
-CFPORT_FILE="$BASE/argo-cfport"
 
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
 CERT_DIR="$BASE/cert"
@@ -12753,6 +11207,8 @@ for FILE in "$BASE/inbounds"/*.json; do
         echo "[!] 跳过节点 $TAG：listen_port 超出范围（$PORT）。" >&2
         continue
     fi
+    # 存量守卫：.89 已移除 Argo，旧入站即使清理失败也不生成节点
+    case "$TAG" in vless-argo|vmess-argo) continue ;; esac
 
     case "$TAG" in
         xhttp) NAME="XHTTP" ;;
@@ -12760,7 +11216,6 @@ for FILE in "$BASE/inbounds"/*.json; do
         snell) NAME="Snell" ;;
         anytls) NAME="AnyTLS" ;;
         hysteria2) NAME="Hysteria2" ;;
-        vless-argo|vmess-argo) NAME="Argo" ;;
         *) NAME="$TAG" ;;
     esac
 
@@ -12824,36 +11279,6 @@ for FILE in "$BASE/inbounds"/*.json; do
                     "vless://${UUID}@${HOST}:${PORT}?encryption=${VLESS_ENC}&flow=${FLOW}&security=reality&sni=${SNI}&fp=chrome&pbk=${PBK}&sid=${SID}&support-x25519mlkem768=true&type=tcp&headerType=none#${REMARK}" \
                         > "$LINK_DIR/$TAG.txt"
                 fi
-            fi
-        elif [ "$TAG" = "vmess-argo" ] || [ "$TAG" = "vless-argo" ]; then
-            # Argo VLESS-WS（.42 起由 VMess-WS 升级）：encryption=none，
-            # 靠 Cloudflare 边缘 TLS；WS path 为 /vless-argo。
-            # 无可用隧道域名时不生成链接（与旧 VMess 行为一致）。
-            # 优选域名/IP（默认关闭）：server/port 用优选值，host/sni 不变。
-            ARGO_DOMAIN="$(sed -n '1p' "$ARGO_DOMAIN_FILE" 2>/dev/null | tr -d ' \r\n')"
-            if gen_missing "$ARGO_DOMAIN"; then
-                : # Argo 未配置域名，静默跳过
-            elif gen_missing "$UUID"; then
-                gen_skip "Argo UUID"
-            else
-                # WS path/early-data 读入站（.49），缺失回退 /vless-argo + 2560
-                WS_PATH="$(jq -r '.transport.path // empty' "$FILE" 2>/dev/null)"
-                if gen_missing "$WS_PATH"; then WS_PATH="/vless-argo"; gen_warn_default "Argo WS path" "$WS_PATH"; fi
-                WS_ED="$(jq -r '.transport.max_early_data // empty' "$FILE" 2>/dev/null)"
-                case "$WS_ED" in ''|*[!0-9]*) WS_ED=2560 ;; esac
-                case "$WS_PATH" in
-                    *\?*) WS_QPATH="${WS_PATH}&ed=${WS_ED}" ;;
-                    *) WS_QPATH="${WS_PATH}?ed=${WS_ED}" ;;
-                esac
-                WS_PATH_ENC="$(url_encode "$WS_QPATH")"
-                CFIP="$(sed -n '1p' "$CFIP_FILE" 2>/dev/null | tr -d ' \r\n')"
-                CFPORT="$(sed -n '1p' "$CFPORT_FILE" 2>/dev/null | tr -d ' \r\n')"
-                case "$CFIP" in ''|*[!A-Za-z0-9.-]*) CFIP="$ARGO_DOMAIN"; CFPORT=443 ;; esac
-                case "$CFPORT" in ''|*[!0-9]*) CFPORT=443 ;; esac
-                if [ "$CFPORT" -lt 1 ] || [ "$CFPORT" -gt 65535 ]; then CFPORT=443; fi
-                printf '%s\n' \
-                    "vless://${UUID}@${CFIP}:${CFPORT}?encryption=none&security=tls&sni=${ARGO_DOMAIN}&fp=firefox&type=ws&host=${ARGO_DOMAIN}&path=${WS_PATH_ENC}#${REMARK}" \
-                    > "$LINK_DIR/$TAG.txt"
             fi
         else
             gen_skip "Reality（tls.reality.enabled 非 true）"
@@ -13124,6 +11549,7 @@ initial_setup() {
         "$BASE/info"
 
     global_lock_acquire || return 1
+    cleanup_legacy_argo || true
     load_cert_source
 
     detect_os
@@ -13133,7 +11559,6 @@ initial_setup() {
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended / sing-box-extended-lite${C_RESET}（按内存自动选择；低于128MB用裁剪版，128MB及以上用完整版）"
     printf '%b\n' "  协议: Reality / XHTTP / Snell / AnyTLS / Hysteria2"
-    printf '%b\n' "  Argo: ${C_CYAN}VLESS-WS（Cloudflare Tunnel）${C_RESET}"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
     if [ "${AUTO_INSTALL:-0}" = "1" ]; then
         printf '%b\n' "  ${C_CYAN}自动安装：使用默认配置（自签证书、默认 SNI、Hysteria2 不限速）${C_RESET}"
@@ -13160,7 +11585,7 @@ initial_setup() {
     install_manager
 
     ui_title "节点备注设置"
-    echo "节点备注为纯协议名：Reality / XHTTP / Snell / AnyTLS / Hysteria2 / Argo"
+    echo "节点备注为纯协议名：Reality / XHTTP / Snell / AnyTLS / Hysteria2"
     echo
 
     detect_country
@@ -13245,24 +11670,11 @@ initial_setup() {
         exit 1
     fi
 
-    if install_argo_support; then
-        echo "Argo 隧道组件已准备。"
-        if kernel_lite_mode; then
-            echo "低内存模式：Argo 不自动启动（需约 35MB 额外内存，可在菜单 5 手动启动）。"
-        fi
-    else
-        echo "[!] Argo 隧道准备失败，可在更新脚本后重试。"
-    fi
-
     rebuild_config || exit 1
 
     if ! start_service; then
         echo "[!] sing-box 启动失败，安装未完成（配置已生成，请检查端口占用后在面板重试）。" >&2
         exit 1
-    fi
-
-    if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ] && ! kernel_lite_mode; then
-        "$ARGO_CTL" start >/dev/null 2>&1 || true
     fi
 
     # start_service 已加载 rebuild_config 生成的最终配置（route.json 在重建前写入）；
@@ -13372,20 +11784,21 @@ main() {
             exit 1
         }
         _UP_OK=1
+        # .89 迁移：先停用并清理存量 Argo（失败不阻断更新），随后的
+        # rebuild 会把订阅/链接重新生成为五节点
+        cleanup_legacy_argo || true
         _UP_HAS_INBOUND=0
         for _UP_IF in "$INBOUND_DIR"/*.json; do
             [ -f "$_UP_IF" ] || continue
-            [ "$_UP_IF" = "$ARGO_INBOUND_FILE" ] && continue
-            [ "$_UP_IF" = "$ARGO_LEGACY_INBOUND_FILE" ] && continue
+            case "$_UP_IF" in
+                "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;;
+            esac
             _UP_HAS_INBOUND=1
             break
         done
         install_service || { echo "[!] 服务配置更新失败。" >&2; _UP_OK=0; }
         install_link_generator || { echo "[!] 链接生成器更新失败。" >&2; _UP_OK=0; }
         install_manager || { echo "[!] 管理器更新失败。" >&2; _UP_OK=0; }
-        if [ -x "$BIN" ]; then
-            install_argo_support || { echo "[!] Argo 隧道准备失败。" >&2; _UP_OK=0; }
-        fi
         SB_ROTATE_CERT=1 apply_protocol_defaults || _UP_OK=0
         ensure_default_dns || _UP_OK=0
         if ! dns_config_valid; then
@@ -13430,9 +11843,6 @@ main() {
         if ! subscription_running; then
             echo "[!] 订阅服务未运行，组件更新未完成。" >&2
             _UP_OK=0
-        fi
-        if [ -x "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ] && ! kernel_lite_mode; then
-            "$ARGO_CTL" restart >/dev/null 2>&1 || true
         fi
         if [ "$_UP_OK" != "1" ]; then
             echo "组件更新失败（配置校验、服务或订阅未通过），版本号未更新。" >&2
@@ -13539,19 +11949,6 @@ main() {
             unset SB_GLOBAL_LOCK_TOKEN
             exec /usr/local/bin/sing-box-manager --refresh-script
         ) </dev/null >/dev/null 2>&1 &
-    fi
-
-    # Argo 自动扫描逻辑在独立 helper 里，版本变化时更新并后台重启运行中的临时隧道
-    if [ -f "$ARGO_CTL" ] && [ -x "$ARGO_BIN" ]; then
-        _ARGO_SV="$(sed -n 's/^ARGOCTL_VERSION="\([^"]*\)".*/\1/p' "$ARGO_CTL" 2>/dev/null | head -n 1)"
-        if [ "$_ARGO_SV" != "$SCRIPT_VERSION" ]; then
-            install_argo_helper >/dev/null 2>&1 || true
-            _ARGO_MODE="$(sed -n '1p' "$ARGO_MODE_FILE" 2>/dev/null | tr -d ' \r\n')"
-            [ -n "$_ARGO_MODE" ] || _ARGO_MODE=quick
-            if [ "$_ARGO_MODE" = "quick" ] && sh "$ARGO_CTL" status >/dev/null 2>&1; then
-                nohup sh "$ARGO_CTL" restart </dev/null >/dev/null 2>&1 &
-            fi
-        fi
     fi
 
     if [ -x /usr/local/bin/sb ]; then

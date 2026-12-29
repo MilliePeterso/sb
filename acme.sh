@@ -256,6 +256,6 @@ fi
 if [ -z "$APPLIED" ]; then
     echo
     echo "证书已就绪，但未找到可调用的 /usr/local/bin/sb.sh。"
-    echo "可在管理面板执行 7 → 2，证书目录填：$ACME_DIR"
+    echo "可在管理面板执行 6 → 2，证书目录填：$ACME_DIR"
     echo "或运行：sh sb.sh --set-cert-dir $ACME_DIR"
 fi
