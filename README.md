@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2026.12.27.89`。
+五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2026.12.27.90`。
 
 ## 安装
 
@@ -18,7 +18,7 @@ wget -qO /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh'
 curl -fsSL -o /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh' && [ -s /tmp/sb-install.sh ] && sh -n /tmp/sb-install.sh && SB_AUTO_INSTALL=1 sh /tmp/sb-install.sh
 ```
 
-- 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有协议。
+- 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有协议。安装时会回车确认起始端口，需 5 个协议端口加订阅端口共 6 个连续端口（订阅在起始端口前一位）。
 - 逐项选择：去掉 `SB_AUTO_INSTALL=1`，改用 `SB_INTERACTIVE=1`。内核始终按有效内存自动选择，不在安装时强制指定。
 - 不要用 `curl | sh`（端口提问会读脚本内容）；管理用 `sb` 命令，不要重跑安装命令。
 

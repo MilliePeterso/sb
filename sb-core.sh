@@ -38,7 +38,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.27.89"
+SCRIPT_VERSION="2026.12.27.90"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -5570,7 +5570,14 @@ pgrep -f ^$BIN >/dev/null 2>&1 || exit 0
 if ! mkdir "\$LOCK" 2>/dev/null; then
     _LP="\$(cat "\$LOCK/pid" 2>/dev/null | tr -d ' \\r\\n')"
     case "\$_LP" in ''|*[!0-9]*) _LP="" ;; esac
-    if [ -n "\$_LP" ] && [ -r "/proc/\$_LP/stat" ]; then exit 0; fi
+    # 身份校验（.90）：pid 存活不够，cmdline 须匹配本 helper，
+    # 否则视为 pid 已被复用、锁 stale，回收后继续重试。
+    if [ -n "\$_LP" ] && [ -r "/proc/\$_LP/cmdline" ] &&
+       tr '\\0' ' ' < "/proc/\$_LP/cmdline" 2>/dev/null | grep -Fq "cert-pin-retry"; then
+        exit 0
+    fi
+    [ -n "\$_LP" ] || exit 0
+    if [ "\$(cat "\$LOCK/pid" 2>/dev/null | tr -d ' \\r\\n')" != "\$_LP" ]; then exit 0; fi
     rm -rf "\$LOCK" 2>/dev/null || true
     mkdir "\$LOCK" 2>/dev/null || exit 0
 fi
@@ -6021,16 +6028,29 @@ run_selection() {
     done
 
     P="$BASE_PORT"
+    _ADD_FAILED=""
     for ITEM in $ITEMS; do
         case "$ITEM" in
-            1) add_vless_tcp "$P" ;;
-            2) add_xhttp "$P" ;;
-            3) add_snell "$P" ;;
-            4) add_anytls "$P" ;;
-            5) add_hysteria2 "$P" ;;
+            1) _AF="vless-tcp-reality-enc"; _AN="Reality"; add_vless_tcp "$P" ;;
+            2) _AF="xhttp"; _AN="XHTTP"; add_xhttp "$P" ;;
+            3) _AF="snell"; _AN="Snell"; add_snell "$P" ;;
+            4) _AF="anytls"; _AN="AnyTLS"; add_anytls "$P" ;;
+            5) _AF="hysteria2"; _AN="Hysteria2"; add_hysteria2 "$P" ;;
         esac
+        _ARC=$?
+        # 补齐/安装逐个核验（.90）：生成失败或入站文件缺失/为空都算失败，
+        # 不再吞掉返回值照常发布缺节点的订阅。
+        if [ "$_ARC" -ne 0 ] || [ ! -s "$INBOUND_DIR/$_AF.json" ]; then
+            echo "[!] $_AN 协议配置生成失败（端口 $P）。" >&2
+            _ADD_FAILED="$_ADD_FAILED $_AN"
+        fi
         P=$((P + 1))
     done
+
+    if [ -n "$_ADD_FAILED" ]; then
+        echo "[!] 以下协议未生成：$_ADD_FAILED，已中止，未发布/启动缺节点配置；已生成的保留，修复后重新补齐即可。" >&2
+        return 1
+    fi
 
     echo "本次节点端口：$BASE_PORT-$((BASE_PORT + COUNT - 1))，订阅端口：$SUB_PORT"
 }
@@ -6069,6 +6089,15 @@ add_config_menu() {
     echo
 
     run_selection 6 || return 1
+
+    _MISSING=""
+    for _T in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+        [ -s "$INBOUND_DIR/$_T.json" ] || _MISSING="$_MISSING $_T"
+    done
+    if [ -n "$_MISSING" ]; then
+        echo "[!] 补齐后仍缺协议配置：$_MISSING，已中止发布/启动，现有服务保持原配置。" >&2
+        return 1
+    fi
 
     if rebuild_config; then
         start_service
@@ -6627,6 +6656,20 @@ block_cn_menu() {
     esac
 }
 
+# 全局操作锁被面板/更新持有时返回 0（.90）：pid+启动时间双校验，
+# pid 被复用不误判。cron 据此跳过本轮，与面板更新互斥。
+block_cn_global_lock_held() {
+    _GLD="$BASE/.global-operation.lock"
+    [ -d "$_GLD" ] || return 1
+    _GPID="$(cat "$_GLD/pid" 2>/dev/null | tr -d ' \r\n')"
+    case "$_GPID" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_GPID" = "$$" ] && return 1
+    _GSTART="$(cat "$_GLD/start" 2>/dev/null | tr -d ' \r\n')"
+    [ -r "/proc/$_GPID/stat" ] || return 1
+    _GCUR="$(awk '{print $22}' "/proc/$_GPID/stat" 2>/dev/null || true)"
+    [ -n "$_GSTART" ] && [ "$_GCUR" = "$_GSTART" ]
+}
+
 # 每周 cron 刷新：仅开启状态执行；维护锁存在时跳过，避免与更新脚本/
 # 配置校验的停机窗口冲突。下载/校验失败不重启、保留旧规则集；
 # 更新成功才重启使新规则集生效，重启失败用备份回滚并再次拉起。
@@ -6654,9 +6697,19 @@ block_cn_cron_update() {
                 ;;
         esac
     fi
+    if block_cn_global_lock_held; then
+        echo "面板/更新正在进行，跳过本周 geoip 刷新。"
+        return 0
+    fi
     block_cn_download || return 1
     if [ "$BLOCK_CN_UNCHANGED" = "1" ]; then
         echo "国内 IP 规则集未变化，跳过服务重启。"
+        return 0
+    fi
+    # 下载期间面板可能刚持锁：重启前复查，持锁则不重启，
+    # 新规则集已落盘，下次服务重启自然生效。
+    if block_cn_global_lock_held; then
+        echo "面板/更新正在进行，规则集已更新但跳过重启，下次重启生效。"
         return 0
     fi
     if command -v systemctl >/dev/null 2>&1 &&
@@ -9808,9 +9861,23 @@ update_kernel() {
     service_stop 2>/dev/null || true
 
     if ! mv -f "$SB" "$BIN"; then
-        echo "内核替换失败。"
+        # 替换失败（.90）：先用备份恢复旧内核再重启，恢复成功才清备份；
+        # 跨文件系统拷贝中断时 BIN 可能残缺，不能删掉唯一回滚点。
+        echo "内核替换失败，正在恢复旧内核。"
         rm -rf "$TMP"
-        rm -f "$_PREV_BIN" "$_PREV_CFG"
+        if [ -n "$_PREV_BIN" ] && [ -f "$_PREV_BIN" ]; then
+            if cp -f "$_PREV_BIN" "$BIN" 2>/dev/null; then
+                chown 0:0 "$BIN" 2>/dev/null || true
+                chmod 755 "$BIN"
+                rm -f "$_PREV_BIN" "$_PREV_CFG"
+                echo "已恢复旧内核。"
+            else
+                echo "[!] 旧内核恢复失败，备份保留在 $_PREV_BIN，请手动恢复。" >&2
+                rm -f "$_PREV_CFG"
+            fi
+        else
+            rm -f "$_PREV_CFG"
+        fi
         service_restart >/dev/null 2>&1 || true
         return 1
     fi
