@@ -1,6 +1,6 @@
 # sb — sing-box 五协议部署（自用融合脚本）
 
-五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2026.12.27.92`。
+五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2026.12.30.93`。
 
 ## 安装
 
