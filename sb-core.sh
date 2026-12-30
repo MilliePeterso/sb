@@ -38,7 +38,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.30.95"
+SCRIPT_VERSION="2026.12.30.96"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -130,7 +130,6 @@ CERT_NAME_FILE="$BASE/cert-name"
 # Reality handshake dest 要求，切真证书时绝不能把 Reality 一并改过去。
 REALITY_SNI="$CERT_DEFAULT_SNI"
 REALITY_SNI_FILE="$BASE/reality-sni"
-CERT_ORIGIN_FILE="$BASE/cert-origin"
 ACME_CERT_DIR="$BASE/acme"
 
 mkdir -p "$BASE"
@@ -287,13 +286,11 @@ load_cert_source() {
 
     # 1) 默认：脚本自签，域名取 cert-name（缺省 www.analog.com）
     CERT_SNI="$CERT_DEFAULT_SNI"
-    _CERT_NAME_SNI=""
 
     if [ -s "$CERT_NAME_FILE" ]; then
         _N="$(sed -n '1p' "$CERT_NAME_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
         if [ -n "$_N" ]; then
             CERT_SNI="$_N"
-            _CERT_NAME_SNI="$_N"
         fi
     fi
 
@@ -339,19 +336,14 @@ load_cert_source() {
         fi
     fi
 
-    # 3) Reality dest 独立解析：reality-sni 文件优先；旧版无此文件时，
-    #    自签用户保留其原统一 SNI（当时 dest 就是它），外部证书用户恢复
-    #    默认伪装域名（旧版把证书域名写进 Reality 属于污染，见迁移函数
-    #    对存量入站 dest 的进一步甄别）。
+    # 3) Reality dest 独立解析：reality-sni 文件优先，否则用默认
+    #    伪装域名，与证书 SNI 解耦。
     REALITY_SNI="$CERT_DEFAULT_SNI"
     if [ -s "$REALITY_SNI_FILE" ]; then
         _R="$(sed -n '1p' "$REALITY_SNI_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
         if [ -n "$_R" ] && cert_valid_name "$_R"; then
             REALITY_SNI="$_R"
         fi
-    elif [ "$CERT_EXTERNAL" != "1" ] && [ -n "$_CERT_NAME_SNI" ] &&
-         cert_valid_name "$_CERT_NAME_SNI"; then
-        REALITY_SNI="$_CERT_NAME_SNI"
     fi
 }
 
@@ -427,11 +419,10 @@ sb_memory_tier() {
         SB_GOMEMLIMIT="96MiB"; SB_OOM_ADJ="-200"
     fi
     # lite 内核必须与低堆上限配对，避免 OpenVZ/边界 cgroup 下选到
-    # 裁剪内核却继承高 GOMEMLIMIT；旧版 lite 的 kernel-gvisor=0 也识别。
+    # 裁剪内核却继承高 GOMEMLIMIT。
     _MT_FLAVOR="$(sed -n '1p' "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n')"
-    _MT_GVISOR="$(sed -n '1p' "$BASE/kernel-gvisor" 2>/dev/null | tr -d ' \r\n')"
-    case "$_MT_FLAVOR:$_MT_GVISOR" in
-        extended-lite:*|lite:*|extended:0) SB_GOMEMLIMIT="24MiB" ;;
+    case "$_MT_FLAVOR" in
+        extended-lite) SB_GOMEMLIMIT="24MiB" ;;
     esac
     export GOMEMLIMIT="$SB_GOMEMLIMIT"
     if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
@@ -635,45 +626,6 @@ prune_auto_backups() {
     done
 }
 
-# acme reloadcmd：运行时读 gomemlimit/oom-score 落盘，不再烘焙固定值；
-# \$ 保证生成/保存时不展开，续期执行时才求值。acme.sh 包装器生成的
-# reloadcmd 与此保持同形，存量配置靠 migrate_acme_reloadcmd 迁移。
-sb_acme_reloadcmd() {
-    printf '%s' "if [ -d $BASE/.global-operation.lock ]; then date +%s > $BASE/.cert-pin-dirty; exit 0; fi; if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box; then systemctl restart sing-box; sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; elif pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1; then printf %s \$\$ > $BASE/.maintenance; kill \$(pgrep -f ^/usr/local/bin/sing-box) 2>/dev/null; sleep 1; GOMEMLIMIT=\$(cat $BASE/gomemlimit 2>/dev/null || echo 24MiB) nohup /usr/local/bin/sing-box run -c $BASE/config.json >/dev/null 2>&1 & sleep 2; echo \$(cat $BASE/oom-score 2>/dev/null || echo 800) > /proc/\$(pgrep -f ^/usr/local/bin/sing-box | head -1)/oom_score_adj 2>/dev/null; rm -f $BASE/.maintenance; fi; if pgrep -f ^/usr/local/bin/sing-box >/dev/null 2>&1 && [ -x $BASE/generate-links.sh ]; then if $BASE/generate-links.sh >/dev/null 2>&1; then rm -f $BASE/.cert-pin-dirty $BASE/.cert-pin-dirty.state; else date +%s > $BASE/.cert-pin-dirty; rm -f $BASE/.cert-pin-dirty.state; fi; else date +%s > $BASE/.cert-pin-dirty; rm -f $BASE/.cert-pin-dirty.state; fi"
-}
-
-# 存量迁移：重写 ~/.acme.sh 域名配置里本脚本烘焙的旧 reloadcmd
-# （含 sing-box 路径与 GOMEMLIMIT/维护锁字样才动，用户自备的不碰）。
-# SB_ACME_HOME 设置时只扫该目录（测试/自定义 acme home）。
-migrate_acme_reloadcmd() {
-    _MA_NEW="$(sb_acme_reloadcmd)"
-    if [ -n "${SB_ACME_HOME:-}" ]; then
-        _MA_HOMES="$SB_ACME_HOME"
-    else
-        _MA_HOMES="${HOME:-/root}/.acme.sh /root/.acme.sh"
-    fi
-    _MA_SEEN=""
-    for _MA_HOME in $_MA_HOMES; do
-        [ -d "$_MA_HOME" ] || continue
-        case " $_MA_SEEN " in *" $_MA_HOME "*) continue ;; esac
-        _MA_SEEN="$_MA_SEEN $_MA_HOME"
-        for _MA_CONF in "$_MA_HOME"/*/*.conf; do
-            [ -f "$_MA_CONF" ] || continue
-            grep -q '^Le_ReloadCmd=' "$_MA_CONF" 2>/dev/null || continue
-            grep '^Le_ReloadCmd=' "$_MA_CONF" 2>/dev/null | grep -q '/usr/local/bin/sing-box' || continue
-            grep '^Le_ReloadCmd=' "$_MA_CONF" 2>/dev/null | grep -Fq "$BASE/.maintenance" || continue
-            grep -Fq "$_MA_NEW" "$_MA_CONF" 2>/dev/null && continue
-            _MA_TMP="$_MA_CONF.sb.$$"
-            if SB_NEW_RELOADCMD="$_MA_NEW" awk -v q="'" \
-                '/^Le_ReloadCmd=/ { print "Le_ReloadCmd=" q ENVIRON["SB_NEW_RELOADCMD"] q; next } { print }' \
-                "$_MA_CONF" > "$_MA_TMP" 2>/dev/null && [ -s "$_MA_TMP" ]; then
-                cat "$_MA_TMP" > "$_MA_CONF" 2>/dev/null || true
-            fi
-            rm -f "$_MA_TMP"
-        done
-    done
-}
-
 # ==========================================================
 # Common
 # ==========================================================
@@ -756,7 +708,6 @@ port_in_use() {
 inbound_has_port() {
     for _F in "$INBOUND_DIR"/*.json; do
         [ -s "$_F" ] || continue
-        case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
         [ "$(jq -r '.listen_port' "$_F" 2>/dev/null)" = "$1" ] && return 0
     done
     return 1
@@ -766,7 +717,6 @@ next_inbound_port() {
     _MAX=0
     for _F in "$INBOUND_DIR"/*.json; do
         [ -s "$_F" ] || continue
-        case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
         _P="$(jq -r '.listen_port' "$_F" 2>/dev/null)"
         case "$_P" in
             ''|*[!0-9]*) continue ;;
@@ -855,59 +805,20 @@ verify_sha256() {
     return 0
 }
 
-kernel_binary_has_gvisor() {
-    [ -x "$BIN" ] && [ -r "$BIN" ] || return 2
-    LC_ALL=C grep -q -- 'with_gvisor,' "$BIN" 2>/dev/null
-    return $?
-}
-
 kernel_flavor_current() {
     _KF=""
     if [ -r "$BASE/kernel-flavor" ]; then
         IFS= read -r _KF < "$BASE/kernel-flavor" || _KF=""
     fi
     case "$_KF" in
-        extended-lite|lite)
-            printf '%s' "extended-lite"
-            return 0
-            ;;
+        extended-lite) printf '%s' "extended-lite" ;;
+        *) printf '%s' "extended" ;;
     esac
-
-    # 旧版 lite 内核也把 kernel-flavor 写成 extended；用缓存/构建信息一次性识别，
-    # 避免面板反复启动 sing-box version（完整内核会带来 40-60MB 的额外峰值）。
-    _KG=""
-    if [ -r "$BASE/kernel-gvisor" ]; then
-        IFS= read -r _KG < "$BASE/kernel-gvisor" || _KG=""
-    fi
-    case "$_KG" in
-        0|1) ;;
-        *)
-            kernel_binary_has_gvisor
-            _KGRC=$?
-            case "$_KGRC" in
-                0) _KG=1 ;;
-                1) _KG=0 ;;
-                *) _KG=1 ;;
-            esac
-            if [ "$_KGRC" -le 1 ]; then
-                printf '%s\n' "$_KG" > "$BASE/kernel-gvisor" 2>/dev/null || true
-            fi
-            ;;
-    esac
-
-    if [ "$_KG" = "0" ]; then
-        if [ "$_KF" != "extended-lite" ]; then
-            printf '%s\n' "extended-lite" > "$BASE/kernel-flavor" 2>/dev/null || true
-        fi
-        printf '%s' "extended-lite"
-    else
-        printf '%s' "extended"
-    fi
 }
 
 kernel_display_name() {
     case "${1:-$(kernel_flavor_current)}" in
-        extended-lite|lite) printf '%s' "sing-box-extended-lite" ;;
+        extended-lite) printf '%s' "sing-box-extended-lite" ;;
         *) printf '%s' "sing-box-extended" ;;
     esac
 }
@@ -1485,7 +1396,7 @@ install_singbox() {
 
     FLAVOR="${KERNEL_FLAVOR:-$(kernel_flavor_current)}"
     case "$FLAVOR" in
-        extended-lite|lite)
+        extended-lite)
             FLAVOR="extended-lite"
             _KREPO="$KERNEL_REPO_LITE"
             _KLABEL="sing-box-extended-lite"
@@ -1625,7 +1536,6 @@ install_singbox() {
     fi
     _OLD_VER="$(cat "$BASE/sing-box-version" 2>/dev/null || true)"
     _OLD_FLAVOR="$(cat "$BASE/kernel-flavor" 2>/dev/null || true)"
-    _OLD_GVISOR="$(cat "$BASE/kernel-gvisor" 2>/dev/null || true)"
 
     # 同目录临时文件 + rename，避免替换到一半留下残缺二进制；失败恢复旧内核与 metadata。
     _BIN_TMP="${BIN}.new.$$"
@@ -1667,13 +1577,6 @@ install_singbox() {
     if [ "$_INSTALL_OK" = "1" ]; then
         printf '%s\n' "$FLAVOR" > "$BASE/kernel-flavor" || _INSTALL_OK=0
     fi
-    if [ "$_INSTALL_OK" = "1" ]; then
-        if [ "$FLAVOR" = "extended" ]; then
-            printf '%s\n' 1 > "$BASE/kernel-gvisor" 2>/dev/null || _INSTALL_OK=0
-        else
-            printf '%s\n' 0 > "$BASE/kernel-gvisor" 2>/dev/null || _INSTALL_OK=0
-        fi
-    fi
     if [ "$_INSTALL_OK" != "1" ]; then
         echo "[!] 新内核验证或 metadata 写入失败，正在恢复旧内核。" >&2
         if [ -n "$_BIN_OLD" ] && [ -f "$_BIN_OLD" ]; then
@@ -1689,7 +1592,6 @@ install_singbox() {
         fi
         if [ -n "$_OLD_VER" ]; then printf '%s\n' "$_OLD_VER" > "$BASE/sing-box-version" 2>/dev/null || true; else rm -f "$BASE/sing-box-version" 2>/dev/null || true; fi
         if [ -n "$_OLD_FLAVOR" ]; then printf '%s\n' "$_OLD_FLAVOR" > "$BASE/kernel-flavor" 2>/dev/null || true; else rm -f "$BASE/kernel-flavor" 2>/dev/null || true; fi
-        if [ -n "$_OLD_GVISOR" ]; then printf '%s\n' "$_OLD_GVISOR" > "$BASE/kernel-gvisor" 2>/dev/null || true; else rm -f "$BASE/kernel-gvisor" 2>/dev/null || true; fi
         rm -rf "$TMP"
         # 只有恢复成功才在分支内删除备份；失败时保留给人工处理。
         exit 1
@@ -1848,9 +1750,6 @@ EOF
         fi
         return 1
     fi
-
-    printf '%s\n' "local" > "$CERT_ORIGIN_FILE" 2>/dev/null || true
-    chmod 600 "$CERT_ORIGIN_FILE" 2>/dev/null || true
 
     chmod 600 "$KEY"
     chmod 644 "$CRT"
@@ -2103,16 +2002,6 @@ cert_is_selfsigned() {
 }
 
 # 读取证书来源标记（generate_certificate / set_cert_dir 写入）：
-# local=本机生成，external=外部目录；remote 仅为旧版存量标记
-# （远程获取路径已删除，存量证书更新时轮换为本机生成，无 openssl 时保留）。
-# 文件缺失/为空/未知取值时输出空串，由调用方回退推断。
-cert_origin_value() {
-    [ -f "$CERT_ORIGIN_FILE" ] || return 0
-    head -n 1 "$CERT_ORIGIN_FILE" 2>/dev/null |
-        tr -d '\r' |
-        sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
-}
-
 write_cert_source() {
 
     mkdir -p "$BASE"
@@ -2182,7 +2071,7 @@ cert_state_backup() {
         rm -rf "$_CSB"
         return 1
     fi
-    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE" "$SUB_TOKEN_FILE" "$SUB_HTTPS_MARK"; do
+    for _CSF in "$CERT_SRC_CONF" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE" "$SUB_TOKEN_FILE" "$SUB_HTTPS_MARK"; do
         if [ -f "$_CSF" ]; then
             if ! cp -p "$_CSF" "$_CSB/$(basename "$_CSF")" 2>/dev/null; then
                 echo "[!] 无法备份证书状态文件：$_CSF" >&2
@@ -2236,7 +2125,7 @@ cert_state_restore() {
             rm -rf "$_CSR_DST" || _CSR_FAIL=1
         fi
     done
-    for _CSF in "$CERT_SRC_CONF" "$CERT_ORIGIN_FILE" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE" "$SUB_TOKEN_FILE" "$SUB_HTTPS_MARK"; do
+    for _CSF in "$CERT_SRC_CONF" "$REALITY_SNI_FILE" "$CERT_NAME_FILE" "$SUB_INFO" "$SUB_PORT_FILE" "$SUB_TOKEN_FILE" "$SUB_HTTPS_MARK"; do
         if [ -f "$CERT_STATE_BK/$(basename "$_CSF")" ]; then
             cp -p "$CERT_STATE_BK/$(basename "$_CSF")" "$_CSF" 2>/dev/null || _CSR_FAIL=1
         elif [ -f "$CERT_STATE_BK/$(basename "$_CSF").absent" ]; then
@@ -2458,13 +2347,6 @@ set_cert_dir() {
     if cert_is_selfsigned "$CERT_CRT" || ! cert_chain_verify "$CERT_CRT"; then
         CERT_INSECURE="1"
     fi
-    if ! printf '%s\n' "external" > "$CERT_ORIGIN_FILE" 2>/dev/null; then
-        echo "[!] 无法写入证书来源标记，正在恢复旧证书状态。" >&2
-        cert_state_restore
-        return 1
-    fi
-    chmod 600 "$CERT_ORIGIN_FILE" 2>/dev/null || true
-
     if ! write_cert_source; then
         echo "[!] 证书来源配置写入失败，正在恢复旧证书状态。" >&2
         cert_state_restore
@@ -2593,9 +2475,6 @@ cert_menu() {
         printf '%b\n' "  ${C_BRIGHT_MAGENTA}域名：${C_RESET}${C_PINK}$CERT_SNI${C_RESET}"
     else
         printf '%b\n' "${C_BRIGHT_GREEN}当前：脚本自签证书（${C_PINK}$CERT_SNI${C_BRIGHT_GREEN}，客户端跳过验证或固定 PEM）${C_RESET}"
-        if [ "$(cert_origin_value)" = "remote" ]; then
-            echo "  注意：当前证书为旧版远程获取，继续可用；更新脚本或重新生成时将换为本机生成（需更新订阅）。"
-        fi
     fi
 
     printf '%b\n' "  ${C_GOLD}【证书操作】${C_RESET}"
@@ -2739,394 +2618,6 @@ EOF
 # DNS
 # ==========================================================
 
-ensure_vless_encryption_for_tag() {
-    _VE_TAG="$1"
-    _VE_FILE="$BASE/inbounds/$_VE_TAG.json"
-    [ -s "$_VE_FILE" ] || return 0
-    command_exists jq || return 0
-
-    _VE_INFO="$BASE/info/$_VE_TAG"
-    [ -f "$_VE_INFO" ] || return 0
-    jq -e '.type == "vless"' "$_VE_FILE" >/dev/null 2>&1 || return 0
-
-    _VE_DEC="$(jq -r '.decryption // empty' "$_VE_FILE" 2>/dev/null)"
-    if [ -n "$_VE_DEC" ] && [ "$_VE_DEC" != "none" ]; then
-        return 0
-    fi
-
-    # 不在迁移时额外拉起 sing-box check，避免 64MB 机器上出现两个内核进程；
-    # VLESS Encryption 从扩展内核 1.14 起可用，版本读不到时保持原配置。
-    _VE_KVER="$(sed -n '1p' "$BASE/sing-box-version" 2>/dev/null)"
-    _VE_KVER="${_VE_KVER#v}"
-    if [ -z "$_VE_KVER" ] ||
-       ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
-        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [7→1] 更新内核。"
-        return 1
-    fi
-
-    generate_vless_encryption || return 1
-
-    _VE_TMP="$BASE/.vless-enc.$_VE_TAG.$$.json"
-
-    if jq --arg dec "$VLESS_DECRYPTION" '.decryption = $dec' "$_VE_FILE" > "$_VE_TMP" 2>/dev/null; then
-
-        mv -f "$_VE_TMP" "$_VE_FILE"
-        chmod 600 "$_VE_FILE" 2>/dev/null || true
-
-        _VE_INFO_TMP="$_VE_INFO.$$.tmp"
-        if awk '!/^VLESS_DECRYPTION=/ && !/^VLESS_ENCRYPTION=/' "$_VE_INFO" > "$_VE_INFO_TMP" 2>/dev/null; then
-            printf 'VLESS_DECRYPTION=%s\n' "$VLESS_DECRYPTION" >> "$_VE_INFO_TMP"
-            printf 'VLESS_ENCRYPTION=%s\n' "$VLESS_ENCRYPTION" >> "$_VE_INFO_TMP"
-            mv -f "$_VE_INFO_TMP" "$_VE_INFO"
-            chmod 600 "$_VE_INFO" 2>/dev/null || true
-        else
-            rm -f "$_VE_INFO_TMP"
-        fi
-
-        rm -f "$_VE_TMP"
-        echo "[+] 已为 $_VE_TAG 节点启用 VLESS Encryption。"
-        return 0
-    fi
-
-    rm -f "$_VE_TMP"
-    echo "[!] $_VE_TAG 配置写入 VLESS Encryption 字段失败，已保留原配置。"
-    return 1
-}
-
-apply_vless_reality_profile() {
-    _VP_TAG="$1"
-    _VP_FILE="$BASE/inbounds/$_VP_TAG.json"
-    [ -s "$_VP_FILE" ] || return 0
-    command_exists jq || return 0
-    jq -e '.type == "vless"' "$_VP_FILE" >/dev/null 2>&1 || return 0
-
-    _VP_DEC="$(jq -r '.decryption // empty' "$_VP_FILE" 2>/dev/null)"
-    if [ -z "$_VP_DEC" ] || [ "$_VP_DEC" = "none" ]; then
-        return 0
-    fi
-
-    _VP_NEW="$BASE/.vless-profile.$_VP_TAG.$$.json"
-
-    if [ "$_VP_TAG" = "xhttp" ]; then
-        jq -e '.transport.type == "xhttp"' "$_VP_FILE" >/dev/null 2>&1 || return 0
-
-        _VP_UUID="$(jq -r '.users[0].uuid // empty' "$_VP_FILE" 2>/dev/null)"
-        [ -n "$_VP_UUID" ] || return 0
-        _VP_PATH="${_VP_UUID}-xh"
-
-        if jq --arg path "$_VP_PATH" '
-            .users |= map(. + {flow: "xtls-rprx-vision"})
-            | del(.tls.alpn)
-            | .transport.mode = "auto"
-            | del(.transport.host)
-            | .transport.path = $path
-            | .transport.x_padding_bytes = "100-1000"
-            | del(
-                .transport.x_padding_obfs_mode,
-                .transport.x_padding_key,
-                .transport.x_padding_header,
-                .transport.x_padding_placement,
-                .transport.x_padding_method
-              )
-        ' "$_VP_FILE" > "$_VP_NEW" 2>/dev/null; then
-            if ! cmp -s "$_VP_NEW" "$_VP_FILE"; then
-                mv -f "$_VP_NEW" "$_VP_FILE"
-                chmod 600 "$_VP_FILE" 2>/dev/null || true
-                echo "[+] 已为 $_VP_TAG 应用协议参数（Vision / XHTTP auto / 默认 padding）。"
-            else
-                rm -f "$_VP_NEW"
-            fi
-        else
-            rm -f "$_VP_NEW"
-            echo "[!] $_VP_TAG 配置写入协议参数失败，已保留原配置。"
-            return 1
-        fi
-
-        _VP_INFO="$BASE/info/$_VP_TAG"
-        if [ -f "$_VP_INFO" ]; then
-            _VP_INFO_TMP="$_VP_INFO.$$.tmp"
-            if awk -v path="$_VP_PATH" '
-                BEGIN { found = 0 }
-                /^PATH=/ { print "PATH=" path; found = 1; next }
-                { print }
-                END { if (!found) print "PATH=" path }
-            ' "$_VP_INFO" > "$_VP_INFO_TMP" 2>/dev/null; then
-                if ! cmp -s "$_VP_INFO_TMP" "$_VP_INFO"; then
-                    mv -f "$_VP_INFO_TMP" "$_VP_INFO"
-                    chmod 600 "$_VP_INFO" 2>/dev/null || true
-                else
-                    rm -f "$_VP_INFO_TMP"
-                fi
-            else
-                rm -f "$_VP_INFO_TMP"
-            fi
-        fi
-    else
-        if jq '
-            .users |= map(. + {flow: "xtls-rprx-vision"})
-            | del(.tls.alpn)
-        ' "$_VP_FILE" > "$_VP_NEW" 2>/dev/null; then
-            if ! cmp -s "$_VP_NEW" "$_VP_FILE"; then
-                mv -f "$_VP_NEW" "$_VP_FILE"
-                chmod 600 "$_VP_FILE" 2>/dev/null || true
-                echo "[+] 已为 $_VP_TAG 应用协议参数（Vision）。"
-            else
-                rm -f "$_VP_NEW"
-            fi
-        else
-            rm -f "$_VP_NEW"
-            echo "[!] $_VP_TAG 配置写入协议参数失败，已保留原配置。"
-            return 1
-        fi
-    fi
-
-    return 0
-}
-
-# 存量迁移（更新脚本时自动执行，无需重装）：
-# 1) Reality dest 与证书 SNI 解耦：旧版切真证书会把证书域名写进
-#    Reality server_name/handshake，恢复为独立 REALITY_SNI；
-#    用户手工改过的 dest（与证书域名不同）予以保留并落盘。
-# 2) 外部证书 SNI 错写修正：IP 证书旧版错填默认域名时按 IP SAN 修正；
-#    泛域名证书若现有 SNI 不被覆盖则警告人工处理，不猜主机名。
-# 3) 存量自签证书轮换：旧版远程获取的私钥可能被服务方留存
-#    （该路径已删除）。以 cert-origin 来源标记判定：remote 必轮换
-#    （不受一次性标记 .cert-rotated-41 拦截），local/external
-#    不轮换（本机 RSA 回退生成也不误换指纹）；标记缺失/未知时才
-#    回退旧推断——非 EC P-384 的存量自签一次性轮换为本机生成。
-#    无 openssl 时保留旧证书继续可用，不强制更换。
-migrate_cert_and_reality() {
-    command_exists jq || return 0
-    load_cert_source
-
-    # 存量外部证书状态自愈：旧版按“非自签”写 insecure=0 的私有 CA/
-    # 缺中间链证书，升级后必须重新按系统信任链判定，避免客户端无 pin 失败。
-    if [ "$CERT_EXTERNAL" = "1" ] && [ -s "$CERT_CRT" ]; then
-        _CERT_INSECURE_NOW="0"
-        if cert_is_selfsigned "$CERT_CRT" || ! cert_chain_verify "$CERT_CRT"; then
-            _CERT_INSECURE_NOW="1"
-        fi
-        if [ "$CERT_INSECURE" != "$_CERT_INSECURE_NOW" ]; then
-            CERT_INSECURE="$_CERT_INSECURE_NOW"
-            write_cert_source
-            echo "[+] 已按当前证书链重算证书 insecure/pin 状态。"
-        fi
-    fi
-
-    # --- Reality dest 甄别 ---
-    if [ ! -s "$REALITY_SNI_FILE" ]; then
-        _DEST=""
-        for _F in "$INBOUND_DIR"/vless-tcp-reality-enc.json "$INBOUND_DIR"/xhttp.json; do
-            [ -s "$_F" ] || continue
-            _DEST="$(jq -r '.tls.reality.handshake.server // .tls.server_name // empty' "$_F" 2>/dev/null | head -n 1)"
-            [ -n "$_DEST" ] && break
-        done
-        if [ -n "$_DEST" ] && cert_valid_name "$_DEST"; then
-            if [ "$CERT_EXTERNAL" = "1" ] && [ "$_DEST" = "$CERT_SNI" ] &&
-               [ "$_DEST" != "$CERT_DEFAULT_SNI" ]; then
-                # 被证书域名污染：恢复默认伪装域名
-                REALITY_SNI="$CERT_DEFAULT_SNI"
-                echo "[+] 检测到 Reality dest 已被证书域名污染（$_DEST），恢复为 $REALITY_SNI。"
-            else
-                REALITY_SNI="$_DEST"
-            fi
-        fi
-        reality_sni_save
-    fi
-
-    # --- 外部证书 SNI 修正 ---
-    if [ "$CERT_EXTERNAL" = "1" ] && [ -s "$CERT_CRT" ] && command_exists openssl; then
-        _PARSED="$(cert_sni_from_crt "$CERT_CRT" 2>/dev/null || true)"
-        case "$_PARSED" in
-            \*.*)
-                if ! cert_covers_sni "$CERT_CRT" "$CERT_SNI"; then
-                    echo "[!] 当前证书为泛域名证书（$_PARSED），现有 SNI $CERT_SNI 不被覆盖；请在证书管理中重新指定证书目录并填写具体主机名。"
-                fi
-                ;;
-            '')
-                ;;
-            *)
-                if [ "$_PARSED" != "$CERT_SNI" ] &&
-                   ! cert_covers_sni "$CERT_CRT" "$CERT_SNI"; then
-                    echo "[+] 修正证书 SNI：$CERT_SNI -> $_PARSED（按证书 SAN 解析）"
-                    CERT_SNI="$_PARSED"
-                    write_cert_source
-                fi
-                ;;
-        esac
-    fi
-
-    # --- 把解耦结果写回存量入站与 info（不重启，调用方统一 rebuild） ---
-    for _F in "$INBOUND_DIR"/*.json; do
-        [ -s "$_F" ] || continue
-        jq -e '.tls != null' "$_F" >/dev/null 2>&1 || continue
-        if jq --arg crt "$CERT_CRT" --arg key "$CERT_KEY" \
-              --arg sni "$CERT_SNI" --arg rsni "$REALITY_SNI" \
-              'if .tls.reality.enabled == true then
-                 .tls.server_name = $rsni
-                 | .tls.reality.handshake.server = $rsni
-                 | .tls.reality.handshake.server_port = 443
-               elif .type == "anytls" or .type == "hysteria2" then
-                 .tls.certificate_path = $crt
-                 | .tls.key_path = $key
-                 | .tls.server_name = $sni
-               else . end' \
-              "$_F" > "$_F.mig.tmp.$$" 2>/dev/null; then
-            if ! cmp -s "$_F.mig.tmp.$$" "$_F"; then
-                mv -f "$_F.mig.tmp.$$" "$_F"
-                chmod 600 "$_F" 2>/dev/null || true
-            else
-                rm -f "$_F.mig.tmp.$$"
-            fi
-        else
-            rm -f "$_F.mig.tmp.$$"
-        fi
-    done
-    for _INF in "$BASE/info"/*; do
-        [ -f "$_INF" ] || continue
-        grep -q '^SNI=' "$_INF" 2>/dev/null || continue
-        case "$(basename "$_INF")" in
-            xhttp|vless-tcp-reality-enc)
-                sed -i "s|^SNI=.*|SNI=$REALITY_SNI|" "$_INF" ;;
-            *)
-                sed -i "s|^SNI=.*|SNI=$CERT_SNI|" "$_INF" ;;
-        esac
-    done
-
-    # --- 存量自签轮换（仅 --update-components 路径，SB_ROTATE_CERT=1） ---
-    [ "${SB_ROTATE_CERT:-0}" = "1" ] || return 0
-    _CERT_ORIGIN="$(cert_origin_value)"
-    # 一次性标记只拦截推断路径：来源明确为旧版 remote 的证书
-    # 必须轮换为本机生成。
-    if [ "$_CERT_ORIGIN" != "remote" ] && [ -f "$BASE/.cert-rotated-41" ]; then
-        return 0
-    fi
-    if [ "$CERT_EXTERNAL" = "1" ] || [ ! -s "$CERT_CRT" ] || [ ! -s "$CERT_KEY" ]; then
-        printf '%s\n' "done" > "$BASE/.cert-rotated-41" 2>/dev/null || true
-        return 0
-    fi
-    if ! command_exists openssl; then
-        # 无 openssl 无法判定/轮换（.92）：不写一次性标记，
-        # 装好 openssl 后下次更新仍会处理，不写死跳过。
-        echo "[!] 本机无 openssl，存量自签证书轮换暂缓；装好 openssl 后更新脚本会自动处理。"
-        return 0
-    fi
-    if ! cert_is_selfsigned "$CERT_CRT"; then
-        printf '%s\n' "done" > "$BASE/.cert-rotated-41" 2>/dev/null || true
-        return 0
-    fi
-    case "$_CERT_ORIGIN" in
-        local|external)
-            # 本机生成（含旧 openssl 的 RSA 回退）/ 外部提供：不轮换，
-            # 不无谓更换 Hy2 指纹。
-            printf '%s\n' "done" > "$BASE/.cert-rotated-41" 2>/dev/null || true
-            return 0
-            ;;
-        remote)
-            # 旧版远程来源：无论曲线是否为 P-384 都轮换为本机私钥。
-            ;;
-        *)
-            # 标记缺失/未知：回退旧推断。已是 EC P-384 视为上一版
-            # 本机生成，无需再换指纹，并补写来源标记。
-            if command_exists openssl &&
-               openssl pkey -in "$CERT_KEY" -text -noout 2>/dev/null |
-                   grep -qi 'secp384r1\|P-384'; then
-                printf '%s\n' "local" > "$CERT_ORIGIN_FILE" 2>/dev/null || true
-                printf '%s\n' "done" > "$BASE/.cert-rotated-41" 2>/dev/null || true
-                return 0
-            fi
-            ;;
-    esac
-    if ! command_exists openssl; then
-        if [ "$_CERT_ORIGIN" = "remote" ]; then
-            echo "[!] 当前自签证书为旧版远程获取，但本机无 openssl，暂保留继续可用；装好 openssl 后更新脚本会自动轮换为本机生成。"
-        else
-            echo "[!] 存量自签证书可能为旧版远程获取，但本机无 openssl，暂保留继续可用；装好 openssl 后更新脚本会自动轮换为本机生成。"
-        fi
-        return 0
-    fi
-    _BAK_DIR="$CERT_DIR/.pre-rotate-$(date +%Y%m%d%H%M%S)"
-    if ! mkdir -p "$_BAK_DIR" 2>/dev/null; then
-        echo "[!] 无法创建证书轮换备份目录，已跳过轮换。" >&2
-        return 1
-    fi
-    if ! cp -p "$CERT_CRT" "$CERT_KEY" "$_BAK_DIR/" 2>/dev/null; then
-        echo "[!] 无法备份旧证书，已跳过轮换。" >&2
-        return 1
-    fi
-    chmod 700 "$_BAK_DIR" 2>/dev/null || true
-    rm -f "$CERT_CRT" "$CERT_KEY"
-    if generate_certificate; then
-        # generate_certificate 只在本机生成；来源标记已更新为
-        # local 时落一次性标记，避免重复轮换。
-        if [ "$(cert_origin_value)" != "remote" ]; then
-            printf '%s\n' "done" > "$BASE/.cert-rotated-41" 2>/dev/null || true
-        fi
-        echo "[+] 存量自签证书已轮换为本机 ECDSA P-384（旧证书备份在 $_BAK_DIR）；Hysteria2 链接指纹已变化，请更新订阅。"
-    else
-        if ! cp -p "$_BAK_DIR/$(basename "$CERT_CRT")" "$CERT_CRT" 2>/dev/null ||
-           ! cp -p "$_BAK_DIR/$(basename "$CERT_KEY")" "$CERT_KEY" 2>/dev/null; then
-            echo "[!] 自签证书轮换失败且旧证书恢复不完整，备份保留在 $_BAK_DIR。" >&2
-            return 1
-        fi
-        echo "[!] 自签证书轮换失败，已恢复旧证书。"
-    fi
-    return 0
-}
-
-
-apply_protocol_defaults() {
-    # 失败聚合（.91）：任一关键迁移/默认参数步骤失败都返回非零，
-    # 组件更新据此不升版本号、可重试；不再无条件 return 0 吞失败。
-    # 入站为空按缺失跳过（补齐路径处理），不算本函数失败。
-    _APD_OK=1
-    migrate_cert_and_reality || _APD_OK=0
-    _HF="$BASE/inbounds/hysteria2.json"
-    if [ -s "$_HF" ] && command_exists jq; then
-        if jq '.bbr_profile = (.bbr_profile // "standard")' "$_HF" > "$_HF.opt" 2>/dev/null; then
-            if mv -f "$_HF.opt" "$_HF" 2>/dev/null; then
-                chmod 600 "$_HF" 2>/dev/null || true
-            else
-                rm -f "$_HF.opt"
-                echo "[!] Hysteria2 协议默认参数替换失败，已保留原配置。" >&2
-                _APD_OK=0
-            fi
-        else
-            rm -f "$_HF.opt"
-            echo "[!] Hysteria2 协议默认参数写入失败，已保留原配置。" >&2
-            _APD_OK=0
-        fi
-    fi
-
-    _F="$BASE/inbounds/anytls.json"
-    if [ -s "$_F" ] && command_exists jq; then
-        if jq '.padding_scheme = ["stop=2", "0=100-200", "1=100-200"] | .tls.alpn = ["h2", "http/1.1"]' "$_F" > "$_F.opt" 2>/dev/null; then
-            if mv -f "$_F.opt" "$_F" 2>/dev/null; then
-                chmod 600 "$_F" 2>/dev/null || true
-            else
-                rm -f "$_F.opt"
-                echo "[!] AnyTLS 协议默认参数替换失败，已保留原配置。" >&2
-                _APD_OK=0
-            fi
-        else
-            rm -f "$_F.opt"
-            echo "[!] AnyTLS 协议默认参数写入失败，已保留原配置。" >&2
-            _APD_OK=0
-        fi
-    fi
-
-    ensure_vless_encryption_for_tag xhttp || _APD_OK=0
-    ensure_vless_encryption_for_tag vless-tcp-reality-enc || _APD_OK=0
-    apply_vless_reality_profile xhttp || _APD_OK=0
-    apply_vless_reality_profile vless-tcp-reality-enc || _APD_OK=0
-    fix_credential_perms
-    if [ "$_APD_OK" != "1" ]; then
-        echo "[!] 协议默认参数/迁移未全部完成（见上），可修复后重试。" >&2
-        return 1
-    fi
-    return 0
-}
-
 ensure_default_dns() {
 
     DNS_FILE="$BASE/dns.json"
@@ -3139,131 +2630,7 @@ ensure_default_dns() {
     # 还可能拦截，DoH 走 443 更稳。sequential 平时只问 Cloudflare，
     # 不增加查询量与泄露面；optimistic 缓存 + store_dns 使握手开销
     # 可忽略。DNS 不走 WARP（WARP 挂了不连带解析全灭）。
-    if [ -s "$DNS_FILE" ]; then
-        command_exists jq || return 0
-        # 仅迁移出厂默认（旧单/双 UDP、.44 双 DoH、已是新三级默认补
-        # 字段）；其他自定义配置一律保留。保留改过的 optimistic；timeout
-        # 出厂值 5s 迁到 10s 与 fallback 总预算对齐（5s 会把预算三级平分、
-        # 截断第三级接管），用户改过的其他值保留。
-        if jq -e '
-            def udp: ((.type // "udp") == "udp")
-                and ((keys_unsorted - ["type", "tag", "server"]) | length == 0);
-            def doh: (.type == "https")
-                and ((keys_unsorted - ["type", "tag", "server", "server_port", "path", "headers", "tls"]) | length == 0);
-            def dohcf: .type == "https" and .server == "1.1.1.1"
-                and ((.server_port // 443) == 443)
-                and ((.path // "/dns-query") == "/dns-query")
-                and ((.headers // {}) == {"Host": "cloudflare-dns.com"})
-                and ((.tls // {}) == {"enabled": true, "server_name": "cloudflare-dns.com"});
-            def dohgg: .type == "https" and .server == "8.8.8.8"
-                and ((.server_port // 443) == 443)
-                and ((.path // "/dns-query") == "/dns-query")
-                and ((.headers // {}) == {"Host": "dns.google"})
-                and ((.tls // {}) == {"enabled": true, "server_name": "dns.google"});
-            def dohq9: .type == "https" and .server == "9.9.9.10"
-                and ((.server_port // 443) == 443)
-                and ((.path // "/dns-query") == "/dns-query")
-                and ((.headers // {}) == {"Host": "dns10.quad9.net"})
-                and ((.tls // {}) == {"enabled": true, "server_name": "dns10.quad9.net"});
-            def fallback: (.type == "fallback")
-                and ((keys_unsorted - ["type", "tag", "servers", "strategy", "timeout"]) | length == 0);
-            def tags1: (.dns.servers | length) == 1
-                and .dns.servers[0].tag == "dns-1" and .dns.final == "dns-1";
-            def tags2: (.dns.servers | length) == 2
-                and .dns.servers[0].tag == "dns-1"
-                and .dns.servers[1].tag == "dns-2" and .dns.final == "dns-1";
-            def tags4: (.dns.servers | length) == 4
-                and .dns.servers[0].tag == "dns-1"
-                and .dns.servers[1].tag == "dns-2"
-                and .dns.servers[2].tag == "dns-3"
-                and .dns.servers[3].tag == "dns-fallback"
-                and .dns.final == "dns-fallback";
-            (. | type == "object")
-            and ((keys_unsorted - ["dns"]) | length == 0)
-            and (.dns | type == "object")
-            and ((.dns | keys_unsorted -
-                ["servers", "final", "optimistic", "timeout", "independent_cache"]) | length == 0)
-            and (.dns.servers | type == "array")
-            and all(.dns.servers[]; (udp or doh or fallback))
-            and ((.dns.timeout // "5s") == "5s" or (.dns.timeout // "5s") == "10s")
-            and (
-              (tags1
-               and ((.dns.servers[0].type // "udp") == "udp")
-               and (.dns.servers[0].server == "1.1.1.1"
-                    or .dns.servers[0].server == "8.8.8.8"))
-              or (tags2
-               and ((.dns.servers[0].type // "udp") == "udp")
-               and ((.dns.servers[1].type // "udp") == "udp")
-               and .dns.servers[0].server == "1.1.1.1"
-               and .dns.servers[1].server == "8.8.8.8")
-              or (tags2
-               and (.dns.servers[0] | dohcf)
-               and (.dns.servers[1] | dohgg))
-              or (tags4
-               and (.dns.servers[0] | dohcf)
-               and (.dns.servers[1] | dohgg)
-               and (.dns.servers[2] | dohq9)
-               and .dns.servers[3].type == "fallback"
-               and .dns.servers[3].servers == ["dns-1", "dns-2", "dns-3"]
-               and .dns.servers[3].strategy == "sequential"
-               and .dns.servers[3].timeout == "10s")
-            )
-        ' "$DNS_FILE" >/dev/null 2>&1; then
-            if jq '
-                .dns.servers = [
-                  {
-                    "type": "https",
-                    "tag": "dns-1",
-                    "server": "1.1.1.1",
-                    "server_port": 443,
-                    "path": "/dns-query",
-                    "headers": {"Host": "cloudflare-dns.com"},
-                    "tls": {"enabled": true, "server_name": "cloudflare-dns.com"}
-                  },
-                  {
-                    "type": "https",
-                    "tag": "dns-2",
-                    "server": "8.8.8.8",
-                    "server_port": 443,
-                    "path": "/dns-query",
-                    "headers": {"Host": "dns.google"},
-                    "tls": {"enabled": true, "server_name": "dns.google"}
-                  },
-                  {
-                    "type": "https",
-                    "tag": "dns-3",
-                    "server": "9.9.9.10",
-                    "server_port": 443,
-                    "path": "/dns-query",
-                    "headers": {"Host": "dns10.quad9.net"},
-                    "tls": {"enabled": true, "server_name": "dns10.quad9.net"}
-                  },
-                  {
-                    "type": "fallback",
-                    "tag": "dns-fallback",
-                    "servers": ["dns-1", "dns-2", "dns-3"],
-                    "strategy": "sequential",
-                    "timeout": "10s"
-                  }
-                ]
-                | .dns.final = "dns-fallback"
-                | .dns.optimistic = (if .dns.optimistic == false then false else true end)
-                | .dns.timeout = (if (.dns.timeout // "5s") == "5s" then "10s" else .dns.timeout end)
-                | del(.dns.independent_cache)
-            ' "$DNS_FILE" > "$DNS_FILE.tmp.$$" 2>/dev/null; then
-                if cmp -s "$DNS_FILE.tmp.$$" "$DNS_FILE"; then
-                    rm -f "$DNS_FILE.tmp.$$"
-                else
-                    mv -f "$DNS_FILE.tmp.$$" "$DNS_FILE"
-                    chmod 600 "$DNS_FILE" 2>/dev/null || true
-                    echo "[+] 服务端 DNS 已升级为 DoH 自动接管（Cloudflare -> Google -> Quad9）。"
-                fi
-            else
-                rm -f "$DNS_FILE.tmp.$$"
-            fi
-        fi
-        return 0
-    fi
+    [ -s "$DNS_FILE" ] && return 0
 
     cat > "$DNS_FILE.tmp.$$" <<'EOF'
 {
@@ -3944,7 +3311,6 @@ validate_rebuild_fragments() {
     # 把空文件视为缺失重新生成。
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
         [ -f "$_VRF_FILE" ] || continue
-        case "$_VRF_FILE" in */vless-argo.json|*/vmess-argo.json) continue ;; esac
         if ! jq -e 'type == "object" and (.type | type == "string") and (.tag | type == "string")' "$_VRF_FILE" >/dev/null 2>&1; then
             echo "配置片段无效：$_VRF_FILE" >&2
             return 1
@@ -3956,7 +3322,6 @@ validate_rebuild_fragments() {
     _VRF_PORTS=""
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
         [ -s "$_VRF_FILE" ] || continue
-        case "$_VRF_FILE" in */vless-argo.json|*/vmess-argo.json) continue ;; esac
         _VRF_TAG="$(jq -r '.tag // empty' "$_VRF_FILE" 2>/dev/null)"
         _VRF_PORT="$(jq -r '.listen_port // empty' "$_VRF_FILE" 2>/dev/null)"
         case " $_VRF_TAGS " in *" $_VRF_TAG "*) echo "入站 tag 重复：$_VRF_TAG" >&2; return 1 ;; esac
@@ -4005,15 +3370,11 @@ _rebuild_config_locked() {
     TMP="$BASE/config.tmp.json"
     INLIST="$BASE/inbounds.list.json"
 
-    # 存量守卫：.89 前的 Argo 入站即使清理失败也不进 config（不监听
-    # 8001）。逐个收集非 Argo 入站到位置参数再合并（路径含空格也安全）；
-    # 无可用入站（空目录/只剩 Argo）时与原来一样报错，不生成空配置。
+    # 逐个收集入站到位置参数再合并（路径含空格也安全）；
+    # 无可用入站时报错，不生成空配置。
     set --
     for _RB_F in "$INBOUND_DIR"/*.json; do
         [ -s "$_RB_F" ] || continue
-        case "$_RB_F" in
-            "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;;
-        esac
         set -- "$@" "$_RB_F"
     done
 
@@ -4111,9 +3472,7 @@ _rebuild_config_locked() {
         return 1
     fi
 
-    # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）。合并时
-    # 规范化规则头：resolve 首条（域名先解析，IP 类规则才命中）+ 私网/
-    # 特殊段拒绝在前，存量旧 route.json 靠这里迁移，不必重开屏蔽。
+    # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）。
     if [ -f "$BASE/route.json" ] && grep -q 'geoip-cn' "$BASE/route.json" 2>/dev/null && [ ! -s "$BASE/rule-set/geoip-cn.srs" ]; then
         # SRS 缺失不堵死 rebuild（.92）：跳过回国屏蔽合并并明确告警，
         # 其余配置照常发布；面板菜单 4 重新开启可补回规则集。
@@ -4126,18 +3485,8 @@ _rebuild_config_locked() {
             return 1
         fi
 
-        if jq --slurpfile r "$BASE/route.json" '
-            . + {route: ($r[0].route | .rules = (
-                [{action: "resolve"},
-                 {action: "reject", ip_is_private: true},
-                 {action: "reject", ip_cidr: ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]}]
-                + ((.rules // []) | map(select(
-                    # 只删与旧规则头完全同形的规则，用户自定义规则保留（.50）
-                    (((keys | sort) != ["action"]) or (.action != "resolve"))
-                    and (((keys | sort) != ["action", "ip_is_private"]) or (.action != "reject") or (.ip_is_private != true))
-                    and (((keys | sort) != ["action", "ip_cidr"]) or (.action != "reject") or (.ip_cidr != ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]))
-                  )))
-            ))}' "$TMP" > "$TMP.route" 2>/dev/null; then
+        if jq --slurpfile r \"$BASE/route.json\" '
+            . + {route: $r[0].route}' "$TMP" > "$TMP.route" 2>/dev/null; then
             mv -f "$TMP.route" "$TMP"
         else
             rm -f "$TMP.route" "$TMP"
@@ -4187,20 +3536,13 @@ _rebuild_config_locked() {
             . as $root
             | (($root.route.rules // []) | to_entries | map(select((.value.rule_set == "geoip-cn") or ((.value.rule_set | type) == "array" and (.value.rule_set | index("geoip-cn")) != null))) | last) as $gel
             | (if $gel == null then null else $gel.key end) as $gi
-            | (($w[0].route.rules // []) | map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end)) as $wrraw
-            | ((($root.route.rule_set // []) | map(.tag)) + (($w[0].route.rule_set // []) | map(.tag))) as $decl
-            | ($wrraw | map(select((.rule_set == null) or ([.rule_set[]? | select(. as $t | ($decl | index($t)) == null)] | length == 0)))) as $wr
+            | ($w[0].route.rules // []) as $wr
             | .route = ((.route // {}) |
                 # 只声明已启用服务的规则集（.50）：未启用的不下载、不耦合启动
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
                     map(select(.tag as $t |
                         ([$wr[]? | .rule_set[]?] | index($t)) != null))
-                    # claude/gemini 旧第三方源迁移到同源 MetaCubeX（.50）
-                    | map(if .url == "https://main.ssss.nyc.mn/claude.srs" then
-                              .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/anthropic.srs"
-                          elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
-                              .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
-                          else . end)))) |
+                    ))) |
                 .rules = (
                     ((.rules // []) | .[0:(if $gi == null then 3 else $gi + 1 end)])
                     + $wr
@@ -4249,33 +3591,22 @@ _rebuild_config_locked() {
         fi
     fi
 
-    # sing-box 1.14 起 remote rule-set 的 download_detour 已弃用（1.16 移除），
-    # 隐式默认 HTTP client 同样弃用。统一迁移为显式 http_clients +
-    # route.default_http_client；direct 下载用无 detour 的 client，避免
-    # “detour to an empty direct outbound” 被新内核拒绝。
+    # 为 remote rule-set 补显式 http_clients + route.default_http_client；
+    # direct 下载用无 detour 的 client，避免被新内核拒绝。
     if jq -e '.route.rule_set[]? | select(.type == "remote")' "$TMP" >/dev/null 2>&1; then
         if jq '
-            def client_tag($d):
-                if $d == "direct" then "direct-download"
-                else "download-via-" + $d end;
             .route.rule_set = ((.route.rule_set // []) | map(
-                if .type == "remote" and (.download_detour // "") != "" then
-                    .http_client = (.http_client // client_tag(.download_detour))
-                    | del(.download_detour)
-                elif .type == "remote" and (.http_client // "") == "" then
+                if .type == "remote" and (.http_client // "") == "" then
                     .http_client = "direct-download"
                 else . end))
-            | .http_clients = (((.http_clients // []) + [{tag: "direct-download"}]
-                + ([.route.rule_set[]? | .http_client // empty
-                    | select(type == "string" and startswith("download-via-"))]
-                   | unique | map({tag: ., detour: .[13:]})))
+            | .http_clients = (((.http_clients // []) + [{tag: "direct-download"}])
                 | unique_by(.tag))
             | .route.default_http_client = (.route.default_http_client // "direct-download")
         ' "$TMP" > "$TMP.http-client" 2>/dev/null; then
             mv -f "$TMP.http-client" "$TMP"
         else
             rm -f "$TMP.http-client" "$TMP"
-            echo "rule-set http_client 迁移失败。"
+            echo "rule-set http_client 补齐失败。"
             return 1
         fi
     fi
@@ -4935,8 +4266,6 @@ FOUND=0
 ALL_PORTS=""
 for F in "$BASE/inbounds"/*.json; do
     [ -s "$F" ] || continue
-    # 存量守卫：.89 前的 Argo 入站即使清理失败也不参与订阅端口计算
-    case "$F" in "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;; esac
     FOUND=1
     P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
     case "$P" in
@@ -4996,10 +4325,9 @@ fi
 chmod 600 "$TOKEN_FILE" 2>/dev/null || true
 
 ENDPOINT_FINAL="$SUB_DIR/$TOKEN"
-# 先在 Web 根外生成，至少一个节点成功才替换现行订阅；旧的
-# .endpoint.tmp.* 是历史残留，顺手清理，避免被 HTTP 直接枚举。
+# 先在 Web 根外生成，至少一个节点成功才替换现行订阅。
 ENDPOINT="$BASE/.sub-endpoint.tmp.$$"
-rm -rf "$ENDPOINT" "$SUB_DIR"/.endpoint.tmp.*
+rm -rf "$ENDPOINT"
 mkdir -p "$ENDPOINT" "$SUB_DIR" || { echo "[!] 无法创建订阅临时目录，保留旧订阅。" >&2; exit 1; }
 chmod 711 "$SUB_DIR"
 chmod 700 "$ENDPOINT"
@@ -5098,7 +4426,6 @@ _EXPECTED_COUNT=0
 for F in $INBOUND_FILES; do
     _ET="$(jq -r '.tag // empty' "$F" 2>/dev/null)"
     case "$_ET" in
-        vless-argo|vmess-argo) ;;
         '') EXPECTED_TAGS="${EXPECTED_TAGS}__missing_tag__ "; _EXPECTED_COUNT=$((_EXPECTED_COUNT + 1)) ;;
         *) EXPECTED_TAGS="$EXPECTED_TAGS$_ET "; _EXPECTED_COUNT=$((_EXPECTED_COUNT + 1)) ;;
     esac
@@ -5130,8 +4457,6 @@ for F in $INBOUND_FILES; do
         echo "[!] 跳过节点 $TAG：listen_port 超出范围（$PORT）。" >&2
         continue
     fi
-    # 存量守卫：.89 已移除 Argo，旧入站即使清理失败也不生成节点
-    case "$TAG" in vless-argo|vmess-argo) continue ;; esac
 
     case "$TAG" in
         xhttp) NAME="XHTTP" ;;
@@ -6215,8 +5540,8 @@ elif [ "$_MT_KB" -lt $((224 * 1024)) ]; then
 else
     GOMEMLIMIT="96MiB"; _OOM="-200"
 fi
-case "$(sed -n '1p' "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n'):$(sed -n '1p' "$BASE/kernel-gvisor" 2>/dev/null | tr -d ' \r\n')" in
-    extended-lite:*|lite:*|extended:0) GOMEMLIMIT="24MiB" ;;
+case "$(sed -n '1p' "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n')" in
+    extended-lite) GOMEMLIMIT="24MiB" ;;
 esac
 export GOMEMLIMIT
 printf '%s\n' "$GOMEMLIMIT" > "$BASE/gomemlimit" 2>/dev/null || true
@@ -6578,7 +5903,6 @@ run_selection() {
         MIN_PORT="$BASE_PORT"
         for F in "$INBOUND_DIR"/*.json; do
             [ -s "$F" ] || continue
-            case "$F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
             P="$(jq -r '.listen_port' "$F" 2>/dev/null)"
             case "$P" in
                 ''|*[!0-9]*) continue ;;
@@ -6644,12 +5968,11 @@ add_config_menu() {
 
     ui_title "安装sing-box"
 
-    apply_protocol_defaults || echo "[!] 协议默认参数/迁移未全部完成，继续补齐；如后续失败请修复后重试。" >&2
+    fix_credential_perms
 
     NODE_COUNT=0
     for _F in "$INBOUND_DIR"/*.json; do
         [ -s "$_F" ] || continue
-        case "$_F" in "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;; esac
         NODE_COUNT=$((NODE_COUNT + 1))
     done
 
@@ -6833,7 +6156,7 @@ list_link_files_in_protocol_order() {
     for _LINK_FILE in "$LINK_DIR"/*.txt; do
         [ -f "$_LINK_FILE" ] || continue
         case "$_LINK_FILE" in
-            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/snell.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt"|"$LINK_DIR/vless-argo.txt"|"$LINK_DIR/vmess-argo.txt") continue ;;
+            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/snell.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt") continue ;;
         esac
         printf '%s\n' "$_LINK_FILE"
     done
@@ -7490,199 +6813,15 @@ BLOCKCN
         echo "[!] 未找到 crontab，geoip-cn 规则集不会自动每周刷新；请装 cron 或定期在面板 [4→3] 手动更新。" >&2
     fi
 
-    # 同级时机迁移存量 acme reloadcmd（运行时读 gomemlimit/oom-score）
-    migrate_acme_reloadcmd 2>/dev/null || true
-}
-
-# ==========================================================
-# 存量 Argo 清理（.89 起移除 Argo 隧道）
-# ==========================================================
-# 只清理旧版 Argo 的精确路径 / unit / cron / local.d 条目与严格匹配
-# 的进程（本机 $BASE/argo 二进制、$BASE/argo-ctl.sh），不按进程名泛杀
-# 用户自备的 cloudflared。任一步失败都不阻断主更新：本函数恒返回 0，
-# 调用方亦以 || true 兜底。入站删除后由随后的 rebuild 重新生成
-# 五节点订阅与链接。
-cleanup_legacy_argo() {
-    _CLA_BIN="$BASE/argo"
-    _CLA_CTL="$BASE/argo-ctl.sh"
-    # 检测清单与删除清单对齐：任一残留（文件/软链/临时文件/备份目录/
-    # cron/local.d 行/进程）单独存在也要清理，不能只剩一项就漏掉。
-    _CLA_FOUND=0
-    for _CLA_F in \
-        "$_CLA_BIN" "$_CLA_CTL" \
-        "$BASE/argo-mode" "$BASE/argo-domain" "$BASE/argo-fixed-domain" \
-        "$BASE/argo-token" "$BASE/argo-cfip" "$BASE/argo-cfport" \
-        "$BASE/argo-tunnel.yml" "$BASE/argo-tunnel.json" \
-        "$BASE/argo.pid" "$BASE/argo.log" "$BASE/argo-version" \
-        "$BASE/argo-probe-status" \
-        "$INBOUND_DIR/vless-argo.json" "$INBOUND_DIR/vmess-argo.json" \
-        "$INBOUND_DIR/vmess-argo.json.bak" \
-        "$INBOUND_DIR/vless-argo.json.tmp" \
-        "$LINK_DIR/vless-argo.txt" "$LINK_DIR/vmess-argo.txt" \
-        "$BASE/info/vless-argo" "$BASE/info/vmess-argo" \
-        /etc/systemd/system/sing-box-argo.service \
-        /etc/systemd/system/multi-user.target.wants/sing-box-argo.service; do
-        if [ -e "$_CLA_F" ] || [ -L "$_CLA_F" ]; then
-            _CLA_FOUND=1
-            break
-        fi
-    done
-    if [ "$_CLA_FOUND" != "1" ]; then
-        for _CLA_TMP in "$BASE"/.argo-download.* "$BASE"/.argo-auth.* \
-            "$BASE"/argo-ctl.sh.tmp.* "$BASE"/argo-probe-status.tmp.* \
-            "$BASE"/.argo-backup.*; do
-            if [ -e "$_CLA_TMP" ] || [ -L "$_CLA_TMP" ]; then
-                _CLA_FOUND=1
-                break
-            fi
-        done
-    fi
-    if [ "$_CLA_FOUND" != "1" ] && command -v crontab >/dev/null 2>&1 && \
-       crontab -l 2>/dev/null | grep -Fq -- "$_CLA_CTL"; then
-        _CLA_FOUND=1
-    fi
-    if [ "$_CLA_FOUND" != "1" ] && [ -f /etc/local.d/sing-box.start ] && \
-       grep -Fq -- "$_CLA_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
-        _CLA_FOUND=1
-    fi
-    # 文件都删了但进程还在（隧道二进制/旧 helper 监督进程）也要清理
-    if [ "$_CLA_FOUND" != "1" ] && command -v pgrep >/dev/null 2>&1 && \
-       { pgrep -f "^((/bin/)?(sh|ash|bash) )?$_CLA_BIN tunnel( |$)" >/dev/null 2>&1 || \
-         pgrep -f "^((/bin/)?(sh|ash|bash) )?$_CLA_CTL( |$)" >/dev/null 2>&1; }; then
-        _CLA_FOUND=1
-    fi
-    [ "$_CLA_FOUND" = "1" ] || return 0
-
-    echo "[+] 检测到旧版 Argo 隧道组件，正在停用并清理（.89 起已移除）..."
-
-    # 先用旧 helper 停隧道（有 timeout 时限时 15s，防旧脚本卡住拖死
-    # 更新；无 timeout 时不限时），再逐项兜底
-    if [ -x "$_CLA_CTL" ]; then
-        if command -v timeout >/dev/null 2>&1; then
-            timeout 15 sh "$_CLA_CTL" stop >/dev/null 2>&1 || true
-        else
-            sh "$_CLA_CTL" stop >/dev/null 2>&1 || true
-        fi
-    fi
-    if systemd_running; then
-        systemctl stop sing-box-argo >/dev/null 2>&1 || true
-        systemctl disable sing-box-argo >/dev/null 2>&1 || true
-    fi
-    rm -f /etc/systemd/system/sing-box-argo.service \
-        /etc/systemd/system/multi-user.target.wants/sing-box-argo.service 2>/dev/null || true
-    if systemd_running; then
-        systemctl daemon-reload >/dev/null 2>&1 || true
-    fi
-
-    # cron / local.d 只删含本机 argo-ctl.sh 精确路径的行
-    if command -v crontab >/dev/null 2>&1 && \
-       crontab -l 2>/dev/null | grep -Fq -- "$_CLA_CTL"; then
-        _CLA_CUR="$BASE/.crontab.cur.$$"
-        if sb_cron_read "$_CLA_CUR"; then
-            grep -vF -- "$_CLA_CTL" "$_CLA_CUR" | crontab - 2>/dev/null || true
-        fi
-        rm -f "$_CLA_CUR"
-    fi
-    if [ -f /etc/local.d/sing-box.start ] && \
-       grep -Fq -- "$_CLA_CTL start" /etc/local.d/sing-box.start 2>/dev/null; then
-        _CLA_AL_TMP="/etc/local.d/sing-box.start.sb.$$"
-        grep -vF -- "$_CLA_CTL start" /etc/local.d/sing-box.start > "$_CLA_AL_TMP" 2>/dev/null || true
-        if [ -f "$_CLA_AL_TMP" ]; then
-            cat "$_CLA_AL_TMP" > /etc/local.d/sing-box.start 2>/dev/null || true
-        fi
-        rm -f "$_CLA_AL_TMP"
-    fi
-
-    # 进程：pid 文件先验身份；pkill 只匹配以本机二进制/helper 路径
-    # 开头的隧道/监督进程，不按进程名泛杀用户自备的 cloudflared
-    _CLA_PID="$(cat "$BASE/argo.pid" 2>/dev/null | tr -d ' \r\n')"
-    if [ -n "$_CLA_PID" ] && { sb_pid_is "$_CLA_PID" "argo-ctl" || sb_pid_is "$_CLA_PID" "$_CLA_BIN tunnel"; }; then
-        kill "$_CLA_PID" 2>/dev/null || true
-    fi
-    if command -v pkill >/dev/null 2>&1; then
-        pkill -f "^((/bin/)?(sh|ash|bash) )?$_CLA_BIN tunnel( |$)" >/dev/null 2>&1 || true
-        pkill -f "^((/bin/)?(sh|ash|bash) )?$_CLA_CTL( |$)" >/dev/null 2>&1 || true
-        sleep 2
-        # TERM 后仍存活再 KILL（.92），不留占端口的残留隧道进程
-        pkill -9 -f "^((/bin/)?(sh|ash|bash) )?$_CLA_BIN tunnel( |$)" >/dev/null 2>&1 || true
-        pkill -9 -f "^((/bin/)?(sh|ash|bash) )?$_CLA_CTL( |$)" >/dev/null 2>&1 || true
-    fi
-
-    # 文件：逐个精确路径删除，不用通配扫 $BASE（临时文件除外且前缀精确）
-    rm -f \
-        "$_CLA_BIN" "$_CLA_CTL" \
-        "$BASE/argo-mode" "$BASE/argo-domain" "$BASE/argo-fixed-domain" \
-        "$BASE/argo-token" "$BASE/argo-cfip" "$BASE/argo-cfport" \
-        "$BASE/argo-tunnel.yml" "$BASE/argo-tunnel.json" \
-        "$BASE/argo.pid" "$BASE/argo.log" "$BASE/argo-version" \
-        "$BASE/argo-probe-status" \
-        "$INBOUND_DIR/vless-argo.json" "$INBOUND_DIR/vmess-argo.json" \
-        "$INBOUND_DIR/vmess-argo.json.bak" \
-        "$INBOUND_DIR/vless-argo.json.tmp" \
-        "$LINK_DIR/vless-argo.txt" "$LINK_DIR/vmess-argo.txt" \
-        "$BASE/info/vless-argo" "$BASE/info/vmess-argo" 2>/dev/null || true
-    for _CLA_TMP in "$BASE"/.argo-download.* "$BASE"/.argo-auth.* \
-        "$BASE"/argo-ctl.sh.tmp.* "$BASE"/argo-probe-status.tmp.*; do
-        if [ -f "$_CLA_TMP" ] || [ -L "$_CLA_TMP" ]; then
-            rm -f "$_CLA_TMP" 2>/dev/null || true
-        fi
-    done
-    for _CLA_BK in "$BASE"/.argo-backup.*; do
-        if [ -d "$_CLA_BK" ] && [ ! -L "$_CLA_BK" ]; then
-            rm -rf -- "$_CLA_BK" 2>/dev/null || true
-        elif [ -e "$_CLA_BK" ] || [ -L "$_CLA_BK" ]; then
-            rm -f -- "$_CLA_BK" 2>/dev/null || true
-        fi
-    done
-
-    # order 里去掉旧入站行（ensure_order 本也会丢弃缺失文件，这里先清干净）
-    if [ -f "$BASE/order" ] && grep -Eqx 'vless-argo\.json|vmess-argo\.json' "$BASE/order" 2>/dev/null; then
-        _CLA_ORD_TMP="$BASE/order.tmp.$$"
-        grep -Evx 'vless-argo\.json|vmess-argo\.json' "$BASE/order" > "$_CLA_ORD_TMP" 2>/dev/null || true
-        mv -f "$_CLA_ORD_TMP" "$BASE/order" 2>/dev/null || rm -f "$_CLA_ORD_TMP"
-    fi
-
-    echo "[+] 旧版 Argo 组件已清理，订阅将重新生成为五节点。"
-    return 0
 }
 
 # ==========================================================
 # Install management command
 # ==========================================================
 
-legacy_cert_path_used() {
-    _LC_PATH="$1"
-    for _LC_FILE in "$BASE/cert-source.conf" "$BASE/config.json" "$BASE/inbounds"/*.json; do
-        [ -f "$_LC_FILE" ] || continue
-        grep -Fq "$_LC_PATH" "$_LC_FILE" 2>/dev/null && return 0
-    done
-    for _LC_LINK in "$BASE/cert"/*; do
-        [ -L "$_LC_LINK" ] || continue
-        _LC_TARGET="$(readlink -f "$_LC_LINK" 2>/dev/null || readlink "$_LC_LINK" 2>/dev/null || true)"
-        case "$_LC_TARGET" in
-            "$_LC_PATH"|"$_LC_PATH"/*) return 0 ;;
-        esac
-    done
-    return 1
-}
-
-cleanup_legacy_panel() {
-    # 批量删除旧面板入口、旧证书临时文件和旧版本遗留文件
-    rm -f \
-        /usr/local/bin/lsb \
-        /usr/local/bin/singbox \
-        /usr/local/bin/install-singbox.sh \
-        /usr/local/bin/sing-box-edit-config \
-        /tmp/sb-cert.sh \
-        /tmp/get-acme.sh \
-        /tmp/.sb-cert-issue-marker \
-        /tmp/.sb-cert-new.crt \
-        /tmp/.sb-cert-new.key
-
-    # 更新脚本会下载到 /usr/local/bin/sb.sh.new.$$（旧版）或
-    # /usr/local/bin/sb.sh.update.$$（新版）后运行 --update-components；
-    # 不能删除正在执行或父进程仍在等待的临时脚本，否则组件更新完成后
-    # 主脚本无法 mv 替换（.51 反馈的更新循环失败）。
+cleanup_stale_script_temps() {
+    # 清扫崩溃残留的更新临时脚本；不能删除正在执行或父进程仍在等待的
+    # 临时脚本，否则组件更新完成后主脚本无法 mv 替换。
     for _LC_NEW in /usr/local/bin/sb.sh.new.* /usr/local/bin/sb.sh.update.*; do
         [ -f "$_LC_NEW" ] || continue
         [ "$_LC_NEW" = "$0" ] && continue
@@ -7693,13 +6832,6 @@ cleanup_legacy_panel() {
         esac
         rm -f "$_LC_NEW"
     done
-
-    if [ -e /root/sb-cert-backup ] && ! legacy_cert_path_used /root/sb-cert-backup; then
-        rm -rf /root/sb-cert-backup
-    fi
-    if [ -e "$BASE/acme-yg" ] && ! legacy_cert_path_used "$BASE/acme-yg"; then
-        rm -rf "$BASE/acme-yg"
-    fi
 }
 
 # 版本比较（点分数字）：$1 < $2 时返回 0
@@ -7781,7 +6913,7 @@ download_install_script() {
 }
 install_manager() {
 
-    cleanup_legacy_panel
+    cleanup_stale_script_temps
 
     _SB_ENTRY_TMP="/usr/local/bin/sb.tmp.$$"
     rm -f "$_SB_ENTRY_TMP"
@@ -7810,8 +6942,6 @@ KERNEL_REPO="__KERNEL_REPO__"
 KERNEL_REPO_LITE="__KERNEL_REPO_LITE__"
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
-# 仅供卸载时清理 .89 前的存量 Argo 残留
-ARGO_CTL="$BASE/argo-ctl.sh"
 SUB_SCRIPT="$BASE/serve-subscription.sh"
 LINK_DIR="$BASE/links"
 SUB_DIR="$BASE/subscription"
@@ -7871,66 +7001,27 @@ verify_sha256() {
     return 0
 }
 
-kernel_binary_has_gvisor() {
-    [ -x "$BIN" ] && [ -r "$BIN" ] || return 2
-    LC_ALL=C grep -q -- 'with_gvisor,' "$BIN" 2>/dev/null
-    return $?
-}
-
 kernel_flavor() {
     _KF=""
     if [ -r "$BASE/kernel-flavor" ]; then
         IFS= read -r _KF < "$BASE/kernel-flavor" || _KF=""
     fi
     case "$_KF" in
-        extended-lite|lite)
-            printf '%s' "extended-lite"
-            return 0
-            ;;
+        extended-lite) printf '%s' "extended-lite" ;;
+        *) printf '%s' "extended" ;;
     esac
-
-    # 旧版 lite 内核也写 extended；一次性扫描构建标签并缓存，避免反复启动
-    # sing-box version 造成 64MB 机器 OOM。
-    _KG=""
-    if [ -r "$BASE/kernel-gvisor" ]; then
-        IFS= read -r _KG < "$BASE/kernel-gvisor" || _KG=""
-    fi
-    case "$_KG" in
-        0|1) ;;
-        *)
-            kernel_binary_has_gvisor
-            _KGRC=$?
-            case "$_KGRC" in
-                0) _KG=1 ;;
-                1) _KG=0 ;;
-                *) _KG=1 ;;
-            esac
-            if [ "$_KGRC" -le 1 ]; then
-                printf '%s\n' "$_KG" > "$BASE/kernel-gvisor" 2>/dev/null || true
-            fi
-            ;;
-    esac
-
-    if [ "$_KG" = "0" ]; then
-        if [ "$_KF" != "extended-lite" ]; then
-            printf '%s\n' "extended-lite" > "$BASE/kernel-flavor" 2>/dev/null || true
-        fi
-        printf '%s' "extended-lite"
-    else
-        printf '%s' "extended"
-    fi
 }
 
 kernel_repo_for_flavor() {
     case "${1:-$(kernel_flavor)}" in
-        extended-lite|lite) printf '%s' "$KERNEL_REPO_LITE" ;;
+        extended-lite) printf '%s' "$KERNEL_REPO_LITE" ;;
         *) printf '%s' "$KERNEL_REPO" ;;
     esac
 }
 
 kernel_display_name() {
     case "${1:-$(kernel_flavor)}" in
-        extended-lite|lite) printf '%s' "sing-box-extended-lite" ;;
+        extended-lite) printf '%s' "sing-box-extended-lite" ;;
         *) printf '%s' "sing-box-extended" ;;
     esac
 }
@@ -8198,11 +7289,10 @@ sb_memory_tier() {
         SB_GOMEMLIMIT="96MiB"; SB_OOM_ADJ="-200"
     fi
     # lite 内核必须与低堆上限配对，避免 OpenVZ/边界 cgroup 下选到
-    # 裁剪内核却继承高 GOMEMLIMIT；旧版 lite 的 kernel-gvisor=0 也识别。
+    # 裁剪内核却继承高 GOMEMLIMIT。
     _MT_FLAVOR="$(sed -n '1p' "$BASE/kernel-flavor" 2>/dev/null | tr -d ' \r\n')"
-    _MT_GVISOR="$(sed -n '1p' "$BASE/kernel-gvisor" 2>/dev/null | tr -d ' \r\n')"
-    case "$_MT_FLAVOR:$_MT_GVISOR" in
-        extended-lite:*|lite:*|extended:0) SB_GOMEMLIMIT="24MiB" ;;
+    case "$_MT_FLAVOR" in
+        extended-lite) SB_GOMEMLIMIT="24MiB" ;;
     esac
     export GOMEMLIMIT="$SB_GOMEMLIMIT"
     if [ -n "${BASE:-}" ] && [ -d "$BASE" ]; then
@@ -8594,7 +7684,6 @@ validate_rebuild_fragments() {
     # 把空文件视为缺失重新生成。
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
         [ -f "$_VRF_FILE" ] || continue
-        case "$_VRF_FILE" in */vless-argo.json|*/vmess-argo.json) continue ;; esac
         if ! jq -e 'type == "object" and (.type | type == "string") and (.tag | type == "string")' "$_VRF_FILE" >/dev/null 2>&1; then
             echo "配置片段无效：$_VRF_FILE" >&2
             return 1
@@ -8606,7 +7695,6 @@ validate_rebuild_fragments() {
     _VRF_PORTS=""
     for _VRF_FILE in "$_VRF_DIR"/*.json; do
         [ -s "$_VRF_FILE" ] || continue
-        case "$_VRF_FILE" in */vless-argo.json|*/vmess-argo.json) continue ;; esac
         _VRF_TAG="$(jq -r '.tag // empty' "$_VRF_FILE" 2>/dev/null)"
         _VRF_PORT="$(jq -r '.listen_port // empty' "$_VRF_FILE" 2>/dev/null)"
         case " $_VRF_TAGS " in *" $_VRF_TAG "*) echo "入站 tag 重复：$_VRF_TAG" >&2; return 1 ;; esac
@@ -8664,13 +7752,10 @@ _rebuild_locked() {
 
     INLIST="$BASE/inbounds.list.json"
 
-    # 存量守卫：同主脚本，残留 Argo 入站不进 config；无可用入站时报错。
+    # 逐个收集入站到位置参数再合并；无可用入站时报错。
     set --
     for _RB_F in "$BASE/inbounds"/*.json; do
         [ -s "$_RB_F" ] || continue
-        case "$_RB_F" in
-            "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;;
-        esac
         set -- "$@" "$_RB_F"
     done
 
@@ -8768,9 +7853,7 @@ _rebuild_locked() {
         return 1
     fi
 
-    # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）。合并时
-    # 规范化规则头：resolve 首条（域名先解析，IP 类规则才命中）+ 私网/
-    # 特殊段拒绝在前，存量旧 route.json 靠这里迁移，不必重开屏蔽。
+    # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）。
     if [ -f "$BASE/route.json" ] && grep -q 'geoip-cn' "$BASE/route.json" 2>/dev/null && [ ! -s "$BASE/rule-set/geoip-cn.srs" ]; then
         echo "[!] geoip-cn.srs 缺失，本次重建跳过回国流量屏蔽（其余配置正常）；请在面板 [4] 重新开启补回。" >&2
     elif [ -f "$BASE/route.json" ]; then
@@ -8781,18 +7864,8 @@ _rebuild_locked() {
             return 1
         fi
 
-        if jq --slurpfile r "$BASE/route.json" '
-            . + {route: ($r[0].route | .rules = (
-                [{action: "resolve"},
-                 {action: "reject", ip_is_private: true},
-                 {action: "reject", ip_cidr: ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]}]
-                + ((.rules // []) | map(select(
-                    # 只删与旧规则头完全同形的规则，用户自定义规则保留（.50）
-                    (((keys | sort) != ["action"]) or (.action != "resolve"))
-                    and (((keys | sort) != ["action", "ip_is_private"]) or (.action != "reject") or (.ip_is_private != true))
-                    and (((keys | sort) != ["action", "ip_cidr"]) or (.action != "reject") or (.ip_cidr != ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]))
-                  )))
-            ))}' "$BASE/config.tmp.json" > "$BASE/config.tmp.route.json" 2>/dev/null; then
+        if jq --slurpfile r \"$BASE/route.json\" '
+            . + {route: $r[0].route}' "$BASE/config.tmp.json" > "$BASE/config.tmp.route.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.route.json" "$BASE/config.tmp.json"
         else
             rm -f "$BASE/config.tmp.route.json" "$BASE/config.tmp.json"
@@ -8842,20 +7915,13 @@ _rebuild_locked() {
             . as $root
             | (($root.route.rules // []) | to_entries | map(select((.value.rule_set == "geoip-cn") or ((.value.rule_set | type) == "array" and (.value.rule_set | index("geoip-cn")) != null))) | last) as $gel
             | (if $gel == null then null else $gel.key end) as $gi
-            | (($w[0].route.rules // []) | map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end)) as $wrraw
-            | ((($root.route.rule_set // []) | map(.tag)) + (($w[0].route.rule_set // []) | map(.tag))) as $decl
-            | ($wrraw | map(select((.rule_set == null) or ([.rule_set[]? | select(. as $t | ($decl | index($t)) == null)] | length == 0)))) as $wr
+            | ($w[0].route.rules // []) as $wr
             | .route = ((.route // {}) |
                 # 只声明已启用服务的规则集（.50）：未启用的不下载、不耦合启动
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
                     map(select(.tag as $t |
                         ([$wr[]? | .rule_set[]?] | index($t)) != null))
-                    # claude/gemini 旧第三方源迁移到同源 MetaCubeX（.50）
-                    | map(if .url == "https://main.ssss.nyc.mn/claude.srs" then
-                              .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/anthropic.srs"
-                          elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
-                              .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
-                          else . end)))) |
+                    ))) |
                 .rules = (
                     ((.rules // []) | .[0:(if $gi == null then 3 else $gi + 1 end)])
                     + $wr
@@ -8904,33 +7970,22 @@ _rebuild_locked() {
         fi
     fi
 
-    # sing-box 1.14 起 remote rule-set 的 download_detour 已弃用（1.16 移除），
-    # 隐式默认 HTTP client 同样弃用。统一迁移为显式 http_clients +
-    # route.default_http_client；direct 下载用无 detour 的 client，避免
-    # “detour to an empty direct outbound” 被新内核拒绝。
+    # 为 remote rule-set 补显式 http_clients + route.default_http_client；
+    # direct 下载用无 detour 的 client，避免被新内核拒绝。
     if jq -e '.route.rule_set[]? | select(.type == "remote")' "$BASE/config.tmp.json" >/dev/null 2>&1; then
         if jq '
-            def client_tag($d):
-                if $d == "direct" then "direct-download"
-                else "download-via-" + $d end;
             .route.rule_set = ((.route.rule_set // []) | map(
-                if .type == "remote" and (.download_detour // "") != "" then
-                    .http_client = (.http_client // client_tag(.download_detour))
-                    | del(.download_detour)
-                elif .type == "remote" and (.http_client // "") == "" then
+                if .type == "remote" and (.http_client // "") == "" then
                     .http_client = "direct-download"
                 else . end))
-            | .http_clients = (((.http_clients // []) + [{tag: "direct-download"}]
-                + ([.route.rule_set[]? | .http_client // empty
-                    | select(type == "string" and startswith("download-via-"))]
-                   | unique | map({tag: ., detour: .[13:]})))
+            | .http_clients = (((.http_clients // []) + [{tag: "direct-download"}])
                 | unique_by(.tag))
             | .route.default_http_client = (.route.default_http_client // "direct-download")
         ' "$BASE/config.tmp.json" > "$BASE/config.tmp.http-client.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.http-client.json" "$BASE/config.tmp.json"
         else
             rm -f "$BASE/config.tmp.http-client.json" "$BASE/config.tmp.json"
-            echo "rule-set http_client 迁移失败。"
+            echo "rule-set http_client 补齐失败。"
             return 1
         fi
     fi
@@ -9765,7 +8820,7 @@ list_link_files_in_protocol_order() {
     for _LINK_FILE in "$BASE/links"/*.txt; do
         [ -f "$_LINK_FILE" ] || continue
         case "$_LINK_FILE" in
-            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/snell.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt"|"$BASE/links/vless-argo.txt"|"$BASE/links/vmess-argo.txt") continue ;;
+            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/snell.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt") continue ;;
         esac
         printf '%s\n' "$_LINK_FILE"
     done
@@ -9828,34 +8883,6 @@ show_links() {
     fi
 }
 
-warp_normalize_rule_sets() {
-    [ -s "$WARP_ROUTE_FILE" ] || return 0
-    _WN_ROUTE="$BASE/route.json"
-    [ -s "$_WN_ROUTE" ] || _WN_ROUTE=/dev/null
-    if jq --slurpfile r "$_WN_ROUTE" '
-        (((.route.rule_set // []) | map(.tag)) + (if ($r | length) > 0 then (($r[0].route.rule_set // []) | map(.tag)) else [] end)) as $decl
-        | .route.rules = ((.route.rules // []) |
-            map(if (.rule_set | type) == "string" then .rule_set = [.rule_set] else . end) |
-            map(select((.rule_set == null) or
-                ([.rule_set[]? | select(. as $t | ($decl | index($t)) == null)] | length == 0))) |
-            (reduce .[] as $r ({seen: [], out: []};
-                ([$r.rule_set // [], $r.outbound // ""] | tojson) as $k
-                | if (.seen | index($k)) then . else .seen += [$k] | .out += [$r] end) | .out))
-    ' "$WARP_ROUTE_FILE" > "$WARP_ROUTE_FILE.tmp.$$" 2>/dev/null; then
-        if ! cmp -s "$WARP_ROUTE_FILE.tmp.$$" "$WARP_ROUTE_FILE"; then
-            mv -f "$WARP_ROUTE_FILE.tmp.$$" "$WARP_ROUTE_FILE"
-            chmod 600 "$WARP_ROUTE_FILE" 2>/dev/null || true
-            echo "[+] 已规范化 WARP rule_set 并移除引用未声明 tag 的规则。"
-        else
-            rm -f "$WARP_ROUTE_FILE.tmp.$$"
-        fi
-        return 0
-    fi
-    rm -f "$WARP_ROUTE_FILE.tmp.$$"
-    echo "[!] WARP rule_set 规范化失败。" >&2
-    return 1
-}
-
 warp_ensure_files() {
     if [ ! -s "$WARP_ENDPOINTS_FILE" ] || ! jq -e '.endpoints[]? | select(.type == "warp")' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1; then
         cat > "$WARP_ENDPOINTS_FILE" <<'WARPENDPOINT'
@@ -9891,47 +8918,6 @@ WARPENDPOINT
 }
 WARPROUTE
         chmod 600 "$WARP_ROUTE_FILE" 2>/dev/null || true
-    fi
-
-    # claude/gemini 规则源迁移（.50）：第三方个人域名 -> 同源
-    # MetaCubeX/meta-rules-dat（geo 版才有 anthropic/google-gemini）。
-    # 覆盖前先 .bak。
-    if grep -q 'main\.ssss\.nyc\.mn' "$WARP_ROUTE_FILE" 2>/dev/null; then
-        cp -f "$WARP_ROUTE_FILE" "$WARP_ROUTE_FILE.bak" 2>/dev/null || true
-        if jq '
-            .route.rule_set = ((.route.rule_set // []) | map(
-                if .url == "https://main.ssss.nyc.mn/claude.srs" then
-                    .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/anthropic.srs"
-                elif .url == "https://main.ssss.nyc.mn/gemini.srs" then
-                    .url = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google-gemini.srs"
-                else . end))
-        ' "$WARP_ROUTE_FILE" > "$WARP_ROUTE_FILE.tmp.$$" 2>/dev/null; then
-            mv -f "$WARP_ROUTE_FILE.tmp.$$" "$WARP_ROUTE_FILE"
-            chmod 600 "$WARP_ROUTE_FILE" 2>/dev/null || true
-            echo "[+] WARP claude/gemini 规则源已迁移到 MetaCubeX（旧文件备份为 warp-route.json.bak）。"
-        else
-            rm -f "$WARP_ROUTE_FILE.tmp.$$"
-        fi
-    fi
-
-    # 旧版 warp-route.json 使用已弃用的 download_detour（sing-box 1.14 弃用、
-    # 1.16 移除）；迁移为 http_client，rebuild 时还会再做一次兜底转换。
-    if jq -e '.route.rule_set[]? | select(.download_detour != null)' "$WARP_ROUTE_FILE" >/dev/null 2>&1; then
-        if jq '
-            .route.rule_set = ((.route.rule_set // []) | map(
-                if .type == "remote" and (.download_detour // "") != "" then
-                    .http_client = (.http_client //
-                        (if .download_detour == "direct" then "direct-download"
-                         else "download-via-" + .download_detour end))
-                    | del(.download_detour)
-                else . end))
-        ' "$WARP_ROUTE_FILE" > "$WARP_ROUTE_FILE.tmp.$$" 2>/dev/null; then
-            mv -f "$WARP_ROUTE_FILE.tmp.$$" "$WARP_ROUTE_FILE"
-            chmod 600 "$WARP_ROUTE_FILE" 2>/dev/null || true
-            echo "[+] WARP 规则集已迁移到 http_client（原 download_detour 已弃用）。"
-        else
-            rm -f "$WARP_ROUTE_FILE.tmp.$$"
-        fi
     fi
 
     jq -e '(.endpoints | type == "array") and ([.endpoints[]? | select(.tag == "wireguard-out")] | length == 1)' "$WARP_ENDPOINTS_FILE" >/dev/null 2>&1 || {
@@ -10064,7 +9050,7 @@ warp_apply() {
 
 warp_kernel_supported() {
     # 不在面板刷新时启动 sing-box version（完整内核进程峰值约 60MB，64MB 机器会 OOM）。
-    # 内核类型已缓存到 kernel-flavor（旧版 lite 会在 kernel_flavor 中自动迁移）：
+    # 内核类型已缓存到 kernel-flavor：
     # 只有完整扩展内核包含 gVisor/WARP。
     [ "$(kernel_flavor)" = "extended" ]
 }
@@ -10433,10 +9419,8 @@ outbound_set_final() {
 
 
 warp_manage() {
-    warp_normalize_rule_sets >/dev/null 2>&1 || true
     while :; do
         [ -t 1 ] && clear 2>/dev/null || true
-        warp_normalize_rule_sets || pause
 
         printf '%b\n' "${C_BRIGHT_MAGENTA}=== 分流管理（WARP / 自备出站） ===${C_RESET}"
         echo
@@ -10616,7 +9600,7 @@ update_kernel() {
 
     _TARGET_FLAVOR="${1:-$(kernel_flavor)}"
     case "$_TARGET_FLAVOR" in
-        extended-lite|lite)
+        extended-lite)
             _TARGET_FLAVOR="extended-lite"
             _KREPO="$KERNEL_REPO_LITE"
             _KLABEL="sing-box-extended-lite"
@@ -10758,7 +9742,6 @@ update_kernel() {
     fi
     _PREV_VER="$(cat "$BASE/sing-box-version" 2>/dev/null || true)"
     _PREV_FLAVOR="$(cat "$BASE/kernel-flavor" 2>/dev/null || true)"
-    _PREV_GVISOR="$(cat "$BASE/kernel-gvisor" 2>/dev/null || true)"
 
     # 维护锁先写再停服务（.92），watchdog 不在替换窗口拉起旧/残缺内核
     printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null || true
@@ -10864,11 +9847,6 @@ update_kernel() {
     _META_OK=1
     printf '%s\n' "$V" > "$BASE/sing-box-version" || _META_OK=0
     printf '%s\n' "$_TARGET_FLAVOR" > "$BASE/kernel-flavor" || _META_OK=0
-    if [ "$_TARGET_FLAVOR" = "extended" ]; then
-        printf '%s\n' 1 > "$BASE/kernel-gvisor" 2>/dev/null || _META_OK=0
-    else
-        printf '%s\n' 0 > "$BASE/kernel-gvisor" 2>/dev/null || _META_OK=0
-    fi
     grep -qxF "$V" "$BASE/sing-box-version" 2>/dev/null || _META_OK=0
     grep -qxF "$_TARGET_FLAVOR" "$BASE/kernel-flavor" 2>/dev/null || _META_OK=0
     [ "$_META_OK" = "1" ] || echo "[!] 内核 metadata 写入/核验失败，重启后请核对版本文件。" >&2
@@ -10886,7 +9864,6 @@ update_kernel() {
         fi
         if [ -n "$_PREV_VER" ]; then printf '%s\n' "$_PREV_VER" > "$BASE/sing-box-version"; else rm -f "$BASE/sing-box-version"; fi
         if [ -n "$_PREV_FLAVOR" ]; then printf '%s\n' "$_PREV_FLAVOR" > "$BASE/kernel-flavor"; else rm -f "$BASE/kernel-flavor"; fi
-        if [ -n "$_PREV_GVISOR" ]; then printf '%s\n' "$_PREV_GVISOR" > "$BASE/kernel-gvisor"; else rm -f "$BASE/kernel-gvisor"; fi
         if [ "$_PREV_CFG_OK" = "1" ] && [ -f "$_PREV_CFG" ]; then
             cp -p "$_PREV_CFG" "$BASE/config.json" 2>/dev/null || _KRB_OK=0
             chmod 600 "$BASE/config.json" 2>/dev/null || true
@@ -11026,7 +10003,7 @@ update_script() {
     check_updates
 
     echo "下载最新脚本..."
-    # 不再使用会被 cleanup_legacy_panel 清理的 sb.sh.new.* 名称。
+    # 使用独立的 update 临时名，避免与下载临时文件混淆。
     NEW_SCRIPT="/usr/local/bin/sb.sh.update.$$"
     if ! sb_download_capped "https://raw.githubusercontent.com/${DEPLOY_REPO}/main/sb-core.sh?_=$(date +%s)" "$NEW_SCRIPT" 2097152; then
         rm -f "$NEW_SCRIPT"
@@ -11561,7 +10538,6 @@ while :; do
     NODE_COUNT=0
     for _F in "$BASE/inbounds"/*.json; do
         [ -s "$_F" ] || continue
-        case "$_F" in "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;; esac
         NODE_COUNT=$((NODE_COUNT + 1))
     done
 
@@ -11729,12 +10705,6 @@ while :; do
         2)
             echo
             if ask_yes_no "确认卸载？"; then
-                if [ -x "$ARGO_CTL" ]; then
-                    sh "$ARGO_CTL" stop >/dev/null 2>&1 || true
-                fi
-                if command -v pkill >/dev/null 2>&1; then
-                    pkill -f "^$BASE/argo tunnel" >/dev/null 2>&1 || true
-                fi
                 if ! service_stop; then
                     echo "[!] 服务未能停止，已中止卸载（未删除任何文件）。" >&2
                     pause
@@ -11744,29 +10714,22 @@ while :; do
                 printf '%s\n' "$$" > "$BASE/.maintenance" 2>/dev/null || true
                 _UN_CUR="/tmp/.sb-crontab.cur.$$"
                 if command -v crontab >/dev/null 2>&1 && sb_cron_read "$_UN_CUR"; then
-                    grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" "$_UN_CUR" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -vF "block-cn.sh" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || true
+                    grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" "$_UN_CUR" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF "block-cn.sh" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || true
                 fi
                 rm -f "$_UN_CUR"
                 if systemd_running; then
-                    systemctl disable sing-box sing-box-sub sing-box-argo sing-box-cert-pin-retry.timer 2>/dev/null || true
+                    systemctl disable sing-box sing-box-sub sing-box-cert-pin-retry.timer 2>/dev/null || true
                 fi
-                rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service /etc/systemd/system/sing-box-argo.service /etc/systemd/system/sing-box-cert-pin-retry.service /etc/systemd/system/sing-box-cert-pin-retry.timer
-                rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service /etc/systemd/system/multi-user.target.wants/sing-box-argo.service /etc/systemd/system/timers.target.wants/sing-box-cert-pin-retry.timer
+                rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-sub.service /etc/systemd/system/sing-box-cert-pin-retry.service /etc/systemd/system/sing-box-cert-pin-retry.timer
+                rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box-sub.service /etc/systemd/system/timers.target.wants/sing-box-cert-pin-retry.timer
                 if systemd_running; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
                 rm -f /etc/init.d/sing-box /etc/local.d/sing-box.start
                 uninstall_acme_state
                 rm -f /usr/local/bin/sing-box
-                rm -f /usr/local/bin/lsb
-                rm -f /usr/local/bin/singbox
                 rm -f /usr/local/bin/sb
                 rm -f /usr/local/bin/sb.sh
                 rm -f /usr/local/bin/sb.sh.new.* /usr/local/bin/sb.sh.update.*
-                rm -f /usr/local/bin/install-singbox.sh
-                rm -f /usr/local/bin/sing-box-edit-config
                 rm -f /usr/local/bin/sing-box-manager
-                rm -f /tmp/sb-cert.sh
-                rm -f /tmp/get-acme.sh /tmp/.sb-cert-issue-marker /tmp/.sb-cert-new.crt /tmp/.sb-cert-new.key
-                rm -rf /root/sb-cert-backup
                 rm -rf "$BASE"
                 for _SB_BK in "$BASE".backup.*; do
                     [ -e "$_SB_BK" ] && rm -rf -- "$_SB_BK"
@@ -11774,16 +10737,14 @@ while :; do
                 uninstall_acme_state
 
                 if systemd_running; then
-                    systemctl disable sing-box sing-box-sub sing-box-argo sing-box-cert-pin-retry.timer 2>/dev/null || true
+                    systemctl disable sing-box sing-box-sub sing-box-cert-pin-retry.timer 2>/dev/null || true
                 fi
                 rm -f /etc/systemd/system/sing-box.service
                 rm -f /etc/systemd/system/sing-box-sub.service
-                rm -f /etc/systemd/system/sing-box-argo.service
                 rm -f /etc/systemd/system/sing-box-cert-pin-retry.service
                 rm -f /etc/systemd/system/sing-box-cert-pin-retry.timer
                 rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service
                 rm -f /etc/systemd/system/multi-user.target.wants/sing-box-sub.service
-                rm -f /etc/systemd/system/multi-user.target.wants/sing-box-argo.service
                 rm -f /etc/systemd/system/timers.target.wants/sing-box-cert-pin-retry.timer
                 if systemd_running; then
                     systemctl daemon-reload
@@ -11797,7 +10758,7 @@ while :; do
                 fi
                 _UN_CUR="/tmp/.sb-crontab.cur.$$"
                 if command -v crontab >/dev/null 2>&1 && sb_cron_read "$_UN_CUR"; then
-                    grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" "$_UN_CUR" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF -- "${ARGO_CTL:-__sb_no_match__}" | grep -vF "block-cn.sh" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || true
+                    grep -vE "GOMEMLIMIT=[0-9]+MiB $BIN" "$_UN_CUR" | grep -vF -- "$BASE/sing-box-start.sh" | grep -vF -- "${SUB_SCRIPT:-__sb_no_match__}" | grep -vF "block-cn.sh" | grep -vF -- "$BASE/cert-pin-retry.sh" | crontab - 2>/dev/null || true
                 fi
                 rm -f "$_UN_CUR"
 
@@ -12320,8 +11281,6 @@ for FILE in "$BASE/inbounds"/*.json; do
         echo "[!] 跳过节点 $TAG：listen_port 超出范围（$PORT）。" >&2
         continue
     fi
-    # 存量守卫：.89 已移除 Argo，旧入站即使清理失败也不生成节点
-    case "$TAG" in vless-argo|vmess-argo) continue ;; esac
 
     case "$TAG" in
         xhttp) NAME="XHTTP" ;;
@@ -12527,7 +11486,6 @@ done
 _EXPECTED=0
 for _EF in "$BASE/inbounds"/*.json; do
     [ -s "$_EF" ] || continue
-    case "$_EF" in "$BASE/inbounds/vless-argo.json"|"$BASE/inbounds/vmess-argo.json") continue ;; esac
     _EXPECTED=$((_EXPECTED + 1))
 done
 _GEN_OK=0
@@ -12679,8 +11637,6 @@ initial_setup() {
         "$LINK_DIR" \
         "$CERT_DIR" \
         "$BASE/info"
-
-    cleanup_legacy_argo || true
     load_cert_source
 
     detect_os
@@ -12918,15 +11874,9 @@ main() {
             exit 1
         }
         _UP_OK=1
-        # .89 迁移：先停用并清理存量 Argo（失败不阻断更新），随后的
-        # rebuild 会把订阅/链接重新生成为五节点
-        cleanup_legacy_argo || true
         _UP_HAS_INBOUND=0
         for _UP_IF in "$INBOUND_DIR"/*.json; do
             [ -s "$_UP_IF" ] || continue
-            case "$_UP_IF" in
-                "$INBOUND_DIR/vless-argo.json"|"$INBOUND_DIR/vmess-argo.json") continue ;;
-            esac
             _UP_HAS_INBOUND=1
             break
         done
@@ -12941,10 +11891,9 @@ main() {
         install_link_generator || { echo "[!] 链接生成器更新失败。" >&2; _UP_OK=0; }
         install_manager || { echo "[!] 管理器更新失败。" >&2; _UP_OK=0; }
         if [ "$_UP_OK" != "1" ]; then
-            echo "组件更新在安装阶段失败，已中止后续迁移/重建，避免混合状态；版本号未更新，修复后重试。" >&2
+            echo "组件更新在安装阶段失败，已中止后续重建，避免混合状态；版本号未更新，修复后重试。" >&2
             exit 1
         fi
-        SB_ROTATE_CERT=1 apply_protocol_defaults || { echo "[!] 协议默认参数/迁移更新失败。" >&2; _UP_OK=0; }
         ensure_default_dns || { echo "[!] 默认 DNS 配置更新失败。" >&2; _UP_OK=0; }
         if ! dns_config_valid; then
             echo "[!] DNS 配置校验失败。" >&2
@@ -13034,7 +11983,7 @@ main() {
             global_lock_acquire || exit 1
             _AUTO_BACKUP="${BASE}.backup.$(date +%Y%m%d-%H%M%S).$$"
             if cp -a "$BASE" "$_AUTO_BACKUP" 2>/dev/null; then
-                rm -f "$_AUTO_BACKUP/argo" "$_AUTO_BACKUP/cache.db" "$_AUTO_BACKUP/argo.log" "$_AUTO_BACKUP/.apt-install.log"
+                rm -f "$_AUTO_BACKUP/cache.db" "$_AUTO_BACKUP/.apt-install.log"
                 rm -rf "$_AUTO_BACKUP/.global-operation.lock"
                 echo "已备份现有配置：$_AUTO_BACKUP"
                 prune_auto_backups
@@ -13079,9 +12028,9 @@ main() {
         if [ -f "$BASE/config.json" ]; then
             _AUTO_BACKUP="${BASE}.backup.$(date +%Y%m%d-%H%M%S).$$"
             if cp -a "$BASE" "$_AUTO_BACKUP" 2>/dev/null; then
-                # 备份排除大文件（cloudflared/cache/日志），小磁盘不爆（.50）
-                rm -f "$_AUTO_BACKUP/argo" "$_AUTO_BACKUP/cache.db" \
-                    "$_AUTO_BACKUP/argo.log" "$_AUTO_BACKUP/.apt-install.log"
+                # 备份排除大文件（cache/日志），小磁盘不爆（.50）
+                rm -f "$_AUTO_BACKUP/cache.db" \
+                    "$_AUTO_BACKUP/.apt-install.log"
                 rm -rf "$_AUTO_BACKUP/.global-operation.lock"
                 touch "$_AUTO_BACKUP" 2>/dev/null || true
                 echo "已备份现有配置：$_AUTO_BACKUP"
