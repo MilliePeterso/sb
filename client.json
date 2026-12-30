@@ -78,7 +78,6 @@
       "outbounds": [
         "Reality",
         "XHTTP",
-        "Snell",
         "AnyTLS",
         "Hysteria2"
       ],
@@ -138,20 +137,10 @@
       }
     },
     {
-      "type": "snell",
-      "tag": "Snell",
-      "server": "CHANGE_ME_SERVER_IP",
-      "server_port": 40445,
-      "version": 6,
-      "psk": "CHANGE_ME_SNELL_V6_PSK",
-      "mode": "default",
-      "reuse": false
-    },
-    {
       "type": "anytls",
       "tag": "AnyTLS",
       "server": "CHANGE_ME_SERVER_IP",
-      "server_port": 40446,
+      "server_port": 40445,
       "password": "CHANGE_ME_ANYTLS_PASSWORD",
       "idle_session_check_interval": "30s",
       "idle_session_timeout": "30s",
@@ -174,7 +163,7 @@
       "type": "hysteria2",
       "tag": "Hysteria2",
       "server": "CHANGE_ME_SERVER_IP",
-      "server_port": 40447,
+      "server_port": 40446,
       "password": "CHANGE_ME_HYSTERIA2_PASSWORD",
       "obfs": {
         "type": "salamander",

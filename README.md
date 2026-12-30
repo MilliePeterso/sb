@@ -1,6 +1,6 @@
-# sb — sing-box 五协议部署（自用融合脚本）
+# sb — sing-box 四协议部署（自用融合脚本）
 
-五协议：Reality / XHTTP / Snell / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2026.12.30.97`。
+四协议：Reality / XHTTP / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2026.12.30.98`。
 
 ## 安装
 
@@ -18,7 +18,7 @@ wget -qO /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh'
 curl -fsSL -o /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh' && [ -s /tmp/sb-install.sh ] && sh -n /tmp/sb-install.sh && SB_AUTO_INSTALL=1 sh /tmp/sb-install.sh
 ```
 
-- 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有协议。安装时会回车确认起始端口，需 5 个协议端口加订阅端口共 6 个连续端口（订阅在起始端口前一位）。
+- 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有协议。安装时会回车确认起始端口，需 4 个协议端口加订阅端口共 5 个连续端口（订阅在起始端口前一位）。
 - 逐项选择：去掉 `SB_AUTO_INSTALL=1`，改用 `SB_INTERACTIVE=1`。内核始终按有效内存自动选择，不在安装时强制指定。
 - 不要用 `curl | sh`（端口提问会读脚本内容）；管理用 `sb` 命令，不要重跑安装命令。
 
@@ -32,7 +32,7 @@ curl -fsSL -o /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/s
 
 | 内存 | 内核 | GOMEMLIMIT | 说明 |
 | --- | --- | --- | --- |
-| <128MB | extended-lite | 24MiB | 五协议保留；无 WARP |
+| <128MB | extended-lite | 24MiB | 四协议保留；无 WARP |
 | 128MB | extended | 48MiB | 完整模式，含 WARP |
 | 256MB 及以上 | extended | 96MiB | 分档封顶（以 NAT 机为主） |
 
@@ -46,19 +46,18 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 | --- | --- |
 | Reality | TCP 40443 |
 | XHTTP | TCP 40444 |
-| Snell | TCP 40445 |
-| AnyTLS | TCP 40446 |
-| Hysteria2 | UDP 40447 |
+| AnyTLS | TCP 40445 |
+| Hysteria2 | UDP 40446 |
 | 订阅 | TCP 40442（首个节点端口前一位） |
 
-客户端要求：Mihomo 1.19.34+；v2rayN 用 Xray-core 25.9.5+。官方 sing-box 不支持 XHTTP / VLESS Encryption / Snell v6，必须用扩展内核。
+客户端要求：Mihomo 1.19.34+；v2rayN 用 Xray-core 25.9.5+。官方 sing-box 不支持 XHTTP / VLESS Encryption，必须用扩展内核。
 
 ## 订阅
 
-- Clash/Mihomo：`http://<IP>:<订阅端口>/<token>/clash.yaml`；v2ray：同路径 `/v2ray`（无 Snell）。默认 HTTP 明文：订阅内容（含节点凭据）在传输中可被中间人看到，token 只防猜测不防窃听；介意请切 HTTPS 或只在可信网络拉取。菜单 `3` → `4` 可一键切换 HTTPS：需受信任证书链、serverAuth、SAN 覆盖用于 URL 的证书域名且未过期，非泛域名；切换后旧地址失效，需重新导入订阅。自签证书不启用 HTTPS。
+- Clash/Mihomo：`http://<IP>:<订阅端口>/<token>/clash.yaml`；v2ray：同路径 `/v2ray`。默认 HTTP 明文：订阅内容（含节点凭据）在传输中可被中间人看到，token 只防猜测不防窃听；介意请切 HTTPS 或只在可信网络拉取。菜单 `3` → `4` 可一键切换 HTTPS：需受信任证书链、serverAuth、SAN 覆盖用于 URL 的证书域名且未过期，非泛域名；切换后旧地址失效，需重新导入订阅。自签证书不启用 HTTPS。
 - 菜单 `3` → `3` 可轮换订阅 token；轮换后旧订阅地址立即失效。
 - Clash/Mihomo 自签 TLS 节点写入证书 SHA-256 `fingerprint`，v2ray 链接保留 `pinSHA256`，不再只靠跳过证书校验。
-- 节点顺序：Reality → XHTTP → Snell → AnyTLS → Hysteria2。
+- 节点顺序：Reality → XHTTP → AnyTLS → Hysteria2。
 - Clash/Mihomo 首次导入会在线拉取 GEOSITE/GEOIP 与 anti-AD 规则集（客户端行为），无网或拉取失败时相关分流规则不生效，节点本身不受影响。
 - 故障切换组每 60 秒健康检查、连续失败才切换（加迟滞防弱网横跳）；影音社交组访问时才检查（60 秒）。订阅重载保留选中节点与 fake-ip 映射。订阅默认只监听本机（`allow-lan: false`）。
 
@@ -76,7 +75,7 @@ BBR 低内存/完整模式共用安全参数：`tcp_slow_start_after_idle=0`、`
 `sb.sh` 入口 · `sb-core.sh` 完整脚本 · `acme.sh` 真证书工具 · `server.json`/`client.json` 手动部署示例 · `UPSTREAM.md` 上游对照
 
 - 示例中所有 `CHANGE_ME_*` 占位符必须替换。
-- `server.json` 与 `client.json` 的 Snell/AnyTLS/Hysteria2/Salamander PSK 和密码必须填同一个值；Reality、VLESS Encryption 的私钥/公钥必须成对生成并对应。
+- `server.json` 与 `client.json` 的 AnyTLS/Hysteria2/Salamander PSK 和密码必须填同一个值；Reality、VLESS Encryption 的私钥/公钥必须成对生成并对应。
 - `server.json` 的 AnyTLS/Hysteria2 `server_name` 必须与客户端 `server_name` 一致，并填写服务端实际证书路径；默认自签证书路径示例为 `/etc/sing-box/cert/www.analog.com.crt` 和 `/etc/sing-box/cert/www.analog.com.key`。
 - `server.json` 中 VLESS Reality 的 `tls.reality.handshake.server` 必须与客户端 Reality `server_name` 一致。
 - `client.json` 的 AnyTLS/Hy2 `insecure: true` 对应默认自签证书；使用真证书时改为 `false`，并填证书真实 SNI。自签时更推荐填证书 pin（sing-box 出站 `certificate_public_key_sha256` / Clash `fingerprint`，值见订阅生成结果），并把 `insecure` 改 `false`。

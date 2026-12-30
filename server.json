@@ -131,19 +131,10 @@
       }
     },
     {
-      "type": "snell",
-      "tag": "snell",
-      "listen": "::",
-      "listen_port": 40445,
-      "version": 6,
-      "psk": "CHANGE_ME_SNELL_V6_PSK",
-      "mode": "default"
-    },
-    {
       "type": "anytls",
       "tag": "anytls",
       "listen": "::",
-      "listen_port": 40446,
+      "listen_port": 40445,
       "users": [
         {
           "name": "user1",
@@ -171,7 +162,7 @@
       "type": "hysteria2",
       "tag": "hysteria2",
       "listen": "::",
-      "listen_port": 40447,
+      "listen_port": 40446,
       "ignore_client_bandwidth": false,
       "bbr_profile": "standard",
       "users": [
@@ -213,7 +204,15 @@
       },
       {
         "action": "reject",
-        "ip_cidr": ["100.64.0.0/10", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32"]
+        "ip_cidr": [
+          "100.64.0.0/10",
+          "192.0.2.0/24",
+          "198.51.100.0/24",
+          "203.0.113.0/24",
+          "198.18.0.0/15",
+          "240.0.0.0/4",
+          "2001:db8::/32"
+        ]
       }
     ],
     "final": "direct",

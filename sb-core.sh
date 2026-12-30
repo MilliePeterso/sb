@@ -14,7 +14,6 @@
 # Protocol:
 #   Reality（VLESS + TCP + REALITY + Vision + VLESS Encryption）
 #   XHTTP（VLESS + XHTTP + REALITY + Vision + VLESS Encryption）
-#   Snell（v6 流量塑形混淆）
 #   AnyTLS（TLS + 填充方案）
 #   Hysteria2（TLS + Salamander QUIC 混淆）
 #
@@ -28,7 +27,7 @@
 #   - Default dual DNS 1.1.1.1 + 8.8.8.8
 #   - Interactive configuration
 #   - Multi-config management
-#   - Reality / XHTTP / AnyTLS / Hysteria2 links + Snell 客户端配置
+#   - Reality / XHTTP / AnyTLS / Hysteria2 links
 #   - WARP split routing via wireguard endpoint
 #   - systemd / crontab（Alpine）
 #   - sb management panel
@@ -38,7 +37,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.30.97"
+SCRIPT_VERSION="2026.12.30.98"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -1384,7 +1383,7 @@ select_kernel_flavor() {
     ui_title "内核准备"
     printf '%b\n' "  ${_KERNEL_REASON}: ${C_CYAN}$(kernel_display_name "$KERNEL_FLAVOR")${C_RESET}"
     if [ "$KERNEL_FLAVOR" = "extended-lite" ]; then
-        echo "  低内存模式：保留当前五协议；不含 WARP"
+        echo "  低内存模式：保留当前四协议；不含 WARP"
     else
         echo "  完整模式：含 gVisor / WARP"
     fi
@@ -2938,45 +2937,16 @@ EOF
     echo "Reality 已添加。"
 }
 
-# ==========================================================
-# Snell（v6）
-# ==========================================================
-
-add_snell() {
-
-    TAG="snell"
-    FILE="$INBOUND_DIR/${TAG}.json"
-
-    if [ -s "$FILE" ]; then
-        echo "该配置已经存在。"
-        return
+# Snell 已移除：更新/安装时清掉已有 Snell 入站，避免残留节点继续监听
+# 或让订阅生成因未知类型失败。
+remove_snell_protocol() {
+    [ -e "$INBOUND_DIR/snell.json" ] || [ -e "$BASE/info/snell" ] || [ -e "$LINK_DIR/snell.txt" ] || return 0
+    rm -f "$INBOUND_DIR/snell.json" "$BASE/info/snell" "$LINK_DIR/snell.txt"
+    if [ -f "$BASE/order" ]; then
+        grep -Evx 'snell\.json' "$BASE/order" > "$BASE/order.tmp.$$" 2>/dev/null || true
+        mv -f "$BASE/order.tmp.$$" "$BASE/order" 2>/dev/null || rm -f "$BASE/order.tmp.$$"
     fi
-
-    PSK="$(random_password)"; [ -n "$PSK" ] || { echo "PSK 生成失败。"; return 1; }
-    PORT="${1:-40445}"
-
-    cat > "$FILE.tmp.$$" <<EOF
-{
-  "type": "snell",
-  "tag": "$TAG",
-  "listen": "::",
-  "listen_port": $PORT,
-  "version": 6,
-  "psk": "$PSK",
-  "mode": "default"
-}
-EOF
-    mv -f "$FILE.tmp.$$" "$FILE" || { rm -f "$FILE.tmp.$$"; return 1; }
-    chmod 600 "$FILE" 2>/dev/null || true
-
-    save_info "$TAG" \
-        "PSK=$PSK" \
-        "PORT=$PORT" \
-        "MODE=default"
-
-    append_order "$(basename "$FILE")"
-
-    echo "Snell 已添加（已启用 default 流量塑形）。"
+    echo "[+] 已移除 Snell 协议（现有四协议不受影响）。"
 }
 
 # ==========================================================
@@ -2991,7 +2961,7 @@ add_anytls() {
     ensure_certificate || return 1
 
     PASSWORD="$(random_password)"; [ -n "$PASSWORD" ] || { echo "密码生成失败。"; return 1; }
-    PORT="${1:-40446}"
+    PORT="${1:-40445}"
 
     cat > "$FILE.tmp.$$" <<EOF
 {
@@ -3049,7 +3019,7 @@ add_hysteria2() {
 
     PASSWORD="$(random_password)"; [ -n "$PASSWORD" ] || { echo "密码生成失败。"; return 1; }
     OBFS_PASSWORD="$(random_password)"; [ -n "$OBFS_PASSWORD" ] || { echo "混淆密码生成失败。"; return 1; }
-    PORT="${1:-40447}"
+    PORT="${1:-40446}"
 
     if [ "${AUTO_INSTALL:-0}" = "1" ]; then
         UP=""
@@ -4407,15 +4377,15 @@ dns:
 proxies:
 YAMLEOF
 
-# 故障切换顺序固定为 Reality → XHTTP → Snell → AnyTLS → Hysteria2
+# 故障切换顺序固定为 Reality → XHTTP → AnyTLS → Hysteria2
 INBOUND_FILES=""
-for _ORDER_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+for _ORDER_TAG in vless-tcp-reality-enc xhttp anytls hysteria2; do
     [ -s "$BASE/inbounds/$_ORDER_TAG.json" ] && INBOUND_FILES="$INBOUND_FILES $BASE/inbounds/$_ORDER_TAG.json"
 done
 for F in "$BASE/inbounds"/*.json; do
     [ -s "$F" ] || continue
     case "$F" in
-        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/snell.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json") continue ;;
+        "$BASE/inbounds/vless-tcp-reality-enc.json"|"$BASE/inbounds/xhttp.json"|"$BASE/inbounds/anytls.json"|"$BASE/inbounds/hysteria2.json") continue ;;
     esac
     INBOUND_FILES="$INBOUND_FILES $F"
 done
@@ -4461,7 +4431,6 @@ for F in $INBOUND_FILES; do
     case "$TAG" in
         xhttp) NAME="XHTTP" ;;
         vless-tcp-reality-enc) NAME="Reality" ;;
-        snell) NAME="Snell" ;;
         anytls) NAME="AnyTLS" ;;
         hysteria2) NAME="Hysteria2" ;;
         *) NAME="$TAG" ;;
@@ -4563,36 +4532,6 @@ EOF
     encryption: "$(ye "$VLESS_ENC")"
 EOF
             fi
-            GENERATED_TAGS="$GENERATED_TAGS$TAG "
-            printf '      - "%s"\n' "$(ye "$REMARK")" >> "$GROUP_TMP"
-            SEEN_NAMES="$SEEN_NAMES$REMARK "
-            ;;
-
-        snell)
-            PSK="$(jq -r '.psk // empty' "$F" 2>/dev/null)"
-            if gen_missing "$PSK"; then
-                gen_skip "Snell PSK"
-                continue
-            fi
-            VER="$(jq -r '.version // empty' "$F" 2>/dev/null)"
-            case "$VER" in
-                ''|*[!0-9]*) VER=6; gen_warn_default "Snell version" "6" ;;
-                0) gen_skip "Snell version 为 0"; continue ;;
-            esac
-            SNELL_MODE="$(jq -r '.mode // empty' "$F" 2>/dev/null)"
-            if gen_missing "$SNELL_MODE"; then SNELL_MODE="default"; gen_warn_default "Snell mode" "$SNELL_MODE"; fi
-
-            cat >> "$YAML_TMP" <<EOF
-  - name: "$(ye "$REMARK")"
-    type: snell
-    server: "$(ye "$IP")"
-    port: $PORT
-    psk: "$(ye "$PSK")"
-    version: $VER
-    mode: "$(ye "$SNELL_MODE")"
-    reuse: false
-    udp: true
-EOF
             GENERATED_TAGS="$GENERATED_TAGS$TAG "
             printf '      - "%s"\n' "$(ye "$REMARK")" >> "$GROUP_TMP"
             SEEN_NAMES="$SEEN_NAMES$REMARK "
@@ -4715,13 +4654,12 @@ if [ -s "$LINK_TMP" ]; then
 fi
 
 # 影音社交优先使用 Hysteria2
-for _G in hysteria2 vless-tcp-reality-enc xhttp snell anytls; do
+for _G in hysteria2 vless-tcp-reality-enc xhttp anytls; do
     # 只引用实际生成的节点，避免分组指向被 fail-closed 跳过的节点
     case "$GENERATED_TAGS" in *" $_G "*) ;; *) continue ;; esac
     case "$_G" in
         vless-tcp-reality-enc) _GN="Reality" ;;
         xhttp) _GN="XHTTP" ;;
-        snell) _GN="Snell" ;;
         anytls) _GN="AnyTLS" ;;
         hysteria2) _GN="Hysteria2" ;;
         *) _GN="$_G" ;;
@@ -5356,7 +5294,7 @@ show_subscription_info() {
     sed -n 's|^PORT=|订阅端口：|p' "$SUB_INFO"
     _P="$(sed -n 's/^PORT=//p' "$SUB_INFO" 2>/dev/null)"
     [ -n "$_P" ] && printf '  提示：外部导入需在防火墙/NAT 放行 TCP %s\n' "$_P"
-    printf '  客户端：Clash/Mihomo 需 >= 1.19.34（Snell v6 / XHTTP / VLESS Encryption）；v2rayN 需使用 Xray-core 25.9.5+\n'
+    printf '  客户端：Clash/Mihomo 需 >= 1.19.34（XHTTP / VLESS Encryption）；v2rayN 需使用 Xray-core 25.9.5+\n'
     printf '  提示：Hysteria2 走 UDP，防火墙/NAT 还需放行其 UDP 端口（见节点信息）。\n'
 }
 
@@ -5812,9 +5750,9 @@ run_selection() {
     RAW="$(printf '%s' "$SELECTION" | sed 's/，/,/g' | tr ',' ' ')"
     WANT_ALL=0
     for ITEM in $RAW; do
-        [ "$ITEM" = "6" ] && WANT_ALL=1
+        [ "$ITEM" = "5" ] && WANT_ALL=1
     done
-    [ "$WANT_ALL" = "1" ] && RAW="1 2 3 4 5"
+    [ "$WANT_ALL" = "1" ] && RAW="1 2 3 4"
 
     ITEMS=""
     for ITEM in $RAW; do
@@ -5823,9 +5761,8 @@ run_selection() {
         case "$ITEM" in
             1) F="$INBOUND_DIR/vless-tcp-reality-enc.json"; N="Reality" ;;
             2) F="$INBOUND_DIR/xhttp.json"; N="XHTTP" ;;
-            3) F="$INBOUND_DIR/snell.json"; N="Snell" ;;
-            4) F="$INBOUND_DIR/anytls.json"; N="AnyTLS" ;;
-            5) F="$INBOUND_DIR/hysteria2.json"; N="Hysteria2" ;;
+            3) F="$INBOUND_DIR/anytls.json"; N="AnyTLS" ;;
+            4) F="$INBOUND_DIR/hysteria2.json"; N="Hysteria2" ;;
             *) echo "无效选项：$ITEM（已跳过）"; continue ;;
         esac
 
@@ -5938,9 +5875,8 @@ run_selection() {
         case "$ITEM" in
             1) _AF="vless-tcp-reality-enc"; _AN="Reality"; add_vless_tcp "$P" ;;
             2) _AF="xhttp"; _AN="XHTTP"; add_xhttp "$P" ;;
-            3) _AF="snell"; _AN="Snell"; add_snell "$P" ;;
-            4) _AF="anytls"; _AN="AnyTLS"; add_anytls "$P" ;;
-            5) _AF="hysteria2"; _AN="Hysteria2"; add_hysteria2 "$P" ;;
+            3) _AF="anytls"; _AN="AnyTLS"; add_anytls "$P" ;;
+            4) _AF="hysteria2"; _AN="Hysteria2"; add_hysteria2 "$P" ;;
         esac
         _ARC=$?
         # 补齐/安装逐个核验（.90）：生成失败或入站文件缺失/为空都算失败，
@@ -5977,25 +5913,25 @@ add_config_menu() {
     done
 
     printf '%b\n' "  内核: ${C_CYAN}$(kernel_display_name)${C_RESET}  |  当前节点: ${NODE_COUNT}"
-    printf '%b\n' "  协议: ${C_CYAN}Reality / XHTTP / Snell / AnyTLS / Hysteria2${C_RESET}"
+    printf '%b\n' "  协议: ${C_CYAN}Reality / XHTTP / AnyTLS / Hysteria2${C_RESET}"
     echo
 
     _NEED=0
-    for _T in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+    for _T in vless-tcp-reality-enc xhttp anytls hysteria2; do
         [ -s "$INBOUND_DIR/$_T.json" ] || _NEED=1
     done
     if [ "$_NEED" = "0" ]; then
-        echo "  五个核心协议均已存在，无需补齐。"
+        echo "  四个核心协议均已存在，无需补齐。"
         return 0
     fi
 
-    echo "  将安装/补齐全部五个核心协议（已存在的自动跳过）。"
+    echo "  将安装/补齐全部四个核心协议（已存在的自动跳过）。"
     echo
 
-    run_selection 6 || return 1
+    run_selection 5 || return 1
 
     _MISSING=""
-    for _T in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+    for _T in vless-tcp-reality-enc xhttp anytls hysteria2; do
         [ -s "$INBOUND_DIR/$_T.json" ] || _MISSING="$_MISSING $_T"
     done
     if [ -n "$_MISSING" ]; then
@@ -6149,14 +6085,14 @@ init_client_address() {
 }
 
 list_link_files_in_protocol_order() {
-    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+    for _LINK_TAG in vless-tcp-reality-enc xhttp anytls hysteria2; do
         [ -f "$LINK_DIR/$_LINK_TAG.txt" ] && printf '%s\n' "$LINK_DIR/$_LINK_TAG.txt"
     done
 
     for _LINK_FILE in "$LINK_DIR"/*.txt; do
         [ -f "$_LINK_FILE" ] || continue
         case "$_LINK_FILE" in
-            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/snell.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt") continue ;;
+            "$LINK_DIR/vless-tcp-reality-enc.txt"|"$LINK_DIR/xhttp.txt"|"$LINK_DIR/anytls.txt"|"$LINK_DIR/hysteria2.txt") continue ;;
         esac
         printf '%s\n' "$_LINK_FILE"
     done
@@ -6167,7 +6103,6 @@ link_file_display_name() {
     case "$(basename "$1")" in
         vless-tcp-reality-enc.txt) printf '%s\n' "Reality" ;;
         xhttp.txt) printf '%s\n' "XHTTP" ;;
-        snell.txt) printf '%s\n' "Snell" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
         *) basename "$1" ;;
@@ -8813,14 +8748,14 @@ client_address_menu() {
 }
 
 list_link_files_in_protocol_order() {
-    for _LINK_TAG in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+    for _LINK_TAG in vless-tcp-reality-enc xhttp anytls hysteria2; do
         [ -f "$BASE/links/$_LINK_TAG.txt" ] && printf '%s\n' "$BASE/links/$_LINK_TAG.txt"
     done
 
     for _LINK_FILE in "$BASE/links"/*.txt; do
         [ -f "$_LINK_FILE" ] || continue
         case "$_LINK_FILE" in
-            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/snell.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt") continue ;;
+            "$BASE/links/vless-tcp-reality-enc.txt"|"$BASE/links/xhttp.txt"|"$BASE/links/anytls.txt"|"$BASE/links/hysteria2.txt") continue ;;
         esac
         printf '%s\n' "$_LINK_FILE"
     done
@@ -8831,7 +8766,6 @@ link_file_display_name() {
     case "$(basename "$1")" in
         vless-tcp-reality-enc.txt) printf '%s\n' "Reality" ;;
         xhttp.txt) printf '%s\n' "XHTTP" ;;
-        snell.txt) printf '%s\n' "Snell" ;;
         anytls.txt) printf '%s\n' "AnyTLS" ;;
         hysteria2.txt) printf '%s\n' "Hysteria2" ;;
         *) basename "$1" ;;
@@ -8861,7 +8795,7 @@ show_links() {
         sed -n 's|^PORT=|订阅端口：|p' "$BASE/subscription.info"
         _P="$(sed -n 's/^PORT=//p' "$BASE/subscription.info" 2>/dev/null)"
         [ -n "$_P" ] && printf '  提示：外部导入需在防火墙/NAT 放行 TCP %s\n' "$_P"
-        printf '  客户端：Clash/Mihomo 需 >= 1.19.34（Snell v6 / XHTTP / VLESS Encryption）；v2rayN 需使用 Xray-core 25.9.5+\n'
+        printf '  客户端：Clash/Mihomo 需 >= 1.19.34（XHTTP / VLESS Encryption）；v2rayN 需使用 Xray-core 25.9.5+\n'
     printf '  提示：Hysteria2 走 UDP，防火墙/NAT 还需放行其 UDP 端口（见节点信息）。\n'
     fi
 
@@ -9894,7 +9828,7 @@ switch_kernel() {
     echo
     echo "当前内核：$(kernel_display_name "$_CUR_FLAVOR")（$_CUR_FLAVOR）"
     echo
-    printf '%b\n' "${C_BRIGHT_CYAN}1. 低内存模式（sing-box-extended-lite，保留五协议，不含 WARP）${C_RESET}"
+    printf '%b\n' "${C_BRIGHT_CYAN}1. 低内存模式（sing-box-extended-lite，保留四协议，不含 WARP）${C_RESET}"
     printf '%b\n' "${C_BRIGHT_GREEN}2. 完整模式（sing-box-extended，含 gVisor / WARP）${C_RESET}"
     printf '%b\n' "${C_RED}0. 返回${C_RESET}"
     if [ "$_CUR_FLAVOR" = "extended-lite" ]; then
@@ -10896,7 +10830,7 @@ url_encode() {
         print out
     }'
 }
-# YAML/JSON 双引号标量转义（Snell 配置片段用）
+# YAML/JSON 双引号标量转义
 ye() {
     printf '%s' "$1" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
@@ -11285,7 +11219,6 @@ for FILE in "$BASE/inbounds"/*.json; do
     case "$TAG" in
         xhttp) NAME="XHTTP" ;;
         vless-tcp-reality-enc) NAME="Reality" ;;
-        snell) NAME="Snell" ;;
         anytls) NAME="AnyTLS" ;;
         hysteria2) NAME="Hysteria2" ;;
         *) NAME="$TAG" ;;
@@ -11356,48 +11289,6 @@ for FILE in "$BASE/inbounds"/*.json; do
             fi
         else
             gen_skip "Reality（tls.reality.enabled 非 true）"
-        fi
-        ;;
-
-    snell)
-
-        PSK="$(jq -r '.psk // empty' "$FILE" 2>/dev/null)"
-        SNELL_MODE="$(jq -r '.mode // empty' "$FILE" 2>/dev/null)"
-        if gen_missing "$SNELL_MODE"; then SNELL_MODE="default"; gen_warn_default "Snell mode" "$SNELL_MODE"; fi
-        SNELL_VER="$(jq -r '.version // empty' "$FILE" 2>/dev/null)"
-        case "$SNELL_VER" in
-            ''|*[!0-9]*) SNELL_VER=6; gen_warn_default "Snell version" "6" ;;
-        esac
-        if [ "$SNELL_VER" = "0" ]; then
-            gen_skip "Snell version 为 0"
-        elif gen_missing "$PSK"; then
-            gen_skip "Snell PSK"
-        else
-
-        cat > "$LINK_DIR/$TAG.txt" <<SNELLEOF
-# Snell v6 没有通用 URI，请使用下面任一客户端配置
-# sing-box 出站 JSON：
-{
-  "type": "snell",
-  "tag": "snell-out",
-  "server": "$IP",
-  "server_port": $PORT,
-  "version": $SNELL_VER,
-  "psk": "$(ye "$PSK")",
-  "mode": "$(ye "$SNELL_MODE")",
-  "reuse": false
-}
-# Mihomo / Clash.Meta（需支持 Snell v6 的版本）：
-proxies:
-  - name: "$(ye "$REMARK")"
-    type: snell
-    server: "$IP"
-    port: $PORT
-    psk: "$(ye "$PSK")"
-    version: $SNELL_VER
-    mode: "$(ye "$SNELL_MODE")"
-    reuse: false
-SNELLEOF
         fi
         ;;
 
@@ -11637,6 +11528,7 @@ initial_setup() {
         "$LINK_DIR" \
         "$CERT_DIR" \
         "$BASE/info"
+    remove_snell_protocol
     load_cert_source
 
     detect_os
@@ -11645,7 +11537,7 @@ initial_setup() {
     ui_title "sing-box 一键部署"
     printf '%b\n' "  系统: ${C_CYAN}${OS_NAME}${C_RESET}  |  架构: ${C_CYAN}${ARCH}${C_RESET}"
     printf '%b\n' "  内核: ${C_CYAN}sing-box-extended / sing-box-extended-lite${C_RESET}（按内存自动选择；低于128MB用裁剪版，128MB及以上用完整版）"
-    printf '%b\n' "  协议: Reality / XHTTP / Snell / AnyTLS / Hysteria2"
+    printf '%b\n' "  协议: Reality / XHTTP / AnyTLS / Hysteria2"
     printf '%b\n' "  订阅: ${C_CYAN}Clash/Mihomo、v2ray${C_RESET}"
     if [ "${AUTO_INSTALL:-0}" = "1" ]; then
         printf '%b\n' "  ${C_CYAN}自动安装：使用默认配置（自签证书、默认 SNI、Hysteria2 不限速）${C_RESET}"
@@ -11675,7 +11567,7 @@ initial_setup() {
     install_manager || { echo "[!] 管理面板安装失败，已中止安装。" >&2; exit 1; }
 
     ui_title "节点备注设置"
-    echo "节点备注为纯协议名：Reality / XHTTP / Snell / AnyTLS / Hysteria2"
+    echo "节点备注为纯协议名：Reality / XHTTP / AnyTLS / Hysteria2"
     echo
 
     detect_country
@@ -11739,12 +11631,12 @@ initial_setup() {
 
     printf '%b\n' "  内核: ${C_CYAN}$(kernel_display_name)${C_RESET}  |  国家: ${C_CYAN}${COUNTRY}${C_RESET}"
     printf '%b\n' "  证书: ${C_CYAN}${CERT_SNI}${C_RESET}  |  回国流量屏蔽: ${BLOCK_UI}"
-    printf '%b\n' "  协议: ${C_CYAN}Reality / XHTTP / Snell / AnyTLS / Hysteria2${C_RESET}"
+    printf '%b\n' "  协议: ${C_CYAN}Reality / XHTTP / AnyTLS / Hysteria2${C_RESET}"
     echo
-    echo "  正在安装全部五个核心协议..."
+    echo "  正在安装全部四个核心协议..."
     echo
 
-    run_selection 6 || exit 1
+    run_selection 5 || exit 1
 
     if ! ls "$INBOUND_DIR"/*.json >/dev/null 2>&1; then
         echo
@@ -11752,7 +11644,7 @@ initial_setup() {
         exit 1
     fi
     _MISSING_PROTOCOLS=""
-    for _MP in vless-tcp-reality-enc xhttp snell anytls hysteria2; do
+    for _MP in vless-tcp-reality-enc xhttp anytls hysteria2; do
         [ -s "$INBOUND_DIR/$_MP.json" ] || _MISSING_PROTOCOLS="$_MISSING_PROTOCOLS $_MP"
     done
     if [ -n "$_MISSING_PROTOCOLS" ]; then
@@ -11874,6 +11766,7 @@ main() {
             exit 1
         }
         _UP_OK=1
+        remove_snell_protocol
         _UP_HAS_INBOUND=0
         for _UP_IF in "$INBOUND_DIR"/*.json; do
             [ -s "$_UP_IF" ] || continue

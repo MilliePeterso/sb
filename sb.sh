@@ -6,7 +6,7 @@
 # Compatibility markers for older installed managers:
 # --install --auto-install --add-config --update-components --cert --set-cert-dir --refresh-script
 # Keep SCRIPT_VERSION in sync with sb-core.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.30.97"
+SCRIPT_VERSION="2026.12.30.98"
 
 if [ "$(id -u)" != "0" ]; then
     echo "请使用 root 运行。" >&2
