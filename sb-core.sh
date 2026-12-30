@@ -38,7 +38,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.30.93"
+SCRIPT_VERSION="2026.12.30.94"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -79,6 +79,15 @@ if [ -t 1 ]; then
     C_BLUE='\033[94m'
     C_BRIGHT_MAGENTA='\033[95m'
     C_ORANGE='\033[38;5;208m'
+    C_BRIGHT_RED='\033[91m'
+    C_BRIGHT_YELLOW='\033[93m'
+    C_BRIGHT_CYAN='\033[96m'
+    C_PINK='\033[38;5;213m'
+    C_VIOLET='\033[38;5;141m'
+    C_MINT='\033[38;5;121m'
+    C_CORAL='\033[38;5;203m'
+    C_GOLD='\033[38;5;220m'
+    C_PEACH='\033[38;5;215m'
 else
     C_RESET=""
     C_CYAN=""
@@ -90,13 +99,22 @@ else
     C_BLUE=""
     C_BRIGHT_MAGENTA=""
     C_ORANGE=""
+    C_BRIGHT_RED=""
+    C_BRIGHT_YELLOW=""
+    C_BRIGHT_CYAN=""
+    C_PINK=""
+    C_VIOLET=""
+    C_MINT=""
+    C_CORAL=""
+    C_GOLD=""
+    C_PEACH=""
 fi
 
 ui_title() {
     printf '\n'
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
-    printf '%b\n' "  ${C_CYAN}             $1${C_RESET}"
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  ${C_BRIGHT_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  ${C_GOLD}             $1${C_RESET}"
+    printf '%b\n' "  ${C_BRIGHT_MAGENTA}================================================${C_RESET}"
     printf '\n'
 }
 
@@ -2586,10 +2604,10 @@ cert_menu() {
     fi
 
     echo "  【证书操作】"
-    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 重新生成自签证书（可自定义域名 / IP，生成后 pin 变化需更新订阅）"
-    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 指定已有证书目录（自动扫描 fullchain.pem+privkey.pem 或 cert.crt+private.key）"
-    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 申请真实证书（acme.sh）"
-    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
+    printf '%b\n' "    ${C_BRIGHT_GREEN}[1] 重新生成自签证书（可自定义域名 / IP，生成后 pin 变化需更新订阅）${C_RESET}"
+    printf '%b\n' "    ${C_BLUE}[2] 指定已有证书目录（自动扫描 fullchain.pem+privkey.pem 或 cert.crt+private.key）${C_RESET}"
+    printf '%b\n' "    ${C_BRIGHT_MAGENTA}[3] 申请真实证书（acme.sh）${C_RESET}"
+    printf '%b\n' "    ${C_RED}[0] 返回${C_RESET}"
     echo
     printf "  请输入选项 [0-3]："
     read C
@@ -2635,9 +2653,9 @@ select_cert_source() {
 
     ui_title "TLS 证书"
     echo "  【证书来源】"
-    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 脚本自签证书（默认，100 年，域名可自定义，客户端跳过验证或固定 PEM）"
-    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用已有证书目录（递归查找 fullchain.pem+privkey.pem 或 cert.crt+private.key）"
-    printf '%b\n' "    ${C_GREEN}[3]${C_RESET} 申请真实证书（80 端口 / DNS API 验证）"
+    printf '%b\n' "    ${C_BRIGHT_GREEN}[1] 脚本自签证书（默认，100 年，域名可自定义，客户端跳过验证或固定 PEM）${C_RESET}"
+    printf '%b\n' "    ${C_BLUE}[2] 使用已有证书目录（递归查找 fullchain.pem+privkey.pem 或 cert.crt+private.key）${C_RESET}"
+    printf '%b\n' "    ${C_BRIGHT_MAGENTA}[3] 申请真实证书（80 端口 / DNS API 验证）${C_RESET}"
     echo
     printf "  请输入选项 [1]："
     read C
@@ -6917,6 +6935,21 @@ LOCK_HELD=0
 SRS_MAX_BYTES=5242880
 BLOCK_CN_UNCHANGED=0
 umask 077
+if [ -t 1 ]; then
+    C_RESET='\033[0m'
+    C_RED='\033[31m'
+    C_BLUE='\033[94m'
+    C_BRIGHT_GREEN='\033[92m'
+    C_BRIGHT_MAGENTA='\033[95m'
+    C_ORANGE='\033[38;5;208m'
+else
+    C_RESET=""
+    C_RED=""
+    C_BLUE=""
+    C_BRIGHT_GREEN=""
+    C_BRIGHT_MAGENTA=""
+    C_ORANGE=""
+fi
 
 # 原子拷贝（.91）：同目录 tmp + mv 替换，失败清 tmp 且原文件
 # 不被截断。用于 geoip-cn.srs 备份/回滚，权限统一 600。
@@ -7245,12 +7278,12 @@ block_cn_menu() {
     block_cn_status
 
     echo
-    echo "1. 开启"
-    echo "2. 关闭"
-    echo "3. 更新规则集"
-    echo "0. 返回"
+    printf '%b\n' "${C_BRIGHT_GREEN}1. 开启${C_RESET}"
+    printf '%b\n' "${C_ORANGE}2. 关闭${C_RESET}"
+    printf '%b\n' "${C_BLUE}3. 更新规则集${C_RESET}"
+    printf '%b\n' "${C_RED}0. 返回${C_RESET}"
     echo
-    printf "请选择："
+    printf '%b' "${C_BRIGHT_MAGENTA}请选择：${C_RESET}"
     read CN_MENU
 
     case "$CN_MENU" in
@@ -8041,6 +8074,15 @@ if [ -t 1 ]; then
     C_BLUE='\033[94m'
     C_BRIGHT_MAGENTA='\033[95m'
     C_ORANGE='\033[38;5;208m'
+    C_BRIGHT_RED='\033[91m'
+    C_BRIGHT_YELLOW='\033[93m'
+    C_BRIGHT_CYAN='\033[96m'
+    C_PINK='\033[38;5;213m'
+    C_VIOLET='\033[38;5;141m'
+    C_MINT='\033[38;5;121m'
+    C_CORAL='\033[38;5;203m'
+    C_GOLD='\033[38;5;220m'
+    C_PEACH='\033[38;5;215m'
 else
     C_RESET=""
     C_CYAN=""
@@ -8052,13 +8094,22 @@ else
     C_BLUE=""
     C_BRIGHT_MAGENTA=""
     C_ORANGE=""
+    C_BRIGHT_RED=""
+    C_BRIGHT_YELLOW=""
+    C_BRIGHT_CYAN=""
+    C_PINK=""
+    C_VIOLET=""
+    C_MINT=""
+    C_CORAL=""
+    C_GOLD=""
+    C_PEACH=""
 fi
 
 ui_title() {
     printf '\n'
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
-    printf '%b\n' "  ${C_CYAN}             $1${C_RESET}"
-    printf '%b\n' "  ${C_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  ${C_BRIGHT_CYAN}================================================${C_RESET}"
+    printf '%b\n' "  ${C_GOLD}             $1${C_RESET}"
+    printf '%b\n' "  ${C_BRIGHT_MAGENTA}================================================${C_RESET}"
     printf '\n'
 }
 
@@ -9651,9 +9702,9 @@ client_address_menu() {
     printf '%b\n' "  检测 IPv4: ${C_CYAN}${_V4:-未检测到}${C_RESET}"
     printf '%b\n' "  检测 IPv6: ${C_CYAN}${_V6:-未检测到}${C_RESET}"
     echo
-    printf '%b\n' "    ${C_GREEN}[1]${C_RESET} 使用 IPv4"
-    printf '%b\n' "    ${C_GREEN}[2]${C_RESET} 使用 IPv6"
-    printf '%b\n' "    ${C_YELLOW}[0]${C_RESET} 返回"
+    printf '%b\n' "    ${C_BRIGHT_GREEN}[1] 使用 IPv4${C_RESET}"
+    printf '%b\n' "    ${C_BLUE}[2] 使用 IPv6${C_RESET}"
+    printf '%b\n' "    ${C_RED}[0] 返回${C_RESET}"
     echo
     printf "  请输入选项 [0-2]："
     read _C
@@ -10030,20 +10081,20 @@ warp_kernel_supported() {
 warp_add_service() {
     clear 2>/dev/null || true
     echo ""
-    echo "选择要分流的服务："
+    printf '%b\n' "${C_GOLD}选择要分流的服务：${C_RESET}"
     echo ""
-    echo "1. OpenAI"
-    echo "2. Claude"
-    echo "3. Gemini"
-    echo "4. Google"
-    echo "5. TikTok"
-    echo "6. Twitter"
-    echo "7. YouTube"
-    echo "8. Netflix"
-    echo "9. Telegram"
-    echo "0. 返回"
+    printf '%b\n' "${C_BRIGHT_GREEN}1. OpenAI${C_RESET}"
+    printf '%b\n' "${C_PEACH}2. Claude${C_RESET}"
+    printf '%b\n' "${C_BLUE}3. Gemini${C_RESET}"
+    printf '%b\n' "${C_GOLD}4. Google${C_RESET}"
+    printf '%b\n' "${C_PINK}5. TikTok${C_RESET}"
+    printf '%b\n' "${C_BRIGHT_CYAN}6. Twitter${C_RESET}"
+    printf '%b\n' "${C_CORAL}7. YouTube${C_RESET}"
+    printf '%b\n' "${C_BRIGHT_RED}8. Netflix${C_RESET}"
+    printf '%b\n' "${C_MINT}9. Telegram${C_RESET}"
+    printf '%b\n' "${C_RED}0. 返回${C_RESET}"
     echo ""
-    printf "请输入选择(0-9): "
+    printf '%b' "${C_BRIGHT_MAGENTA}请输入选择(0-9): ${C_RESET}"
     read _WCHOICE
 
     case "$_WCHOICE" in
@@ -10420,13 +10471,13 @@ warp_manage() {
             [ -n "$_OB_NOW" ] && echo "自备出站：$_OB_NOW"
         fi
         echo
-        printf '%b\n' "${C_GREEN}1. 设置分流服务 (WARP)${C_RESET}"
-        printf '%b\n' "${C_GREEN}2. 删除分流服务${C_RESET}"
-        printf '%b\n' "${C_GREEN}3. 添加自备落地出站 (socks5/http)${C_RESET}"
-        printf '%b\n' "${C_GREEN}4. 删除自备落地出站${C_RESET}"
-        printf '%b\n' "${C_GREEN}5. 设置全局出站${C_RESET}"
-        printf '%b\n' "${C_PURPLE}0. 返回主菜单${C_RESET}"
-        printf '%b\n' "==============="
+        printf '%b\n' "${C_BRIGHT_GREEN}1. 设置分流服务 (WARP)${C_RESET}"
+        printf '%b\n' "${C_CORAL}2. 删除分流服务${C_RESET}"
+        printf '%b\n' "${C_BLUE}3. 添加自备落地出站 (socks5/http)${C_RESET}"
+        printf '%b\n' "${C_ORANGE}4. 删除自备落地出站${C_RESET}"
+        printf '%b\n' "${C_BRIGHT_MAGENTA}5. 设置全局出站${C_RESET}"
+        printf '%b\n' "${C_RED}0. 返回主菜单${C_RESET}"
+        printf '%b\n' "${C_PINK}===============${C_RESET}"
         printf '%b' "${C_PURPLE}请输入选择(0-5): ${C_RESET}"
         if ! IFS= read -r _WMENU; then
             echo
@@ -10869,15 +10920,15 @@ switch_kernel() {
     echo
     echo "当前内核：$(kernel_display_name "$_CUR_FLAVOR")（$_CUR_FLAVOR）"
     echo
-    echo "1. 低内存模式（sing-box-extended-lite，保留五协议，不含 WARP）"
-    echo "2. 完整模式（sing-box-extended，含 gVisor / WARP）"
-    echo "0. 返回"
+    printf '%b\n' "${C_BRIGHT_CYAN}1. 低内存模式（sing-box-extended-lite，保留五协议，不含 WARP）${C_RESET}"
+    printf '%b\n' "${C_BRIGHT_GREEN}2. 完整模式（sing-box-extended，含 gVisor / WARP）${C_RESET}"
+    printf '%b\n' "${C_RED}0. 返回${C_RESET}"
     if [ "$_CUR_FLAVOR" = "extended-lite" ]; then
         _KS_DEFAULT=1
     else
         _KS_DEFAULT=2
     fi
-    printf '请输入选择(0-2)，回车默认 %s: ' "$_KS_DEFAULT"
+    printf '%b' "${C_BRIGHT_MAGENTA}请输入选择(0-2)，回车默认 ${_KS_DEFAULT}: ${C_RESET}"
     IFS= read -r _KSWITCH || return 0
     _KSWITCH="$(printf '%s' "$_KSWITCH" | tr -d '[:space:]')"
     [ -n "$_KSWITCH" ] || _KSWITCH="$_KS_DEFAULT"
@@ -11126,9 +11177,9 @@ kernel_script_menu() {
         ui_title "内核 / 脚本管理"
         printf '%b\n' "当前内核：${C_CYAN}${_KSM_NAME}${C_RESET}（${_KSM_CUR}）"
         echo
-        menu_line "$C_CYAN" 1 "更新内核（保持当前模式）"
-        menu_line "$C_YELLOW" 2 "切换内核（低内存 / 完整）"
-        menu_line "$C_PURPLE" 3 "更新脚本"
+        menu_line "$C_BRIGHT_CYAN" 1 "更新内核（保持当前模式）"
+        menu_line "$C_GOLD" 2 "切换内核（低内存 / 完整）"
+        menu_line "$C_VIOLET" 3 "更新脚本"
         echo
         menu_line "$C_RED" 0 "返回"
         echo
@@ -11546,28 +11597,28 @@ while :; do
         PANEL_KERNEL_MODE="完整模式"
     fi
 
-    printf '%b\n' "${C_PURPLE}=== sing-box 管理面板 ===${C_RESET}"
+    printf '%b\n' "${C_BRIGHT_MAGENTA}=== sing-box 管理面板 ===${C_RESET}"
     echo
-    printf '%b\n' "系统: ${C_CYAN}${OS_LABEL}${C_RESET}  |  虚拟化: ${C_CYAN}${PANEL_VIRT}${C_RESET}"
-    printf '%b\n' "内核: ${C_CYAN}${PANEL_KERNEL}${C_RESET}  |  模式: ${C_CYAN}${PANEL_KERNEL_MODE}${C_RESET}"
-    printf '%b\n' "本地IPV4地址: ${C_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    本地IPV6地址: ${C_CYAN}${PANEL_IPV6:-无IPV6}${C_RESET}"
-    printf '%b\n' "服务器地区: ${C_CYAN}${PANEL_LOCATION:-未知}${C_RESET}"
-    printf '%b\n' "回国流量屏蔽: ${BLOCK_STATE}  |  节点: ${NODE_COUNT}"
-    printf '%b\n' "WARP分流: ${WARP_STATE}"
+    printf '%b\n' "${C_BRIGHT_GREEN}系统:${C_RESET} ${C_BRIGHT_CYAN}${OS_LABEL}${C_RESET}  |  ${C_ORANGE}虚拟化:${C_RESET} ${C_PEACH}${PANEL_VIRT}${C_RESET}"
+    printf '%b\n' "${C_BLUE}内核:${C_RESET} ${C_BRIGHT_CYAN}${PANEL_KERNEL}${C_RESET}  |  ${C_BRIGHT_MAGENTA}模式:${C_RESET} ${C_PINK}${PANEL_KERNEL_MODE}${C_RESET}"
+    printf '%b\n' "${C_GOLD}本地IPV4地址:${C_RESET} ${C_BRIGHT_CYAN}${PANEL_IPV4:-无IPV4}${C_RESET}    ${C_VIOLET}本地IPV6地址:${C_RESET} ${C_MINT}${PANEL_IPV6:-无IPV6}${C_RESET}"
+    printf '%b\n' "${C_CORAL}服务器地区:${C_RESET} ${C_BRIGHT_YELLOW}${PANEL_LOCATION:-未知}${C_RESET}"
+    printf '%b\n' "${C_BRIGHT_GREEN}回国流量屏蔽:${C_RESET} ${BLOCK_STATE}  |  ${C_BLUE}节点:${C_RESET} ${C_GOLD}${NODE_COUNT}${C_RESET}"
+    printf '%b\n' "${C_BRIGHT_MAGENTA}WARP分流:${C_RESET} ${WARP_STATE}"
     echo
-    menu_line "$C_GREEN" 1 "安装sing-box"
-    menu_line "$C_RED" 2 "卸载sing-box"
-    printf '%b\n' "==============="
-    menu_line "$C_GREEN" 3 "订阅│节点信息"
-    printf '%b\n' "==============="
-    menu_line "$C_GREEN" 4 "回国流量屏蔽"
-    menu_line "$C_GREEN" 5 "WARP分流管理"
-    printf '%b\n' "==============="
-    menu_line "$C_GREEN" 6 "证书管理"
-    menu_line "$C_PURPLE" 7 "内核/脚本管理"
-    printf '%b\n' "==============="
+    menu_line "$C_BRIGHT_GREEN" 1 "安装sing-box"
+    menu_line "$C_CORAL" 2 "卸载sing-box"
+    printf '%b\n' "${C_BRIGHT_CYAN}===============${C_RESET}"
+    menu_line "$C_BLUE" 3 "订阅│节点信息"
+    printf '%b\n' "${C_BRIGHT_MAGENTA}===============${C_RESET}"
+    menu_line "$C_ORANGE" 4 "回国流量屏蔽"
+    menu_line "$C_BRIGHT_MAGENTA" 5 "WARP分流管理"
+    printf '%b\n' "${C_BRIGHT_GREEN}===============${C_RESET}"
+    menu_line "$C_GOLD" 6 "证书管理"
+    menu_line "$C_VIOLET" 7 "内核/脚本管理"
+    printf '%b\n' "${C_GOLD}===============${C_RESET}"
     menu_line "$C_RED" 0 "退出脚本"
-    printf '%b\n' "==============="
+    printf '%b\n' "${C_BLUE}===============${C_RESET}"
     printf '%b' "${C_PURPLE}请输入选择(0-7): ${C_RESET}"
     if ! IFS= read -r MENU; then
         echo
