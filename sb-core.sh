@@ -38,7 +38,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.30.96"
+SCRIPT_VERSION="2026.12.30.97"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -3485,7 +3485,7 @@ _rebuild_config_locked() {
             return 1
         fi
 
-        if jq --slurpfile r \"$BASE/route.json\" '
+        if jq --slurpfile r "$BASE/route.json" '
             . + {route: $r[0].route}' "$TMP" > "$TMP.route" 2>/dev/null; then
             mv -f "$TMP.route" "$TMP"
         else
@@ -3542,7 +3542,7 @@ _rebuild_config_locked() {
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
                     map(select(.tag as $t |
                         ([$wr[]? | .rule_set[]?] | index($t)) != null))
-                    ))) |
+                    )) |
                 .rules = (
                     ((.rules // []) | .[0:(if $gi == null then 3 else $gi + 1 end)])
                     + $wr
@@ -7864,7 +7864,7 @@ _rebuild_locked() {
             return 1
         fi
 
-        if jq --slurpfile r \"$BASE/route.json\" '
+        if jq --slurpfile r "$BASE/route.json" '
             . + {route: $r[0].route}' "$BASE/config.tmp.json" > "$BASE/config.tmp.route.json" 2>/dev/null; then
             mv -f "$BASE/config.tmp.route.json" "$BASE/config.tmp.json"
         else
@@ -7921,7 +7921,7 @@ _rebuild_locked() {
                 .rule_set = ((.rule_set // []) + (($w[0].route.rule_set // []) |
                     map(select(.tag as $t |
                         ([$wr[]? | .rule_set[]?] | index($t)) != null))
-                    ))) |
+                    )) |
                 .rules = (
                     ((.rules // []) | .[0:(if $gi == null then 3 else $gi + 1 end)])
                     + $wr
