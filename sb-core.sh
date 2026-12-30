@@ -38,7 +38,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.30.94"
+SCRIPT_VERSION="2026.12.30.95"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -62,7 +62,6 @@ SUB_PORT_FILE="$BASE/sub-port"
 SUB_TOKEN_FILE="$BASE/sub-token"
 SUB_HTTPS_MARK="$BASE/sub-https"
 SUB_LOCK="$BASE/.subscription.lock"
-SUB_PID_FILE="$BASE/.subscription-httpd.pid"
 SERVER_IP_FILE="$BASE/server-ip"
 
 WARP_ENDPOINTS_FILE="$BASE/warp-endpoints.json"
@@ -785,7 +784,7 @@ next_inbound_port() {
 
 pause() {
     echo
-    printf "按 Enter 继续..."
+    printf '%b' "${C_BRIGHT_CYAN}按 Enter 继续...${C_RESET}"
     read x
 }
 
@@ -976,7 +975,7 @@ singbox_stop_for_check() {
 
 ask_yes_no() {
 
-    printf "%s [y/N]: " "$1"
+    printf '%b' "${C_BRIGHT_YELLOW}$1 [y/N]: ${C_RESET}"
     read ANSWER
 
     case "$ANSWER" in
@@ -1013,10 +1012,6 @@ work_dir() {
     echo "/root/$1"
 }
 
-rate_opt() {
-    # 下载/解压限速，压住脏页生成速率，避免小内存机器触发 OOM
-    echo "--limit-rate=2m"
-}
 # 带大小上限的下载（.50）：curl 用 --max-filesize 硬限；wget 无硬限，
 # 下载后查大小超限即删。防异常响应塞爆小磁盘。
 sb_download_capped() {
@@ -1473,7 +1468,7 @@ select_kernel_flavor() {
     esac
 
     if [ -r /proc/user_beancounters ]; then
-        echo "  提示：检测到 OpenVZ/UBC 内存限制，档位按硬限制判定；与商家标称不一致时以面板 [7] 切换内核为准。"
+        echo "  提示：检测到 OpenVZ/UBC 内存限制，档位按硬限制判定；与商家标称不一致时以面板 [7→2] 切换内核为准。"
     fi
     ui_title "内核准备"
     printf '%b\n' "  ${_KERNEL_REASON}: ${C_CYAN}$(kernel_display_name "$KERNEL_FLAVOR")${C_RESET}"
@@ -1722,7 +1717,7 @@ ask_cert_domain() {
     _ACD_TRY=0
     while :; do
         echo
-        printf "请输入证书域名 (SNI，仅 AnyTLS/Hysteria2 使用；Reality dest 保持 %s) [默认: %s]: " "$REALITY_SNI" "$CERT_SNI"
+        printf '%b' "${C_BRIGHT_CYAN}请输入证书域名 (SNI，仅 AnyTLS/Hysteria2 使用；Reality dest 保持 ${REALITY_SNI}) [默认: ${CERT_SNI}]: ${C_RESET}"
         # EOF（非交互 stdin）沿用默认 SNI，与旧行为一致；填错
         # 域名才走下面的重试/取消，不把无输入当填错中止安装。
         if ! IFS= read -r CERT_INPUT; then
@@ -2407,7 +2402,7 @@ set_cert_dir() {
                 echo "自动安装无法确认泛域名证书的具体主机名，已取消切换，保持旧证书。"
                 return 1
             fi
-            printf "请输入该证书覆盖的具体主机名（如 node.%s）: " "$_WILD_SUF"
+            printf '%b' "${C_BRIGHT_CYAN}请输入该证书覆盖的具体主机名（如 node.${_WILD_SUF}）: ${C_RESET}"
             IFS= read -r NEW_SNI || return 1
             NEW_SNI="$(printf '%s' "$NEW_SNI" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
             case "$NEW_SNI" in
@@ -2432,7 +2427,7 @@ set_cert_dir() {
             echo "自动安装无法确认外部证书的 SNI，已取消。"
             return 1
         fi
-        printf "请输入证书域名 (SNI) [默认: %s]: " "$CERT_DEFAULT_SNI"
+        printf '%b' "${C_BRIGHT_CYAN}请输入证书域名 (SNI) [默认: ${CERT_DEFAULT_SNI}]: ${C_RESET}"
         IFS= read -r NEW_SNI || return 1
         NEW_SNI="$(printf '%s' "$NEW_SNI" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
         [ -n "$NEW_SNI" ] || NEW_SNI="$CERT_DEFAULT_SNI"
@@ -2592,24 +2587,24 @@ cert_menu() {
     ui_title "TLS 证书管理"
 
     if cert_using_external; then
-        echo "当前：已有证书目录"
-        echo "  证书：$CERT_CRT"
-        echo "  私钥：$CERT_KEY"
-        echo "  域名：$CERT_SNI"
+        printf '%b\n' "${C_BRIGHT_GREEN}当前：已有证书目录${C_RESET}"
+        printf '%b\n' "  ${C_BLUE}证书：${C_RESET}${C_BRIGHT_CYAN}$CERT_CRT${C_RESET}"
+        printf '%b\n' "  ${C_ORANGE}私钥：${C_RESET}${C_PEACH}$CERT_KEY${C_RESET}"
+        printf '%b\n' "  ${C_BRIGHT_MAGENTA}域名：${C_RESET}${C_PINK}$CERT_SNI${C_RESET}"
     else
-        echo "当前：脚本自签证书（$CERT_SNI，客户端跳过验证或固定 PEM）"
+        printf '%b\n' "${C_BRIGHT_GREEN}当前：脚本自签证书（${C_PINK}$CERT_SNI${C_BRIGHT_GREEN}，客户端跳过验证或固定 PEM）${C_RESET}"
         if [ "$(cert_origin_value)" = "remote" ]; then
             echo "  注意：当前证书为旧版远程获取，继续可用；更新脚本或重新生成时将换为本机生成（需更新订阅）。"
         fi
     fi
 
-    echo "  【证书操作】"
+    printf '%b\n' "  ${C_GOLD}【证书操作】${C_RESET}"
     printf '%b\n' "    ${C_BRIGHT_GREEN}[1] 重新生成自签证书（可自定义域名 / IP，生成后 pin 变化需更新订阅）${C_RESET}"
     printf '%b\n' "    ${C_BLUE}[2] 指定已有证书目录（自动扫描 fullchain.pem+privkey.pem 或 cert.crt+private.key）${C_RESET}"
     printf '%b\n' "    ${C_BRIGHT_MAGENTA}[3] 申请真实证书（acme.sh）${C_RESET}"
     printf '%b\n' "    ${C_RED}[0] 返回${C_RESET}"
     echo
-    printf "  请输入选项 [0-3]："
+    printf '%b' "  ${C_BRIGHT_MAGENTA}请输入选项 [0-3]：${C_RESET}"
     read C
 
     case "$C" in
@@ -2619,7 +2614,7 @@ cert_menu() {
             ;;
 
         2)
-            printf "证书目录（如 /etc/nginx/cert）："
+            printf '%b' "${C_BRIGHT_CYAN}证书目录（如 /etc/nginx/cert）：${C_RESET}"
             read DIR
             [ -n "$DIR" ] || {
                 echo "未输入。"
@@ -2652,17 +2647,17 @@ select_cert_source() {
     fi
 
     ui_title "TLS 证书"
-    echo "  【证书来源】"
+    printf '%b\n' "  ${C_GOLD}【证书来源】${C_RESET}"
     printf '%b\n' "    ${C_BRIGHT_GREEN}[1] 脚本自签证书（默认，100 年，域名可自定义，客户端跳过验证或固定 PEM）${C_RESET}"
     printf '%b\n' "    ${C_BLUE}[2] 使用已有证书目录（递归查找 fullchain.pem+privkey.pem 或 cert.crt+private.key）${C_RESET}"
     printf '%b\n' "    ${C_BRIGHT_MAGENTA}[3] 申请真实证书（80 端口 / DNS API 验证）${C_RESET}"
     echo
-    printf "  请输入选项 [1]："
+    printf '%b' "  ${C_BRIGHT_MAGENTA}请输入选项 [1]：${C_RESET}"
     read C
 
     case "$C" in
         2)
-            printf "证书目录（如 /etc/nginx/cert）："
+            printf '%b' "${C_BRIGHT_CYAN}证书目录（如 /etc/nginx/cert）：${C_RESET}"
             read DIR
 
             if [ -n "$DIR" ]; then
@@ -2765,7 +2760,7 @@ ensure_vless_encryption_for_tag() {
     _VE_KVER="${_VE_KVER#v}"
     if [ -z "$_VE_KVER" ] ||
        ! printf '%s\n' "$_VE_KVER" | awk -F'[.-]' '{ exit !($1 + 0 > 1 || ($1 + 0 == 1 && $2 + 0 >= 14)) }'; then
-        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [7] 内核/脚本管理更新内核。"
+        echo "[!] 未确认内核支持 VLESS Encryption（需要 1.14 及以上），$_VE_TAG 保持原有配置；请先在面板 [7→1] 更新内核。"
         return 1
     fi
 
@@ -6806,16 +6801,16 @@ init_client_address() {
 
     if [ -z "$_PICK" ]; then
         if [ "${AUTO_INSTALL:-0}" = "1" ]; then
-            echo "  未检测到公网地址，自动安装暂不填写（稍后可在管理面板 [3] 设置）"
+            echo "  未检测到公网地址，自动安装暂不填写（稍后可在管理面板 [3→2] 设置）"
         else
-            printf "  未检测到公网地址，请输入客户端 IP（直接回车跳过）："
+            printf '%b' "  ${C_BRIGHT_YELLOW}未检测到公网地址，请输入客户端 IP（直接回车跳过）：${C_RESET}"
             read _PICK
         fi
     fi
 
     _PICK="$(printf '%s' "$_PICK" | tr -d ' \r\n')"
     if [ -n "$_PICK" ] && ! is_ipv4_address "$_PICK" && ! is_ipv6_address "$_PICK"; then
-        echo "  地址格式无效，已留空；稍后可在管理面板 [3] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
+        echo "  地址格式无效，已留空；稍后可在管理面板 [3→2] 选择检测到的地址，或把公网 IP 写入 /etc/sing-box/server-ip 后重新生成链接。"
         _PICK=""
     fi
 
@@ -7492,7 +7487,7 @@ BLOCKCN
         fi
         rm -f "$_BC_CUR"
     else
-        echo "[!] 未找到 crontab，geoip-cn 规则集不会自动每周刷新；请装 cron 或定期在面板 [4] 手动更新。" >&2
+        echo "[!] 未找到 crontab，geoip-cn 规则集不会自动每周刷新；请装 cron 或定期在面板 [4→3] 手动更新。" >&2
     fi
 
     # 同级时机迁移存量 acme reloadcmd（运行时读 gomemlimit/oom-score）
@@ -8316,13 +8311,13 @@ uninstall_acme_state() {
 
 pause() {
     echo
-    printf "按 Enter 继续..."
+    printf '%b' "${C_BRIGHT_CYAN}按 Enter 继续...${C_RESET}"
     read x
 }
 
 ask_yes_no() {
 
-    printf "%s [y/N]: " "$1"
+    printf '%b' "${C_BRIGHT_YELLOW}$1 [y/N]: ${C_RESET}"
     read ANSWER
 
     case "$ANSWER" in
@@ -8347,10 +8342,6 @@ work_dir() {
     echo "/root/$1"
 }
 
-rate_opt() {
-    # 下载/解压限速，压住脏页生成速率，避免小内存机器触发 OOM
-    echo "--limit-rate=2m"
-}
 # 带大小上限的下载（.50）：curl 用 --max-filesize 硬限；wget 无硬限，
 # 下载后查大小超限即删。防异常响应塞爆小磁盘。
 sb_download_capped() {
@@ -9698,15 +9689,15 @@ client_address_menu() {
     public_ip_valid "$_V6" || _V6=""
 
     ui_title "V4/V6订阅切换"
-    printf '%b\n' "  当前地址: ${C_CYAN}${_CUR}${C_RESET}"
-    printf '%b\n' "  检测 IPv4: ${C_CYAN}${_V4:-未检测到}${C_RESET}"
-    printf '%b\n' "  检测 IPv6: ${C_CYAN}${_V6:-未检测到}${C_RESET}"
+    printf '%b\n' "  ${C_GOLD}当前地址:${C_RESET} ${C_BRIGHT_YELLOW}${_CUR}${C_RESET}"
+    printf '%b\n' "  ${C_BRIGHT_GREEN}检测 IPv4:${C_RESET} ${C_MINT}${_V4:-未检测到}${C_RESET}"
+    printf '%b\n' "  ${C_BLUE}检测 IPv6:${C_RESET} ${C_BRIGHT_CYAN}${_V6:-未检测到}${C_RESET}"
     echo
     printf '%b\n' "    ${C_BRIGHT_GREEN}[1] 使用 IPv4${C_RESET}"
     printf '%b\n' "    ${C_BLUE}[2] 使用 IPv6${C_RESET}"
     printf '%b\n' "    ${C_RED}[0] 返回${C_RESET}"
     echo
-    printf "  请输入选项 [0-2]："
+    printf '%b' "  ${C_BRIGHT_MAGENTA}请输入选项 [0-2]：${C_RESET}"
     read _C
 
     _NEW=""
@@ -10081,7 +10072,7 @@ warp_kernel_supported() {
 warp_add_service() {
     clear 2>/dev/null || true
     echo ""
-    printf '%b\n' "${C_GOLD}选择要分流的服务：${C_RESET}"
+    printf '%b\n' "${C_VIOLET}选择要分流的服务：${C_RESET}"
     echo ""
     printf '%b\n' "${C_BRIGHT_GREEN}1. OpenAI${C_RESET}"
     printf '%b\n' "${C_PEACH}2. Claude${C_RESET}"
@@ -10170,10 +10161,10 @@ warp_delete_service() {
     fi
 
     echo ""
-    echo "当前已启用的分流规则集："
-    echo "$_WLIST"
+    printf '%b\n' "${C_GOLD}当前已启用的分流规则集：${C_RESET}"
+    printf '%b\n' "${C_BRIGHT_CYAN}${_WLIST}${C_RESET}"
     echo ""
-    printf "输入要删除的规则名称或序号: "
+    printf '%b' "${C_BRIGHT_MAGENTA}输入要删除的规则名称或序号: ${C_RESET}"
     read _WDEL
     _WDEL="$(printf '%s' "$_WDEL" | tr -d ' \r\n')"
 
@@ -10346,9 +10337,11 @@ outbound_delete() {
         pause
         return 0
     fi
-    echo "当前自备出站："
+    printf '%b\n' "${C_GOLD}当前自备出站：${C_RESET}"
+    printf '%b' "${C_MINT}"
     printf '%s\n' "$_OLIST" | sed 's/^/ - /'
-    printf "输入要删除的名称: "
+    printf '%b' "${C_RESET}"
+    printf '%b' "${C_BRIGHT_MAGENTA}输入要删除的名称: ${C_RESET}"
     IFS= read -r _OTAG
     _OBK="$(state_backup "$OUTBOUNDS_FILE" "$ROUTE_FINAL_FILE")" || { pause; return 0; }
     if jq --arg t "$_OTAG" \
@@ -10386,13 +10379,15 @@ outbound_set_final() {
     _CUR_RAW="$(route_final_raw)"
     _CUR="$(effective_route_final 2>/dev/null)"
     echo
-    echo "当前全局出站（route.final）：$_CUR"
+    printf '%b\n' "${C_GOLD}当前全局出站（route.final）：${C_RESET}${C_BRIGHT_YELLOW}$_CUR${C_RESET}"
     if [ -n "$_CUR_RAW" ] && [ "$_CUR_RAW" != "$_CUR" ]; then
         echo "（route-final 中存的是 $_CUR_RAW，但当前不可用，实际为 $_CUR；rebuild 时会重置）"
     fi
-    echo "可选：direct（直连）/ wireguard-out（WARP，需完整内核）/ 自备出站名称"
+    printf '%b\n' "${C_BRIGHT_CYAN}可选：direct（直连）/ wireguard-out（WARP，需完整内核）/ 自备出站名称${C_RESET}"
+    printf '%b' "${C_MINT}"
     jq -r '.outbounds[]?.tag' "$OUTBOUNDS_FILE" 2>/dev/null | sed 's/^/ - /'
-    printf "输入全局出站名称: "
+    printf '%b' "${C_RESET}"
+    printf '%b' "${C_BRIGHT_MAGENTA}输入全局出站名称: ${C_RESET}"
     IFS= read -r _FINAL
     case "$_FINAL" in
         direct) ;;
@@ -10443,26 +10438,28 @@ warp_manage() {
         [ -t 1 ] && clear 2>/dev/null || true
         warp_normalize_rule_sets || pause
 
-        printf '%b\n' "${C_PURPLE}=== 分流管理（WARP / 自备出站） ===${C_RESET}"
+        printf '%b\n' "${C_BRIGHT_MAGENTA}=== 分流管理（WARP / 自备出站） ===${C_RESET}"
         echo
         if warp_kernel_supported; then
-            echo "当前已启用的 WARP 分流规则集："
+            printf '%b\n' "${C_GOLD}当前已启用的 WARP 分流规则集：${C_RESET}"
             if [ -s "$WARP_ROUTE_FILE" ]; then
                 _WENABLED="$(jq -r '[.route.rules[]? | select(.rule_set != null) | .rule_set[]?] | unique[]' "$WARP_ROUTE_FILE" 2>/dev/null)"
                 if [ -n "$_WENABLED" ]; then
+                    printf '%b' "${C_MINT}"
                     printf '%s\n' "$_WENABLED" | sed 's/^/ - /'
+                    printf '%b' "${C_RESET}"
                 else
-                    echo "  无"
+                    printf '%b\n' "  ${C_CORAL}无${C_RESET}"
                 fi
             else
-                echo "  无"
+                printf '%b\n' "  ${C_CORAL}无${C_RESET}"
             fi
         else
             echo "当前内核不支持 WARP（低内存裁剪版不含 gVisor）；自备出站仍可使用。"
         fi
         _FINAL_RAW="$(route_final_raw)"
         _FINAL_NOW="$(effective_route_final 2>/dev/null)"
-        echo "全局出站（route.final）：$_FINAL_NOW"
+        printf '%b\n' "${C_BLUE}全局出站（route.final）：${C_RESET}${C_BRIGHT_YELLOW}$_FINAL_NOW${C_RESET}"
         if [ -n "$_FINAL_RAW" ] && [ "$_FINAL_RAW" != "$_FINAL_NOW" ]; then
             echo "（route-final 中存的是 $_FINAL_RAW，但当前不可用，实际为 $_FINAL_NOW；rebuild 时会重置）"
         fi
@@ -10536,7 +10533,7 @@ check_updates() {
     LATEST_K="${LATEST_K#v}"
 
     if [ -n "$LATEST_K" ] && [ -n "$CURRENT_K" ] && sb_version_lt "$CURRENT_K" "$LATEST_K"; then
-        echo "[!] $(kernel_display_name) 内核有新版本：$CURRENT_K -> $LATEST_K（选 7 → 更新内核）" >> "$HINT"
+        echo "[!] $(kernel_display_name) 内核有新版本：$CURRENT_K -> $LATEST_K（选 7→1 更新内核）" >> "$HINT"
     fi
 
     REMOTE_SV="$(curl -fsSL --max-time 5 --max-filesize 2097152 -H "Accept: application/vnd.github.raw" -H "Cache-Control: no-cache" "https://api.github.com/repos/${DEPLOY_REPO}/contents/sb-core.sh?ref=main&_=$(date +%s)" 2>/dev/null | sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -n 1)"
@@ -10544,7 +10541,7 @@ check_updates() {
     LOCAL_SV="$(cat "$BASE/script-version" 2>/dev/null)"
 
     if [ -n "$REMOTE_SV" ] && [ -n "$LOCAL_SV" ] && sb_version_lt "$LOCAL_SV" "$REMOTE_SV"; then
-        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 7 → 更新脚本）" >> "$HINT"
+        echo "[!] 脚本有新版本：$LOCAL_SV -> $REMOTE_SV（选 7→3 更新脚本）" >> "$HINT"
     fi
 
     printf '%s\n' "$NOW" > "$LAST"
@@ -11851,7 +11848,6 @@ install_link_generator() {
 
 BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 LINK_DIR="$BASE/links"
-INFO="$BASE/server-info"
 SERVER_IP_FILE="$BASE/server-ip"
 
 # 证书来源（与主脚本共用 cert-source.conf / cert-name）
