@@ -75,6 +75,10 @@ if [ -t 1 ]; then
     C_GREEN='\033[32m'
     C_YELLOW='\033[33m'
     C_RED='\033[31m'
+    C_BRIGHT_GREEN='\033[92m'
+    C_BLUE='\033[94m'
+    C_BRIGHT_MAGENTA='\033[95m'
+    C_ORANGE='\033[38;5;208m'
 else
     C_RESET=""
     C_CYAN=""
@@ -82,6 +86,10 @@ else
     C_GREEN=""
     C_YELLOW=""
     C_RED=""
+    C_BRIGHT_GREEN=""
+    C_BLUE=""
+    C_BRIGHT_MAGENTA=""
+    C_ORANGE=""
 fi
 
 ui_title() {
@@ -8029,6 +8037,10 @@ if [ -t 1 ]; then
     C_GREEN='\033[32m'
     C_YELLOW='\033[33m'
     C_RED='\033[31m'
+    C_BRIGHT_GREEN='\033[92m'
+    C_BLUE='\033[94m'
+    C_BRIGHT_MAGENTA='\033[95m'
+    C_ORANGE='\033[38;5;208m'
 else
     C_RESET=""
     C_CYAN=""
@@ -8036,6 +8048,10 @@ else
     C_GREEN=""
     C_YELLOW=""
     C_RED=""
+    C_BRIGHT_GREEN=""
+    C_BLUE=""
+    C_BRIGHT_MAGENTA=""
+    C_ORANGE=""
 fi
 
 ui_title() {
@@ -11279,10 +11295,10 @@ node_subscription_menu() {
     while :; do
         ui_title "订阅│节点信息"
         echo
-        menu_line "$C_GREEN" 1 "订阅│节点信息"
-        menu_line "$C_YELLOW" 2 "V4/V6订阅切换"
-        menu_line "$C_YELLOW" 3 "轮换订阅 token"
-        menu_line "$C_YELLOW" 4 "切换订阅 HTTPS"
+        menu_line "$C_BRIGHT_GREEN" 1 "订阅│节点信息"
+        menu_line "$C_BLUE" 2 "V4/V6订阅切换"
+        menu_line "$C_BRIGHT_MAGENTA" 3 "轮换订阅 token"
+        menu_line "$C_ORANGE" 4 "切换订阅 HTTPS"
         echo
         menu_line "$C_RED" 0 "返回"
         echo
