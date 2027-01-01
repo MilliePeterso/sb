@@ -1,7 +1,8 @@
 {
   "log": {
     "level": "warn",
-    "timestamp": true
+    "timestamp": true,
+    "output": "/dev/null"
   },
   "dns": {
     "servers": [
@@ -217,5 +218,12 @@
     ],
     "final": "direct",
     "default_domain_resolver": "dns-fallback"
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "path": "/etc/sing-box/cache.db",
+      "store_dns": true
+    }
   }
 }

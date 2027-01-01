@@ -37,7 +37,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2026.12.30.98"
+SCRIPT_VERSION="2027.01.01.99"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2530,7 +2530,7 @@ select_cert_source() {
     printf '%b\n' "    ${C_BLUE}[2] 使用已有证书目录（递归查找 fullchain.pem+privkey.pem 或 cert.crt+private.key）${C_RESET}"
     printf '%b\n' "    ${C_BRIGHT_MAGENTA}[3] 申请真实证书（80 端口 / DNS API 验证）${C_RESET}"
     echo
-    printf '%b' "  ${C_BRIGHT_MAGENTA}请输入选项 [1]：${C_RESET}"
+    printf '%b' "  ${C_BRIGHT_MAGENTA}请输入选项 [1-3，默认 1]：${C_RESET}"
     read C
 
     case "$C" in
@@ -3445,7 +3445,7 @@ _rebuild_config_locked() {
     # 回国流量屏蔽（route.json 由 block-cn.sh 维护，存在即合并）。
     if [ -f "$BASE/route.json" ] && grep -q 'geoip-cn' "$BASE/route.json" 2>/dev/null && [ ! -s "$BASE/rule-set/geoip-cn.srs" ]; then
         # SRS 缺失不堵死 rebuild（.92）：跳过回国屏蔽合并并明确告警，
-        # 其余配置照常发布；面板菜单 4 重新开启可补回规则集。
+        # 其余配置照常发布；面板 [4] 重新开启可补回规则集。
         echo "[!] geoip-cn.srs 缺失，本次重建跳过回国流量屏蔽（其余配置正常）；请在面板 [4] 重新开启补回。" >&2
     elif [ -f "$BASE/route.json" ]; then
 
@@ -9315,7 +9315,7 @@ outbound_set_final() {
             # fail-closed：lite 内核无 gVisor/WARP，或 endpoints 不存在时
             # 拒绝设置，避免 route.final 指向不存在的出站导致配置失效。
             if [ "$(kernel_flavor)" = "extended-lite" ]; then
-                echo "当前为低内存（lite）内核，不含 WARP，无法把全局出站设为 wireguard-out；请先在主菜单 [7] → 切换内核 → 完整模式。"
+                echo "当前为低内存（lite）内核，不含 WARP，无法把全局出站设为 wireguard-out；请先在主菜单 [7→2] 切换内核 → 完整模式。"
                 pause
                 return 0
             fi
@@ -9402,7 +9402,7 @@ warp_manage() {
         case "$_WMENU" in
             1|2)
                 if ! warp_kernel_supported; then
-                    echo "当前内核不支持 WARP，请返回主菜单选择 7 → 切换内核 → 完整模式。"
+                    echo "当前内核不支持 WARP，请返回主菜单选择 [7→2] 切换内核 → 完整模式。"
                     pause
                 elif [ "$_WMENU" = "1" ]; then
                     warp_add_service
