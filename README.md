@@ -1,6 +1,6 @@
 # sb — sing-box 四协议部署（自用融合脚本）
 
-四协议：Reality / XHTTP / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2027.01.01.99`。
+四协议：Reality / XHTTP / AnyTLS / Hysteria2，附加 WARP 分流。当前版本 `2027.01.01.100`。
 
 ## 安装
 
@@ -18,15 +18,15 @@ wget -qO /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh'
 curl -fsSL -o /tmp/sb-install.sh 'https://github.com/MilliePeterso/sb/raw/main/sb.sh' && [ -s /tmp/sb-install.sh ] && sh -n /tmp/sb-install.sh && SB_AUTO_INSTALL=1 sh /tmp/sb-install.sh
 ```
 
-- 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有四协议；旧 Snell 入站会在安装/更新时自动移除，其余协议端口不变（AnyTLS/Hysteria2 不会前移补位），更新后需刷新订阅。安装时会回车确认起始端口，需 4 个协议端口加订阅端口共 5 个连续端口（订阅在起始端口前一位）。
+- 自动安装：按内存选内核、自签证书、默认 SNI `www.analog.com`、Hy2 不限速；已有安装会先备份再补齐，不删已有四协议，协议端口不变，更新后需刷新订阅。安装时会回车确认起始端口，需 4 个协议端口加订阅端口共 5 个连续端口（订阅在起始端口前一位）。
 - 逐项选择：去掉 `SB_AUTO_INSTALL=1`，改用 `SB_INTERACTIVE=1`。内核始终按有效内存自动选择，不在安装时强制指定。
-- 不要用 `curl | sh`（端口提问会读脚本内容）；日常管理用 `sb` 面板。重跑自动安装只用于补齐/修复（会先备份并移除旧 Snell），升级请走面板 `7→3`。
+- 不要用 `curl | sh`（端口提问会读脚本内容）；日常管理用 `sb` 面板。重跑自动安装只用于补齐/修复（会先备份），升级请走面板 `7→3`。
 
 ## 升级
 
 面板 `sb` → `7. 内核/脚本管理`：`7→3` 更新脚本（刷新订阅）、`7→1` 更新内核、`7→2` 切换内核（低内存 / 完整）。升级顺序：先 `7→3` 更新脚本，再 `7→1` 更新内核；参数变化后客户端更新一次订阅。升级前建议备份 `/etc/sing-box`。
 
-不做旧版迁移：旧版本机器不保证直接更新，参数变化靠重装/补齐；唯一例外是旧 Snell 入站会在安装/更新时自动移除。
+不做旧版迁移：旧版本机器不保证直接更新，参数变化靠重装/补齐。
 
 ## 面板菜单
 

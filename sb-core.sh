@@ -37,7 +37,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2027.01.01.99"
+SCRIPT_VERSION="2027.01.01.100"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -2937,17 +2937,6 @@ EOF
     echo "Reality 已添加。"
 }
 
-# Snell 已移除：更新/安装时清掉已有 Snell 入站，避免残留节点继续监听
-# 或让订阅生成因未知类型失败。
-remove_snell_protocol() {
-    [ -e "$INBOUND_DIR/snell.json" ] || [ -e "$BASE/info/snell" ] || [ -e "$LINK_DIR/snell.txt" ] || return 0
-    rm -f "$INBOUND_DIR/snell.json" "$BASE/info/snell" "$LINK_DIR/snell.txt"
-    if [ -f "$BASE/order" ]; then
-        grep -Evx 'snell\.json' "$BASE/order" > "$BASE/order.tmp.$$" 2>/dev/null || true
-        mv -f "$BASE/order.tmp.$$" "$BASE/order" 2>/dev/null || rm -f "$BASE/order.tmp.$$"
-    fi
-    echo "[+] 已移除 Snell 协议（现有四协议不受影响）。"
-}
 
 # ==========================================================
 # AnyTLS
@@ -11528,7 +11517,6 @@ initial_setup() {
         "$LINK_DIR" \
         "$CERT_DIR" \
         "$BASE/info"
-    remove_snell_protocol
     load_cert_source
 
     detect_os
@@ -11766,8 +11754,7 @@ main() {
             exit 1
         }
         _UP_OK=1
-        remove_snell_protocol
-        _UP_HAS_INBOUND=0
+            _UP_HAS_INBOUND=0
         for _UP_IF in "$INBOUND_DIR"/*.json; do
             [ -s "$_UP_IF" ] || continue
             _UP_HAS_INBOUND=1
