@@ -37,7 +37,7 @@ set -u
 umask 077
 
 # Keep in sync with SCRIPT_VERSION in sb.sh for older manager update checks.
-SCRIPT_VERSION="2027.01.01.100"
+SCRIPT_VERSION="2027.01.01.101"
 
 KERNEL_REPO="shtorm-7/sing-box-extended"
 KERNEL_REPO_LITE="MANCrimSon/sing-box-extended-lite"
@@ -4328,7 +4328,6 @@ dns:
   cache-algorithm: arc
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
-
   fake-ip-filter:
     - "+.lan"
     - "+.local"
@@ -4342,27 +4341,23 @@ dns:
     - "time.*.gov"
     - "pool.ntp.org"
     - "localhost.work.weixin.qq.com"
-
   default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
-
   direct-nameserver:
     - "https://223.5.5.5/dns-query"
     - "https://doh.pub/dns-query"
-
   nameserver-policy:
     "geosite:cn,private":
       - "https://223.5.5.5/dns-query"
       - "https://doh.pub/dns-query"
-
   nameserver:
     - "https://1.1.1.1/dns-query"
     - "https://8.8.8.8/dns-query"
-
   proxy-server-nameserver:
     - "https://223.5.5.5/dns-query"
     - "https://doh.pub/dns-query"
+
 proxies:
 YAMLEOF
 
